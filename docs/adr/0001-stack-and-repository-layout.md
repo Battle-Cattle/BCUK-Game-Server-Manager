@@ -1,6 +1,6 @@
 # ADR 0001: Stack and repository layout
 
-- **Status:** Proposed. Becomes Accepted when the repo owner says so; the date and the owner's changes are then recorded here.
+- **Status:** **Accepted** by the repo owner on 2026-12-05, who confirmed all six choices in section 15 as written, with no changes. (Proposed earlier the same day.)
 - **Date:** 2026-12-05
 - **Issue:** [#11](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/11) (part 3 of 8 of #1)
 - **Inputs:** [`docs/spec.md`](../spec.md) sections 2, 5, 13 to 19; [`bot-assessment.md`](../phase-0/bot-assessment.md) (BCUK-Bot-4 `1b5555b`); [`host-assessment.md`](../phase-0/host-assessment.md) (live host, 2026-11-28); [`hytale-assessment.md`](../phase-0/hytale-assessment.md).
@@ -119,7 +119,7 @@ Rules, enforced by a lint rule and a CI check (the mechanism is #17's):
 
 **Why.** One schema per route gives request validation, handler types and API documentation from the same definition, which is what a documented, versioned API shared with the bot needs (spec 16). Fastify serialises responses through the declared response schema, so a field not in the schema is not sent. That is a cheap guard for the spec's rule that secrets never appear in API responses. TypeBox schemas are plain JSON Schema, which also fits adapter configuration schemas that are stored with a version and used to render forms. Tests can call routes without a network through `inject()`.
 
-**Not chosen: Express 5**, the bot's framework. It would reuse the bot's habits, and it works. Validation, types and OpenAPI would be assembled from separate add-ons (for example Zod plus an OpenAPI generator) with no single definition. **This is a deliberate difference from the bot and one of the choices the owner should confirm** (section 15). Hono and NestJS were not evaluated in depth.
+**Not chosen: Express 5**, the bot's framework. It would reuse the bot's habits, and it works. Validation, types and OpenAPI would be assembled from separate add-ons (for example Zod plus an OpenAPI generator) with no single definition. **This is a deliberate difference from the bot and a choice the owner accepted on 2026-12-05** (section 15). Hono and NestJS were not evaluated in depth.
 
 ## 8. D5: API conventions
 
@@ -148,7 +148,7 @@ Authentication, sessions and CSRF are #13's and #28's. The API validates permiss
 
 **Why.** Spec 2.3 requires the manager UI and the bot to use the same API and server records. A UI that is a pure client of that API makes it impossible for the UI to depend on anything the bot cannot also use, and it forces the API to be complete. A capability-driven interface (spec 3.5) is natural when the UI renders from the capabilities endpoint.
 
-**Not chosen:** server-rendered pages like the bot's. They avoid a build step and a framework, but the pages would read the database directly instead of calling the public API, so the two interfaces could drift. Next.js or Remix would add another Node process to deploy and supervise. **This is one of the choices to confirm** (section 15).
+**Not chosen:** server-rendered pages like the bot's. They avoid a build step and a framework, but the pages would read the database directly instead of calling the public API, so the two interfaces could drift. Next.js or Remix would add another Node process to deploy and supervise. **The owner accepted this choice on 2026-12-05** (section 15).
 
 ## 11. D8: Persistence (the manager's database)
 
@@ -226,7 +226,7 @@ Authentication, sessions and CSRF are #13's and #28's. The API validates permiss
 
 ## 15. Owner acceptance
 
-Please confirm or change these, which are the choices most open to preference (6 is an architectural point rather than a preference):
+On 2026-12-05 the repo owner accepted all six of these choices as written, with no changes. They were the choices most open to preference (6 is an architectural point rather than a preference):
 
 1. **D4:** Fastify with TypeBox, instead of the bot's Express.
 2. **D7:** a React and Vite single-page app that uses only the public API, instead of server-rendered pages.
@@ -235,4 +235,4 @@ Please confirm or change these, which are the choices most open to preference (6
 5. **D11:** JSDoc on every function, as in the bot, for new code.
 6. **Inactivity checks in the supervisor** (section 5): the supervisor runs the countdown and a closed set of generic probe kinds, so inactivity checks continue while the API is down as spec 5 requires. The alternative is to relax that spec requirement.
 
-When accepted, this document's status changes to Accepted with the date, #11 is closed, and issues #17, #18, #27, #31, #66 and #69 get a dated recheck note against it.
+Following acceptance: #11 closes when the PR that adds this ADR merges (it carries `Closes #11`), and issues #17, #18, #27, #31, #66 and #69 get a dated recheck note against this ADR.
