@@ -13,7 +13,7 @@ The owner decided on 2026-11-26 that the manager is **Node/TypeScript throughout
 
 Constraints that shape every decision below:
 
-- The supervisor must be independent of the bot and of the manager web/API, and independently deployable and restartable (spec 5 and 19). Game servers survive restarts of both.
+- The supervisor must be independent of the bot and of the manager web/API, and independently deployable and restartable (spec 5 and 19). Game servers survive restarts of both, and **inactivity checks keep running when the web interface is unavailable** (spec 5 and 12).
 - The manager owns its own database and configuration, and never depends on the bot's. World files, large logs and backup archives stay on the filesystem (spec 17).
 - Both the manager UI and BCUK-Bot-4 use the **same documented, versioned API** (spec 2.3, 16).
 - The host is one KVM guest with 6 vCPU, 11 GiB RAM and **no swap**, shared with the bot, its MySQL, Caddy and the game servers (host-assessment 1 and 5). It runs Node v24.22.3.
@@ -76,6 +76,8 @@ Not verified here, and handed to #12: how systemd's `KillMode` and transient uni
 ```text
 apps/
   supervisor/   own process and unit. Imports only packages/contract, Node built-ins and a logger.
+                Runs launch, stop and player-count probe definitions supplied as data, and owns the
+                inactivity countdown.
   api/          manager API, SSE, the manager's SQLite database; serves the built web assets.
   web/          React + Vite single-page app. Talks to /api/v1 only.
 packages/
@@ -88,10 +90,17 @@ tests/e2e/      process-level tests (real child processes) and a UI smoke suite
 ```
 
 Rules, enforced by a lint rule and a CI check (the mechanism is #17's):
-1. `apps/supervisor` depends on `packages/contract` and nothing else of ours. **It has no game knowledge and no database.** What to run, and how to stop it gracefully, arrives as validated data (a launch definition produced by an adapter in the API).
+1. `apps/supervisor` depends on `packages/contract` and nothing else of ours. **It has no adapter code and no database.** What to run, how to stop it gracefully, and how to count its players arrive as validated data produced by an adapter in the API: a launch definition, a stop strategy and a probe definition (see "Inactivity checks while the API is down" below).
 2. `apps/web` imports `packages/contract` and never server code.
 3. `packages/adapters` is split into more packages only when a game needs dependencies of its own.
 4. No cycles. Runtime data (worlds, installs, backups, the database) never lives in the repo, so there is no `data/` folder.
+
+**Inactivity checks while the API is down.** Spec 5 makes the supervisor continue scheduled inactivity checks when the web interface is unavailable, and spec 12 sets the rules for them. Because adapters load only in the API, the supervisor cannot ask one for a count. So:
+- The adapter, in the API, supplies the supervisor with a **player-count probe definition**: a kind chosen from a **closed set defined in `packages/contract`** (for example an HTTP JSON endpoint or a query protocol), with its parameters and a freshness limit. The supervisor ships generic implementations of those kinds and runs them itself.
+- **The countdown, the probe and the final recheck run in the supervisor.** Its state is persisted by the supervisor (form decided in #12), so a restart does not lose it. The API reads counts and countdown state from the supervisor; it does not recompute them.
+- The spec 12 rules are kept as written: an **unavailable or stale count suspends the countdown and is never treated as zero**; the count is **rechecked immediately before shutdown**; shutdown is **graceful only**, a failure is reported, and nothing is force-killed; a game with no supported probe kind has the feature **disabled with an explanation** (for example Hytale's server has no built-in count, per the Hytale assessment).
+- **Cost:** a new probe kind means a supervisor release, which is meant to be rare. Generic kinds (HTTP JSON with a declared path, a text query) keep that rare; which kinds exist is #16's and #12's to settle.
+- Not chosen: letting inactivity checks stop while the API is down. That contradicts spec 5, and relaxing a spec requirement is the owner's decision, not this ADR's.
 
 **Why not one package.** The supervisor must be built, released and restarted without the API, and with the smallest possible dependency set. One package would install the web and API dependencies into the supervisor's release, and a broken web build would block a supervisor fix. The spec itself calls the `apps/` and `packages/` layout a suggestion; this is the smallest form of it that keeps the supervisor separate.
 
@@ -118,10 +127,10 @@ Rules, enforced by a lint rule and a CI check (the mechanism is #17's):
 - **Errors** use `application/problem+json` (RFC 9457) with a stable machine-readable `code`, so the bot and the UI can react to a code, not to text.
 - **Validation:** every request and response has a declared schema; unknown request properties are rejected. Identifiers are opaque UUIDs and are never used as file names without validation (spec 18).
 - **Lifecycle actions** (`start`, `stop`, `restart`, the spec's illustrative routes) set the desired state and are safe to repeat. Long-running work (install, backup, update) returns `202` with an operation resource that reports progress over the event stream.
-- **Lists** use cursor pagination with a maximum page size. Request body size and rate limits apply to every route (spec 18).
+- **Lists** use cursor pagination with a maximum page size. Request body size and rate limits apply to every route except `/healthz` (below) (spec 18).
 - **Unsupported capabilities are reported explicitly** by the capabilities endpoint, and the API answers a request for one with a clear error, never silently ignores it (spec 16).
 - **Documentation:** the OpenAPI document is generated from the route schemas, committed under `docs/api/`, and CI fails if the committed copy is stale. The bot's API client (#66) is built from it.
-- `GET /healthz` stays unauthenticated and detail-free, ahead of session and rate-limit handling, as in the bot.
+- `GET /healthz` is the one route that is unauthenticated, **exempt from rate limiting** and ahead of session handling, as in the bot. It does no work beyond reporting that the process is up, and returns nothing more.
 
 Authentication, sessions and CSRF are #13's and #28's. The API validates permissions itself on every request (spec 15).
 
@@ -206,9 +215,10 @@ Authentication, sessions and CSRF are #13's and #28's. The API validates permiss
 
 | To | What it must settle or build from this ADR |
 |---|---|
-| #12 supervisor ADR | Local transport and its protocol version; how the supervisor stores its own state; `KillMode` and a **persistent console endpoint** so servers and consoles survive its restarts (host-assessment 8 and 9); the check-then-signal window (no `pidfd` in Node); crash policy; service users and names |
+| #12 supervisor ADR | Local transport and its protocol version; how the supervisor stores its own state, **including the persisted inactivity countdown**; the probe runner, staleness detection and the final recheck; `KillMode` and a **persistent console endpoint** so servers and consoles survive its restarts (host-assessment 8 and 9); the check-then-signal window (no `pidfd` in Node); crash policy; service users and names |
 | #13 authentication ADR | Session mechanism and storage, CSRF with a cookie-session SPA, SSO hand-off, administrator recovery (all assume this API and SQLite) |
-| #16 adapter contract | Adapter configuration as versioned TypeBox/JSON Schema; the launch definition and graceful-stop data the supervisor receives |
+| #16 adapter contract | Adapter configuration as versioned TypeBox/JSON Schema; the launch definition, graceful-stop data and **player-count probe definition** (a kind from the closed set, its freshness limit) the supervisor receives |
+| #61 and #62 inactivity engine and settings | Built in the supervisor, with the API only configuring and displaying it; the spec 12 rules above |
 | #17 scaffold | Workspaces, the TypeScript and ESLint configuration above, the boundary check, CI, and a gate proving the dev runner works across workspace imports (native type stripping, with `tsx` as the fallback); the release-artifact mechanism |
 | #18 persistence | The database module, the migration runner, `STRICT` table conventions, versioned configuration |
 | #27 and #31 | The OpenAPI generator version and error-code catalogue; the SSE event model and replay buffer |
@@ -216,12 +226,13 @@ Authentication, sessions and CSRF are #13's and #28's. The API validates permiss
 
 ## 15. Owner acceptance
 
-Please confirm or change these, which are the choices most open to preference:
+Please confirm or change these, which are the choices most open to preference (6 is an architectural point rather than a preference):
 
 1. **D4:** Fastify with TypeBox, instead of the bot's Express.
 2. **D7:** a React and Vite single-page app that uses only the public API, instead of server-rendered pages.
 3. **D8:** SQLite via `node:sqlite` with `better-sqlite3` as the fallback, instead of MySQL on the existing server.
 4. **D1:** TypeScript 6.0.x only, instead of mirroring the bot's 6 + 7 pairing.
 5. **D11:** JSDoc on every function, as in the bot, for new code.
+6. **Inactivity checks in the supervisor** (section 5): the supervisor runs the countdown and a closed set of generic probe kinds, so inactivity checks continue while the API is down as spec 5 requires. The alternative is to relax that spec requirement.
 
 When accepted, this document's status changes to Accepted with the date, #11 is closed, and issues #17, #18, #27, #31, #66 and #69 get a dated recheck note against it.
