@@ -57,7 +57,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 **Units.** `gsm-supervisor.service` runs as `gsm-supervisor`. `gsm-server@.service` is a template installed once by the deployment script (as root), run as `gsm-game`, with `Restart=no`, `SendSIGKILL=no`, `TimeoutStopSec` as an outer bound, `KillMode=control-group`, `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, `Delegate=yes` and `ExecStart=/opt/gsm/supervisor/current/bin/gsm-holder %i`. Game units are **not enabled at boot**. The supervisor starts them.
 
-**Writable paths.** `ProtectSystem=strict` makes everything read-only except what the unit lists in `ReadWritePaths=`. The template lists exactly these, each created at install time (units and `tmpfiles.d`, as root) and owned as shown:
+**Writable paths.** `ProtectSystem=strict` makes the file system read-only except the API file systems (`/dev`, `/proc`, `/sys`), the unit's own private `/tmp` and `/var/tmp` (from `PrivateTmp`, not shared with other units) and what the unit lists in `ReadWritePaths=`. The template lists exactly these, each created at install time (units and `tmpfiles.d`, as root) and owned as shown:
 
 | Path | Owner | Used for |
 |---|---|---|
@@ -65,7 +65,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 | `/var/lib/gsm-game/` (`logs/<id>/`, `runs/<id>.json`) | `gsm-game`, group `gsm-supervisor` read-only | The holder's rotated console logs and run record; the supervisor reads them |
 | `/run/gsm-console/` | `gsm-game`, group `gsm-supervisor` | The holder's console sockets (section 10) |
 
-`/var/lib/gsm-supervisor/launch/` is read-only to the unit (group `gsm-game`). A path missing from this table is not writable by a game.
+`/var/lib/gsm-supervisor/launch/` is read-only to the unit (group `gsm-game`). Apart from the private `/tmp` and `/var/tmp` above, a path missing from this table is not writable by a game.
 
 **Why this shape.**
 - A game server then survives a restart of the supervisor, the API or the bot because it is not part of any of their units. Nothing depends on `KillMode=process`, which the systemd documentation recommends against.
