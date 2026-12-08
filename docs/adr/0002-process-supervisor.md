@@ -1,6 +1,6 @@
 # ADR 0002: Process supervisor, process identity and local interface
 
-- **Status:** **Proposed** on 2026-12-08, awaiting the repo owner. Section 13 lists the choices that most need the owner's say, and section 12 lists host checks that must pass before the design is relied on.
+- **Status:** **Accepted** by the repo owner on 2026-12-08, who confirmed all four choices in section 13 as written, with no changes. The host checks in section 12 are conditions of Phase 1 (#22, #26). (Proposed earlier the same day.)
 - **Date:** 2026-12-08
 - **Issue:** [#12](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/12) (part 4 of 8 of #1)
 - **Inputs:** [`docs/spec.md`](../spec.md) sections 5, 11, 12, 18, 21; [ADR 0001](0001-stack-and-repository-layout.md); [`host-assessment.md`](../phase-0/host-assessment.md) (live host, 2026-11-28); [`hytale-assessment.md`](../phase-0/hytale-assessment.md).
@@ -155,14 +155,14 @@ The systemd and polkit behaviour is documentation only and parts of it are undoc
 | G5 | `systemctl restart gsm-supervisor` leaves the `gsm-server@` units and their holders running, and the new supervisor reconnects | None needed: this is the property the design rests on |
 | G6 | Whether `RuntimeDirectory=`, `BindPaths=` and `TemporaryFileSystem=` accept `%i` (only if per-server sibling hiding is wanted) | Skip sibling hiding; section 4 already assumes it is absent |
 
-## 13. Choices for the owner
+## 13. Owner acceptance
 
-These are the choices most open to preference or risk:
+On 2026-12-08 the repo owner accepted all four of these choices as written, with no changes. They were the choices most open to preference or risk:
 
 1. **D1:** a systemd unit per game server with a holder, instead of one supervisor daemon that spawns the games. Chosen because the game runs as a different user from the supervisor and gets a cgroup, at the cost of a holder per server and a polkit rule (or wrapper) to install.
 2. **Isolation between game servers** is by manager-enforced paths, not by the operating system (section 4). Per-server users or generated unit overrides would be stronger and cost more.
 3. **Crash restart off by default** (section 9), set per server.
-4. **Host checks:** accept this ADR now with section 12 as conditions of Phase 1, or run the host probe first and accept afterwards.
+4. **Host checks:** accept the ADR now, with section 12 as conditions of Phase 1, instead of running a host probe first. If a check fails, its fallback applies and this ADR gets a dated note.
 
 ## 14. Consequences
 
