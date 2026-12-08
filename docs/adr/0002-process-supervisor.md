@@ -23,6 +23,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 | Node exposes **no peer credentials** for a Unix-socket connection (`remoteAddress` is `null`; no `SO_PEERCRED` accessor). Who connected cannot be learned from the connection | Prototype |
 | A Unix socket path longer than about **108 bytes** fails in `listen` with a misleading `EADDRINUSE`. Paths must be short and their length checked at startup | Tested at 100, 107, 108 and 120 bytes |
 | `/proc/sys/kernel/random/boot_id` exists. Start time in `/proc/<pid>/stat` is in clock ticks since boot, so it repeats across reboots unless paired with the boot ID | Read on this machine |
+| In a **setgid** directory, a socket created by a process of another group takes the directory's group; in a directory without the bit it takes the creator's group (mode stayed `0660` either way) | Prototype run as an unprivileged user, both cases |
 | A running process whose executable file was replaced shows `/path (deleted)` in `/proc/<pid>/exe`. Identity must compare the executable's **device and inode** (`stat` on the magic link), not its path | Tested |
 
 **From the systemd documentation (version 262 man pages, 2026-12-08), not tested on the host:**
@@ -56,6 +57,16 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 **Units.** `gsm-supervisor.service` runs as `gsm-supervisor`. `gsm-server@.service` is a template installed once by the deployment script (as root), run as `gsm-game`, with `Restart=no`, `SendSIGKILL=no`, `TimeoutStopSec` as an outer bound, `KillMode=control-group`, `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, `Delegate=yes` and `ExecStart=/opt/gsm/supervisor/current/bin/gsm-holder %i`. Game units are **not enabled at boot**. The supervisor starts them.
 
+**Writable paths.** `ProtectSystem=strict` makes everything read-only except what the unit lists in `ReadWritePaths=`. The template lists exactly these, each created at install time (units and `tmpfiles.d`, as root) and owned as shown:
+
+| Path | Owner | Used for |
+|---|---|---|
+| The configured install roots (for example `/srv/gsm/servers`) | `gsm-game` | Game files and worlds: the game saves here |
+| `/var/lib/gsm-game/` (`logs/<id>/`, `runs/<id>.json`) | `gsm-game`, group `gsm-supervisor` read-only | The holder's rotated console logs and run record; the supervisor reads them |
+| `/run/gsm-console/` | `gsm-game`, group `gsm-supervisor` | The holder's console sockets (section 10) |
+
+`/var/lib/gsm-supervisor/launch/` is read-only to the unit (group `gsm-game`). A path missing from this table is not writable by a game.
+
 **Why this shape.**
 - A game server then survives a restart of the supervisor, the API or the bot because it is not part of any of their units. Nothing depends on `KillMode=process`, which the systemd documentation recommends against.
 - The game runs as `gsm-game`, not as the supervisor's user, so a compromised game cannot read or kill the supervisor's state. An own-daemon design could not do this without running as root (Node's `spawn` can only change user as root).
@@ -74,10 +85,10 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 **Rules.**
 1. The unit name comes from the validated server ID, never from request text. The ID pattern is `^[a-z0-9][a-z0-9-]{0,39}$`.
-2. "Is this the same run?" means: the unit is active, its `InvocationID` equals the record's (check G2), the boot ID equals the current boot ID, and the holder's PID and start ticks match `/proc`. Any mismatch marks the record **stale** and the server is not touched until reconciled.
+2. "Is this the same run?" means: the unit is active, its **run identity** (`runId`) equals the record's, the boot ID equals the current boot ID, the holder's PID and start ticks match `/proc`, and the holder's executable device and inode match (rule 5). `runId` is the unit's `InvocationID` (check G2) or, if G2 fails, the fallback identity: `ExecMainStartTimestampMonotonic` with the holder's PID and start ticks, taken together. Any mismatch marks the record **stale** and the server is not touched until reconciled.
 3. **Graceful stop** goes to the holder over its socket. The holder is the game's parent, so a PID it signals cannot have been recycled: an unreaped child keeps its PID.
-4. **Forced termination** is `systemctl kill --kill-whom=cgroup --signal=SIGKILL gsm-server@<id>.service`, issued only after rule 2 passes and the confirmation in section 8. This signals the unit's cgroup, so the supervisor never names a PID. The remaining window (the unit restarts between the check and the kill) is closed by the per-server operation lock: only the supervisor starts these units and `Restart=no` stops systemd doing so.
-5. The executable check compares device and inode, not paths (section 2).
+4. **Forced termination** is `systemctl kill --kill-whom=cgroup --signal=SIGKILL gsm-server@<id>.service`, issued only after rules 2 and 5 pass and the confirmation in section 8. This signals the unit's cgroup, so the supervisor never names a PID. The remaining window (the unit restarts between the check and the kill) is closed by the per-server operation lock: only the supervisor starts these units and `Restart=no` stops systemd doing so.
+5. **Executable identity** compares device and inode, not paths (section 2): the holder's and the game process's (its PID as reported by the holder, read from `/proc`) must equal the record's. It is a precondition of every signal, graceful or forced.
 6. A process outside a `gsm-server@` unit is never adopted and never signalled. An already-running server found while importing (spec 7) is reported, and the user stops it themselves before it can be managed.
 
 ## 6. Supervisor state (D3)
@@ -89,7 +100,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 ## 7. Local interface (D4)
 
-- **Transport:** `node:http` on `/run/gsm/supervisor.sock` (short path; length checked at startup), mode `0660`, group `gsm-ipc`, which only the manager's service user joins. Stale sockets from a crash are detected by a refused connection and removed before `listen`.
+- **Transport:** `node:http` on `/run/gsm/supervisor.sock` (short path; length checked at startup), mode `0660`, group `gsm-ipc`, which only the manager's service user joins. `/run/gsm` is created by `tmpfiles.d` as `d /run/gsm 2750 gsm-supervisor gsm-ipc`, so the setgid bit gives the socket that group. Stale sockets from a crash are detected by a refused connection and removed before `listen`.
 - **Authentication.** Node cannot read the peer's identity (section 2), so the socket's mode and group restrict who can connect, and every request carries a bearer secret read from a systemd credential (`LoadCredential=`) by both units and compared in constant time. This is defence in depth, not per-user authentication. The API is the only client; the bot and browsers never reach the socket (they use the public API, ADR 0001).
 - **Authorisation.** The supervisor authorises **operations**, not people: the client may call only the operations in the closed set below. Users, roles and permissions are decided by the API (#13). The API passes `actor` (user ID, role, request ID) with each sensitive request and the supervisor records it in the audit log. It is attribution, not proof.
 - **Operations** (closed set): `registerDefinition`, `removeDefinition`, `start`, `gracefulStop`, `restart`, `requestForceKill`, `confirmForceKill`, `sendConsoleInput`, `getState`, `listStates`, `streamEvents`, `streamConsole`, `setInactivityPolicy`, `getInactivityState`, `health`. No operation takes a command string to execute.
@@ -103,9 +114,9 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 **States:** `unknown`, `stopped`, `starting`, `running`, `stopping`, `failed`, `stale` (identity mismatch awaiting reconciliation).
 
 - **Start.** Take the per-server lock; refuse if the unit is active (duplicate prevention; systemd also refuses a second instance of the same unit name). Validate and write the launch definition, start the unit, then wait for the **readiness signal** the adapter supplied (a log line or a port, a closed set of kinds in #16) up to the startup timeout. A started unit is `starting`, not `running`. Timeout means `failed`, with the cause, and the server is **not** killed; the operator decides.
-- **Graceful stop.** The adapter supplies a stop strategy from a closed set: a console command (written to stdin) or a signal from a short allowed list, plus a timeout. The holder runs it. At the timeout the state is `stopping` with a **stop-timed-out** flag, reported, and nothing more happens. Hytale has no documented stop command or signal (hytale-assessment 3), so its adapter cannot declare a graceful stop until one is verified.
+- **Graceful stop.** The adapter supplies a stop strategy from a closed set: a console command (written to stdin) or a signal from a short allowed list, plus a timeout. The holder runs it. At the timeout the state is `stopping` with a **stop-timed-out** flag, reported as an event and in the audit log. For an **inactivity-triggered** stop (spec 12) the server's **recovery policy** then applies. It is part of the inactivity settings (`setInactivityPolicy`, visible with the countdown, #62) and is either `report-only` (the default: nothing further happens) or `retry-graceful` (up to N more graceful attempts at a set interval, each preceded by a fresh player-count check that cancels it if a player is present). Forced termination is **not** a recovery-policy option: it stays the separate confirmed operation below. Hytale has no documented stop command or signal (hytale-assessment 3), so its adapter cannot declare a graceful stop until one is verified.
 - **Restart** is a graceful stop followed by a start, each with its own checks.
-- **Forced termination** is two calls: `requestForceKill` returns a short-lived, single-use confirmation bound to the server, the run (`InvocationID`) and the requesting actor. `confirmForceKill` with that token and a reason performs it. It is allowed only for a server in `stopping` with the timeout flag, `failed`, or `stale` after reconciliation. The audit log records both calls.
+- **Forced termination** is two calls: `requestForceKill` returns a short-lived, single-use confirmation bound to the server, the run (`runId`, section 5, which is the fallback identity if G2 fails) and the requesting actor, and checked against all of them when confirmed. `confirmForceKill` with that token and a reason performs it. It is allowed only for a server in `stopping` with the timeout flag, `failed`, or `stale` after reconciliation. The audit log records both calls.
 - **No silent kill.** `SendSIGKILL=no` and `TimeoutStopSec` as an outer bound only: systemd must never be the thing that kills a game. What state a unit ends in when that bound expires is **not documented**, so G3 tests it, including during a machine shutdown. At machine shutdown systemd's own shutdown kills what is left. That is a machine event, not a supervisor decision.
 
 ## 9. Crashes, reconciliation and reboots (D7, D10)
@@ -120,7 +131,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 - The holder owns the game's stdin and stdout and stderr (pipes, no pty: a pty needs a native addon, which ADR 0001 D12 avoids, and Minecraft and the other planned games take piped console input).
 - It writes `{timestamp, line}` records to a rotated log under the server's log directory, with a size and file count within caps from the supervisor's configuration. Logs persist with no browser or API connected (spec 11).
-- It serves a console socket at `/run/gsm-console/<id>.sock` (mode `0660`; the directory is owned by `gsm-game` with group `gsm-supervisor`, created by a `tmpfiles.d` entry at install time, so the supervisor can connect and other users cannot). A client first receives recent history from the log, then live lines. A slow client is dropped, not waited on.
+- It serves a console socket at `/run/gsm-console/<id>.sock` (mode `0660`). The directory is created at install time by `tmpfiles.d` as `d /run/gsm-console 2750 gsm-game gsm-supervisor`: the **setgid bit** makes each new socket take group `gsm-supervisor`, so the supervisor can connect and other users cannot. Without the bit the socket would take the holder's own group (section 2, last row). A client first receives recent history from the log, then live lines. A slow client is dropped, not waited on.
 - The supervisor connects to each holder and re-exposes the stream to the API (`streamConsole`), so the API never talks to a holder and there is one place for limits, audit and isolation. The API applies the console permission checks (spec 11).
 - If the console later needs a real terminal, this is revisited (ADR 0001 revisit list).
 
@@ -140,6 +151,7 @@ CI runs on Linux without systemd, so the matrix has two layers: **real processes
 | Duplicate launch | Two concurrent `start` requests; one wins | `systemctl start` twice |
 | Forced termination safeguards | Without a token, expired token, wrong run, wrong actor, wrong state: refused and audited | |
 | Holder death | `SIGKILL` the holder; the unit fails and is recorded as a crash with the cause | |
+| Console socket group | As root with a test user: a socket created by the holder's user in a setgid directory is connectable by the supervisor's user | Same, on the real host after install |
 | Interface abuse | Oversized body, bad ID, unknown operation, no or wrong secret, path-length check | |
 
 ## 12. Host checks before the design is relied on
@@ -149,8 +161,8 @@ The systemd and polkit behaviour is documentation only and parts of it are undoc
 | Check | What must hold | Fallback if it fails |
 |---|---|---|
 | G1 | A polkit rule lets `gsm-supervisor` start, stop and kill units named `gsm-server@*.service` and nothing else | A root-owned wrapper (`gsm-ctl`) that validates the ID and runs fixed `systemctl` verbs, invoked through a `sudoers` rule for exactly that one command, not for `systemctl` |
-| G2 | `InvocationID` differs for each start of the same unit and is readable with `systemctl show` as a non-root user | Use `ExecMainStartTimestampMonotonic` plus the holder's PID and start ticks as the run identity |
-| G3 | With `SendSIGKILL=no`, an expired `TimeoutStopSec` leaves a known state with the processes alive, and a machine shutdown still completes | Decide the outer-bound value with the owner; a stuck stop is reported and handled as in section 8 |
+| G2 | `InvocationID` differs for each start of the same unit and is readable with `systemctl show` as a non-root user | Use the fallback `runId` of section 5 (`ExecMainStartTimestampMonotonic` with the holder's PID and start ticks); records and force-kill confirmations use `runId` everywhere, so no code depends on `InvocationID` alone |
+| G3 | With `SendSIGKILL=no`, an expired `TimeoutStopSec` leaves a known state with the processes alive, and a machine shutdown still completes | Set `TimeoutStopSec=infinity` (documented as disabling the timeout logic) so systemd never reaches a kill step, and rely on the supervisor's own stop timeout and flag (section 8). If a machine shutdown then hangs, or neither setting keeps the processes alive, **the design is revised, with the owner, before #24 (lifecycle) is built**: the no-silent-force-kill rule is not traded away |
 | G4 | With `Delegate=yes` and a non-root `User=`, the holder can create a sub-cgroup, set `memory.max` and `pids.max`, and move the game into it | Fixed per-class limits in the unit instead of per server |
 | G5 | `systemctl restart gsm-supervisor` leaves the `gsm-server@` units and their holders running, and the new supervisor reconnects | None needed: this is the property the design rests on |
 | G6 | Whether `RuntimeDirectory=`, `BindPaths=` and `TemporaryFileSystem=` accept `%i` (only if per-server sibling hiding is wanted) | Skip sibling hiding; section 4 already assumes it is absent |
