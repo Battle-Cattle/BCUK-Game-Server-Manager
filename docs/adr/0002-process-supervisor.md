@@ -65,7 +65,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 | `/var/lib/gsm-game/` (`logs/<id>/`, `runs/<id>.json`) | `gsm-game`, group `gsm-supervisor` read-only | The holder's rotated console logs and run record; the supervisor reads them |
 | `/run/gsm-console/` | `gsm-game`, group `gsm-supervisor` | The holder's console sockets (section 10) |
 
-`/var/lib/gsm-supervisor/launch/` is read-only to the unit (group `gsm-game`). Apart from the private `/tmp` and `/var/tmp` above, a path missing from this table is not writable by a game.
+`/var/lib/gsm-supervisor/launch/` is read-only to the unit (group `gsm-game`). Apart from the private `/tmp` and `/var/tmp` and the API file systems named above, a path missing from this table is not writable by a game.
 
 **Why this shape.**
 - A game server then survives a restart of the supervisor, the API or the bot because it is not part of any of their units. Nothing depends on `KillMode=process`, which the systemd documentation recommends against.
@@ -77,7 +77,7 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 **Per-server limits** (memory, tasks, CPU weight) come from the launch definition within caps set in the supervisor's configuration. They are applied by the holder in a sub-cgroup of its delegated cgroup (check G4), not with `systemctl set-property`, because `set-property` needs the same polkit action as starting units and would let a compromised supervisor change **any** property of those units.
 
-**Isolation between game servers** is not enforced by the operating system in this design: all game servers run as one user and share the permitted install roots. The systemd documentation describes hiding sibling directories with `TemporaryFileSystem=` plus `BindPaths=`, but it does not say these accept the instance specifier (check G6). The manager enforces per-server path scoping and permissions, and the game user can write only inside the configured install roots. Whether that is acceptable is section 13, choice 2.
+**Isolation between game servers** is not enforced by the operating system in this design: all game servers run as one user and share the permitted install roots. The systemd documentation describes hiding sibling directories with `TemporaryFileSystem=` plus `BindPaths=`, but it does not say these accept the instance specifier (check G6). The manager enforces per-server path scoping and permissions, and the game user's writable paths are the ones in the table in section 4, and the only ones shared between servers are the install roots, the log and run-record directory and the console socket directory. Whether that is acceptable is section 13, choice 2.
 
 ## 5. Process identity (D2)
 
