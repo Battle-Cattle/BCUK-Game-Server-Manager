@@ -8,6 +8,8 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    assignees:
+      - "ExpiredMinotaur"
     schedule:
       interval: "weekly"
     groups:
