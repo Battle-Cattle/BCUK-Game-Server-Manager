@@ -1,0 +1,16 @@
+# Dependabot version updates. Options:
+# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+#
+# The repo has no code yet, so only GitHub Actions are tracked. Add the project's package
+# ecosystem here (daily, like the other BCUK repos) once the scaffold lands.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
