@@ -66,7 +66,7 @@ Five permissions, each held **per server** (a **global** scope covers things tha
 | `configure` | Change settings, mods, plugins, schedules and inactivity settings |
 | `administer` | Everything above, plus restore a backup, delete the server, request and confirm **forced termination**, and manage that server's grants |
 
-Each permission does not imply the others except that `administer` includes all of them. **Global actions** (add or import a server, supervisor and manager health detail, the audit log, role-mapping and grant management across servers) need the global `administer`, which only Admin and owner hold by default.
+No permission implies another with two exceptions: `administer` includes all of them, and **any** permission on a server includes `view` of it (section 5, grants). **Global actions** (add or import a server, supervisor and manager health detail, the audit log, role-mapping and grant management across servers) need the global `administer`, which only Admin and owner hold by default.
 
 **Baseline from the bot's level** (the default table, stored in the manager's database and editable by a global administrator, so a change is a setting and not a release):
 
