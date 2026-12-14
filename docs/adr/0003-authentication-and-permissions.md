@@ -1,6 +1,6 @@
 # ADR 0003: Authentication, permissions and administrator recovery
 
-- **Status:** **Proposed** on 2026-12-14. The four owner choices in section 14 were made the same day; the ADR as a whole is **not yet accepted** by the repo owner.
+- **Status:** **Proposed** on 2026-12-14. The four owner choices in section 15 were made the same day; the ADR as a whole is **not yet accepted** by the repo owner.
 - **Date:** 2026-12-14
 - **Issue:** [#13](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/13) (part 5 of 8 of #1)
 - **Inputs:** [`docs/spec.md`](../spec.md) sections 2, 13 to 16 and 18; [`bot-assessment.md`](../phase-0/bot-assessment.md) section 4 (BCUK-Bot-4 `1b5555b`); [ADR 0001](0001-stack-and-repository-layout.md) (Fastify, SQLite, SSE, systemd credentials); [ADR 0002](0002-process-supervisor.md) (the supervisor's local interface).
@@ -36,7 +36,7 @@ The bot assessment fixes the starting point:
 
 **Decision.** The bot is the identity provider using an OAuth-style **authorization-code flow with PKCE**. Nothing about a person's role ever passes through the browser.
 
-1. A browser without a session asks for any manager page. The manager starts a login: it stores a random `state` and a PKCE `code_verifier` in a short-lived (10-minute) pre-login cookie and redirects to the bot's authorize endpoint with `client_id`, `state` and `code_challenge`.
+1. A browser without a session asks for any manager page. The manager first checks that the bot is reachable (a probe with a 2-second timeout, cached for 10 seconds); if it is not, the manager shows **its own** "sign-in is unavailable because BCUK is not responding" page, with a pointer to administrator recovery, and does not redirect. Otherwise it starts a login: it stores a random `state` and a PKCE `code_verifier` in a short-lived (10-minute) pre-login cookie and redirects to the bot's authorize endpoint with `client_id`, `state` and `code_challenge`.
 2. The bot signs the person in by its own methods (Discord OAuth or passkey), enforces its whitelist, and redirects back to the manager's callback with a single-use `code` and the same `state`. The bot accepts **only one registered `redirect_uri`**, never one the caller supplies.
 3. The callback checks `state` against the pre-login cookie, then the manager's **server** calls the bot's exchange endpoint with the `code`, the `code_verifier` and the service credential (A7). The bot answers `{ discordId, displayName, accessLevel, isOwner }` for the **configured guild** (A3). The code lives 60 seconds and works once.
 4. The manager creates its own session (A5) and redirects to a `returnTo` path. `returnTo` must be a same-origin path from an allow-list pattern; anything else becomes `/`.
@@ -51,7 +51,7 @@ The bot assessment fixes the starting point:
 
 - The manager config names **one guild id**. The `accessLevel` the bot returns is that guild's level for the person, and **`isOwner` is treated as Admin** (as it is at the bot).
 - The session stores a **snapshot**: `discordId`, `displayName`, `accessLevel`, `isOwner`, `fetchedAt`. The manager stores no password and no Discord token, and has no user table beyond the Discord id that grants (A4) and audit records refer to.
-- **Refresh.** The snapshot is refreshed from the bot's membership lookup **lazily**: when a request arrives and `fetchedAt` is older than **5 minutes** (concurrent requests share one refresh). A refresh that shows the person is gone, or level 0 with no grants, **ends the session** at once. A changed level replaces the snapshot.
+- **Refresh.** The snapshot is refreshed from the bot's membership lookup **lazily**: when a request arrives and `fetchedAt` is older than **5 minutes** (concurrent requests share one refresh). The owner override is applied first (`isOwner` means Admin whatever the level). A refresh that shows the person is gone, or **not an owner, level 0 and with no grants**, **ends the session** at once. A changed level replaces the snapshot.
 - **Why not ask the bot on every request.** It would tie every manager request to the bot being up, which spec 13 rules out, and it would double the bot's load. A 5-minute bound on a stale role is the price; the bot can shorten it by revoking sessions (A7).
 
 ## 5. A4: The permission model
@@ -77,10 +77,11 @@ Each permission does not imply the others except that `administer` includes all 
 | 2 Manager | `view`, `console`, `operate`, `configure` |
 | 3 Admin, or `isOwner` | all five, and the global scope |
 
-**Per-server grants** add permissions for one Discord id on one server, held in the manager's database. They can only **add**; nothing removes a permission a level provides. A level-0 user with a grant can sign in (the bot's whitelist still applies) and sees only the servers they hold a grant on.
+**Per-server grants** add permissions for one Discord id on one server, held in the manager's database. They can only **add**; nothing removes a permission a level provides. **Holding any permission on a server includes `view` of it**, so a grant of `operate` alone still lets the person see that server (otherwise the `404` below would make the grant useless). A level-0 user with a grant can sign in (the bot's whitelist still applies) and sees only the servers they hold a grant on.
 
 **Enforcement.**
-- **Every route declares the permission it needs** in its schema metadata (ADR 0001 D4). A route with no declaration **fails startup**, and a test lists every registered route and fails if one is undeclared. That makes the default deny.
+- **Every route declares either the permission it needs or `public`** in its schema metadata (ADR 0001 D4). A route with neither **fails startup**, and a test lists every registered route and fails if one is undeclared. That makes the default deny.
+- **`public` is a closed, listed set** that needs no session because it creates one or reveals nothing: `GET /healthz`, the login start, the login callback, the recovery page and its redemption, and `GET /api/v1/auth/session` (which answers that there is no session). Each `public` route names the check it uses instead (login callback: `state` and PKCE; recovery redemption: the token and the `Origin` check; all of them: the rate limits of section 6). A test holds the list of `public` routes, so adding one is a visible change to that test and to this ADR.
 - The check is a single function `can(principal, permission, serverId)` that reads the session snapshot and the **current** grants, so a grant change applies on the next request with no logout. Request bodies, query strings and headers from a browser never carry an identity, a role or a permission.
 - A request for a server the person cannot `view` answers as though it did not exist (`404`), so the manager does not reveal which servers exist.
 - The `actor` the manager sends to the supervisor (ADR 0002) is taken from the session, never from the request.
@@ -90,16 +91,17 @@ Each permission does not imply the others except that `administer` includes all 
 - **Server-side sessions** in the manager's SQLite. The cookie holds only a random 256-bit id; the database stores its **SHA-256 hash**, so a database leak does not yield usable cookies.
 - **Cookie:** `__Host-gsm_session`, `Secure`, `HttpOnly`, `Path=/`, no `Domain`, `SameSite=Lax`. HTTPS only, behind Caddy, which also sets HSTS. `Lax` is used because the return from the bot is a cross-site top-level navigation.
 - **Lifetime:** 24 hours of idle time, **at most 7 days** (the bot's values), and the id is renewed at sign-in (against fixation). A global administrator can end one person's sessions or all sessions; so can the recovery command (A8).
-- **CSRF.** Every unsafe method (`POST`, `PUT`, `PATCH`, `DELETE`) must carry (a) an `X-CSRF-Token` header equal to the token bound to the session, which the SPA reads from `GET /api/v1/auth/session` into memory, never into storage, **and** (b) an `Origin` header equal to the manager's configured origin. A missing or different `Origin`, or a bad token, is refused. `GET` handlers never change state.
+- **CSRF.** Every unsafe method (`POST`, `PUT`, `PATCH`, `DELETE`) must carry (a) an `X-CSRF-Token` header equal to the token bound to the session, which the SPA reads from `GET /api/v1/auth/session` into memory, never into storage, **and** (b) an `Origin` header equal to the manager's configured origin. A missing or different `Origin`, or a bad token, is refused. `GET` handlers never change state. **The one exception is recovery redemption** (A8), which runs before any session exists and so has no session-bound token: it is exempt from the token, **keeps the `Origin` check**, and is protected by the single-use 256-bit recovery token in its body, which a cross-site attacker cannot know, plus the rate limits below.
 - **Rate limits** on the callback, exchange and recovery endpoints, per client IP, with a stricter cap on failures.
 - **Clickjacking and scripts:** `frame-ancestors 'none'` and the strict `script-src 'self'` policy of ADR 0001 D7.
 
 ## 7. A6: Authenticated streams
 
-The event and console streams are SSE (ADR 0001 D6): a `GET` carrying the session cookie, with the same `Origin` check as unsafe methods. There is **no token in any URL**.
+The event and console streams are SSE (ADR 0001 D6): a `GET` carrying the session cookie. A same-origin `EventSource` request may carry no `Origin` header, so the check for streams differs from the one for unsafe methods: a request whose `Origin` is **present and not the manager's origin is refused**, and one with **no `Origin`** needs `Sec-Fetch-Site: same-origin`; a request with neither is refused. There is **no token in any URL**.
 
 - The stream is authorised **at connect** and filtered to the servers the person can `view`; the console stream needs `console` for that server.
 - The server **closes a stream** when the session ends, expires, or the person loses the permission, which the grant and refresh code report to a registry of open streams. An SSE client then reconnects and is refused.
+- **A stream that sends no requests is still revalidated.** Every **60 seconds** the registry runs the lazy refresh (A2) for each session with an open stream and re-evaluates the permission, so access ends within about **6 minutes** of a bot-side revocation even if the bot never calls the revocation hook, and at once if it does.
 - **Spec 15 says "authenticated WebSockets".** SSE meets its purpose (an authenticated real-time stream) and the spec allows "another suitable streaming mechanism". If a WebSocket is ever added (ADR 0001 revisit), it must use the session cookie, check `Origin` during the upgrade and run the same close-on-revocation registry.
 
 ## 8. A7: The bot's service credential
@@ -107,8 +109,8 @@ The event and console streams are SSE (ADR 0001 D6): a `GET` carrying the sessio
 The bot's backend calls the manager's API (BCUK-Bot-4 section, spec 14). It is a **separate principal** from any person.
 
 - **A separate listener.** The manager serves the same API on two loopback listeners. The **public listener** (what Caddy proxies for the manager's subdomain) accepts only sessions and **rejects any service credential**. The **service listener** (`127.0.0.1` on its own port, never in Caddy) accepts only the service credential and rejects cookies. A leaked secret is useless from outside the host.
-- **Credential.** `Authorization: Bearer <keyId>.<secret>`, the secret 256 random bits. The manager stores only a **SHA-256 hash** per key and compares in constant time. The hash list is supplied as a systemd credential (ADR 0001 D9), not a file in a checkout. The bot keeps the secret in its own secret configuration. The secret is **never sent to a browser**, and the bot's pages never contain it.
-- **Rotation.** Two keys can be valid at once. Rotating: add the new key at the manager, deploy it to the bot, confirm from the audit log (last-used time per key) that the old key is unused, then remove it. Rotation is at least yearly and on any suspicion of exposure, and needs no downtime. A command in the recovery tool (A8) can remove all keys at once.
+- **Credential.** `Authorization: Bearer <keyId>.<secret>`, the secret 256 random bits. The manager stores only a **SHA-256 hash** per key, in a table of its own database (`service_key`: key id, hash, created, revoked, last used), and compares in constant time. Keys are added, listed and revoked with `gsm-admin service-keys` (A8), which needs the host's administrator access and prints a new secret once. Because the hashes are in the database and checked on **every service request**, adding or revoking a key takes effect at once with **no restart**. The bot keeps the secret in its own secret configuration. The secret is **never sent to a browser**, and the bot's pages never contain it.
+- **Rotation.** Two keys can be valid at once. Rotating: `gsm-admin service-keys add`, deploy the new secret to the bot, confirm from the last-used time per key that the old key is unused, then `gsm-admin service-keys revoke <keyId>`. Rotation is at least yearly and on any suspicion of exposure, and needs no restart of the manager. `gsm-admin service-keys revoke --all` invalidates every key on the next request.
 - **Acting for a person.** The bot sends `X-Acting-User` (the Discord id) and `X-Acting-Level` (the level it holds for that person). The manager **accepts these only on the service listener from the authenticated service principal**, then computes permissions as in A4, so grants and the baseline apply as for a browser. This is the one place the manager takes a role from another system, and only from the system it already trusts as identity provider.
 - **Permission ceiling.** Through the service path the most a person can do is `view`, `console` and `operate`, the things spec 14 gives the bot. **`configure`, `administer` and forced termination are refused there**; they need the manager's own interface. A stolen service credential therefore cannot delete a server, restore a backup or change grants.
 - **Revocation hook.** The service listener also takes `DELETE /api/v1/auth/sessions?discordId=…`, so the bot can end a person's manager sessions the moment it revokes them (the bot's "sign out other sessions" or a removed member), without waiting for the 5-minute refresh. Optional for the bot to use.
@@ -123,7 +125,7 @@ The bot's backend calls the manager's API (BCUK-Bot-4 section, spec 14). It is a
 2. It prints a one-time URL, `https://<manager origin>/auth/recover#<token>`. The token is in the **fragment**, so it never reaches Caddy's logs or the server's access log; the page's script posts it to the manager.
 3. Redeeming it creates a **recovery administrator session**: all permissions in every scope, **1 hour** long, no bot refresh and no dependency on the bot, a permanent banner in the UI, and a fixed audit identity (`recovery`). It cannot outlast an hour; the command is run again.
 
-The same tool has `gsm-admin sessions revoke --all` and `gsm-admin service-keys revoke --all`, for a suspected compromise.
+The same tool has `gsm-admin sessions revoke --all` and `gsm-admin service-keys add|list|revoke`, for a suspected compromise and for rotation (A7).
 
 **Always available, always loud.** Recovery works whether the bot is up or not (so there is one path to test, not two). Issuing and redeeming are both audited, and the UI shows the banner. It does not work when the manager's database is down: that is a host operation, not an application one.
 
@@ -135,7 +137,7 @@ The same tool has `gsm-admin sessions revoke --all` and `gsm-admin service-keys 
 |---|---|
 | Bot down, person already signed in, snapshot fresher than **15 minutes** | Everything their last-known permissions allow, unchanged |
 | Bot down, snapshot older than 15 minutes (a refresh failed for that long) | **Reads continue** (`view`, and console reading); **every change is refused** with the problem code `auth_provider_unavailable`, including start, stop, restart, console input and configuration |
-| Bot down, a new sign-in | Refused with a clear message at the manager's callback; the sign-in redirect would not complete anyway |
+| Bot down, a new sign-in | The manager's own "sign-in is unavailable" page, shown before any redirect (section 3); if the bot fails after the redirect, the code exchange fails and the manager shows the same page |
 | Recovery administrator | Unaffected (A8) |
 | Bot comes back | The next request refreshes the snapshot and normal behaviour resumes with no re-sign-in |
 | Supervisor, game servers, inactivity shutdowns, scheduled backups | Unaffected; they never needed the bot or a person (ADR 0002) |
@@ -153,19 +155,23 @@ Every authentication and authorisation event is written to the manager's audit l
 | Login flow | Fake provider: a callback with a wrong `state`, a wrong verifier, an expired code, a reused code and an unregistered `redirect_uri` | Each refused; the session is never created |
 | Open redirect | `returnTo` of another origin, a protocol-relative URL and a `javascript:` URL | Replaced by `/` |
 | Role never from the browser | A browser request carrying `X-Acting-User` or a role in the body, query or headers | Ignored on the public listener; the service headers are rejected there |
-| Deny by default | Enumerate every registered route | A route with no declared permission fails startup and the test |
+| Deny by default | Enumerate every registered route | A route with neither a permission nor `public` fails startup and the test; the `public` set equals the listed one |
+| Grant implies view | Grant only `operate` to a level-0 person | They can see that server and nothing else |
+| Owner at level 0 | Fake provider returns `isOwner` with level 0 and no grants, on sign-in and on refresh | Session kept as Admin |
 | Permission matrix | Each level, each grant and each permission against each route and server | Matches section 5, including `404` for an unviewable server |
 | Grant change | Add and remove a grant with a live session and a live stream | Applies on the next request; the stream closes on removal |
 | CSRF | An unsafe request with a missing or wrong token, with a foreign `Origin`, with no `Origin` | Refused; the same request by the SPA succeeds |
 | Cookie flags | Inspect the `Set-Cookie` | `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, no `Domain` |
 | Session storage | Read the database | Only a hash of each session id |
-| Stream auth | Connect without a session, with a foreign `Origin`, without `console` for the console stream; end the session while connected | Refused, or closed at once |
+| Stream auth | Connect without a session, with a foreign `Origin`, with no `Origin` and no `Sec-Fetch-Site`, without `console` for the console stream; end the session while connected | Refused, or closed at once; a same-origin browser stream with no `Origin` connects |
+| Idle stream | Revoke at the fake provider and send no requests on an open stream, without calling the hook | The stream closes within about 6 minutes |
 | Service listener | A cookie on the service listener; a service credential on the public listener | Both refused |
 | Ceiling | The service principal asks for `configure`, `administer` and forced termination | Refused with a permission error and audited |
-| Rotation | Two keys valid at once, remove the first, use it | Old key refused after removal; last-used time recorded |
+| Rotation | Two keys valid at once, revoke the first, use it; `revoke --all` | Old key refused on the next request with no restart; last-used time recorded |
 | Offline grace | Stop the fake provider; request at 14 and at 16 minutes | Allowed at 14; changes refused at 16, reads still allowed |
 | Revocation | Fake provider reports the person gone, on refresh and by the hook | Session ended at once |
-| Recovery | Issue, redeem, redeem again, redeem after 10 minutes, redeem with the bot down | First works; the rest refused; works offline; audit has both events; the token is not in any log |
+| Recovery | Issue, redeem, redeem again, redeem after 10 minutes, redeem with the bot down, redeem with a foreign `Origin` | First works; the rest refused; works offline; audit has both events; the token is not in any log |
+| Offline sign-in | Stop the fake provider and start a login | The manager's own page, no redirect |
 | Secrets in logs | Run the suite with debug logging | No secret, token, code or cookie in any output |
 
 ## 13. Consequences, risks and alternatives
@@ -193,8 +199,8 @@ Every authentication and authorisation event is written to the manager's audit l
 | #31 status stream and #33 console | Authorisation at connect, close-on-revocation, no token in a URL (A6) |
 | #32 lifecycle | `administer` for forced termination, and the service ceiling |
 | #21 audit | The auth events and fields in section 11 |
-| #18 persistence | Tables for sessions (hashed id), grants, the permission mapping, service key hashes, recovery tokens |
-| #17 scaffold and #69 deployment | The configured guild id, the manager origin, the second listener's port, the systemd credential for the service key hashes, the Caddy site for the public listener only |
+| #18 persistence | Tables for sessions (hashed id), grants, the permission mapping, `service_key` (hashes), recovery tokens |
+| #17 scaffold and #69 deployment | The configured guild id, the manager origin, the second listener's port, the Caddy site for the public listener only |
 | #65, #66 (bot, Phase 6) | The bot's authorize, exchange and membership endpoints, the session-revocation call, the bot's client and the key held in its own secrets |
 | #73 hardening | The permission and offline tests from section 12 on a real host |
 
