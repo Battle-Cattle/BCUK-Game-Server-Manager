@@ -2,7 +2,7 @@
 
 Output of [#14](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/14) (part 6 of 8 of #1). Documentation only: nothing was run, installed or changed.
 
-- **Checked against:** `main` @ `80d986d` (2026-12-15).
+- **Checked against:** `main` @ `80d986d` (2026-12-15). Where this document and [ADR 0004](../adr/0004-minecraft-initial-scope.md) differ, the ADR governs.
 - **Sources read (2026-12-15):**
   - Mojang's version manifest (`piston-meta.mojang.com/mc/game/version_manifest_v2.json`) and the per-version JSON for the latest release, **26.4**. These are primary sources.
   - Microsoft's Bedrock Dedicated Server pages on learn.microsoft.com (*getting started*, *server.properties*, *commands*). Primary for Bedrock.
@@ -79,7 +79,7 @@ The spec makes **zero players from a valid, fresh count** the only inactivity co
 | **RCON `list`** | Names (and UUIDs with `list uuids`) | Live | Needs RCON enabled with a password in a file and on a socket; the **output text format is not documented** on the wiki page (the commonly seen "There are N of a max of M players online:" is unverified here) | Possible, parsing is fragile. Not recommended as the primary source |
 | **Log parsing** (`joined the game`, `left the game`) | Inferred | Not authoritative: lost lines, restarts, crashes and log rotation make the inferred count wrong | | **Not allowed** as a source for inactivity |
 
-Notes for ADR 0005: freshness must be defined per source (a timestamp taken when the reply arrived, a maximum age, an explicit `unavailable` and `stale` state). A server that is starting, saving or paused (`pause-when-empty-seconds`, default 60) may answer slowly or not at all; the paused state itself implies zero players, but **only the server's own answer may be trusted**, not the setting. A timeout is never zero.
+Notes for ADR 0005: freshness must be defined per source (a timestamp, a maximum age, an explicit `unavailable` and `stale` state). For the status ping the arrival time is **not** the time of the count, and no maximum age is known, so ADR 0004 treats a ping count as informational only unless #42 proves a bound. A server that is starting, saving or paused (`pause-when-empty-seconds`, default 60) may answer slowly or not at all; the paused state itself implies zero players, but **only the server's own answer may be trusted**, not the setting. A timeout is never zero.
 
 ### Bedrock
 
@@ -136,13 +136,13 @@ The capability model (ADR 0005) must let Bedrock omit RCON, query, a reliable pl
 
 ## 11. Findings that affect the plan
 
-1. **Java 25 is installed on the host (OpenJDK 25.0.5.1)**, which meets 26.x, but older Minecraft versions need Java 21, 17 or 8. The first release should support **only versions whose required Java is installed**, and read `javaVersion` from the manifest rather than guess. Multiple JDKs is a Phase 3 install concern.
-2. **The management server is the best player-count source, but it needs 1.21.9 or later, an enabled setting and a secret in a file.** The manager owns the instance's `server.properties` and can set these at install time, but it must keep the secret out of the audit log, the API and the console stream. The status ping is a sound second source for the count.
+1. **Java 25 is installed on the host (OpenJDK 25.0.5.1)**, which meets 26.x, but older Minecraft versions need Java 21, 17 or 8. The first release should support **only versions whose required Java is installed**, and read `javaVersion` from the manifest rather than guess. Multiple JDKs are deferred with the wider version range (ADR 0004 S2).
+2. **The management server is the best player-count source, but it needs 1.21.9 or later, an enabled setting and a secret in a file.** The manager owns the instance's `server.properties` and can set these at install time, but it must keep the secret out of the audit log, the API and the console stream. The status ping can show a count, but a cached snapshot has no known maximum age, so it cannot drive inactivity shutdown unless #42 proves a bound.
 3. **No timeout is zero.** Every source can fail silently; the count result type must carry `unavailable` and `stale` (ADR 0005).
 4. **Backups need the server's cooperation, and a live copy is not fully consistent.** `save-all flush` blocks; completion is observable only through the management server or by observing the files, so the backup design (#56) must decide how to know the save is done.
-5. **Stop is a console command.** Signal handling is undocumented, so the supervisor keeps stdin (or the management server) as the graceful path and uses a signal only through a path ADR 0002 already defines. No silent kill.
+5. **Stop is a console command.** Signal handling is undocumented, so the supervisor keeps the stdin `stop` command as the graceful path and uses a signal only through a path ADR 0002 already defines. No silent kill.
 6. **26.x moved world files.** Backup, import and the world list must not assume `world_nether` and `world_the_end`.
-7. **EULA is an owner decision**, with the manager recording who accepted and when.
+7. **EULA:** decided in ADR 0004 S4: accepted per install by a person with `administer`, with the manager recording who accepted and when.
 8. **Version naming changed** (26.x), so "latest" must be read from the manifest and never parsed as `1.x`.
 9. **Third-party sourcing.** Several Java facts rest on the community wiki and an automated page extraction. They are acceptable for planning but must be confirmed on a real server before an adapter declares the capability.
 
@@ -159,7 +159,7 @@ The capability model (ADR 0005) must let Bedrock omit RCON, query, a reliable pl
 | Minecraft EULA text and the download terms | The owner reads `minecraft.net/eula` and the download pages (both returned 503 here) | #39 |
 | Bedrock: version source, console commands, player-count source | Download the server and test it | #47 |
 | Paper, Fabric, Forge, NeoForge | Research when #47 or #46 is picked up | #46, #47 |
-| Whether the manager may set `eula=true` | Owner decision | #39, ADR 0004 |
+| Whether the manager may set `eula=true` | Decided: ADR 0004 S4 (per install, by a person with `administer`) | #39 |
 
 ## 13. Effect on the Phase 3 issues (#4)
 
@@ -168,11 +168,11 @@ Provisional until the ADRs land; recheck each against them and add a dated note.
 | Issue | Effect |
 |---|---|
 | #38 adapter skeleton and launch definition | Launch definition is `java` with a validated JVM argument allowlist, `-jar server.jar --nogui` and a per-instance directory, port and memory limit. A Java runtime is chosen from `javaVersion` |
-| #39 installation and version management | Manifest-based download with SHA-1 and size check; EULA step needing the owner's acceptance; `server.properties` created with the management server on |
+| #39 installation and version management | Manifest-based download with SHA-1 and size check; EULA step accepted by a person with `administer`; `server.properties` created with the management server on |
 | #40 import and detection | Markers in section 9; refuse other distributions; handle both world layouts |
 | #41 console, startup detection and graceful shutdown | `stop` on the console; startup detection source to be decided by test; no silent kill |
-| #42 reliable player count and list | Management server first, status ping as fallback, query optional; never zero on failure; list may be partial |
+| #42 reliable player count and list | Management server first; the status ping is informational unless #42 proves an age bound; query unused; never zero on failure; list may be partial |
 | #43 configuration and player administration | `server.properties` edited only while stopped; whitelist, ops and bans through commands or the management server |
 | #44 world management and backup preparation | `save-off` / `save-all flush` / `save-on` with a guaranteed `save-on`; world folders by layout |
-| #45 multi-instance tests | Per-instance ports for game, query, RCON and management; each needs its own directory and heap |
+| #45 multi-instance tests | Per-instance ports for game and management (query only if enabled later; RCON off); each needs its own directory and heap |
 | #46, #47 | Deferred. Vanilla has no mods or plugins; Bedrock and other distributions are researched then |
