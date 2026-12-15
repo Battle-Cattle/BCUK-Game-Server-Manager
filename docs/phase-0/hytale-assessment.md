@@ -2,11 +2,11 @@
 
 Output of [#15](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/15) (part 7 of 8 of #1). Documentation only: nothing was run, installed or changed.
 
-- **Checked against:** `main` @ `bc960149e62a87721a55462e03ab75df6d3c2c51` (2026-11-28).
+- **Checked against:** `main` @ `bc960149e62a87721a55462e03ab75df6d3c2c51` (2026-11-28). **Rechecked 2026-12-15 against `main` @ `f72c7d0` (ADRs 0001 to 0004): see section 13.** Where section 13 differs from the text below, section 13 governs; the original text is kept for the record.
 - **Source:** the official *Hytale Server Manual* (Hypixel Studios support site, article 45326769420827), saved by the repo owner as an HTML file and read in full. The article showed "Updated 1 month ago" at capture; the capture date was not recorded, so re-read the live page before relying on version-specific details. Hytale is **Early Access** and the manual says several features are still to come.
 - **Not read:** the *Server Provider Authentication Guide* (linked from the manual), the downloader's `QUICKSTART.md` (inside its zip), and the full `--help` output (the manual truncates it with `[...]`). Items that depend on them are marked unconfirmed.
 - **Not tested:** no Hytale server was run. Everything below is what the documentation says, not observed behaviour.
-- **Status:** input to ADR 0005 (#16) and to Phase 4 (#5). Not a decision.
+- **Status:** input to ADR 0005 (#16) and to Phase 4 (#5), and to a proposed Hytale scope ADR (section 13.5). Not a decision.
 
 Legend: **Confirmed** = stated in the official manual. **Unconfirmed** = not stated, or only from a third party, so it must be tested before an adapter relies on it. **Unsupported** = the manual says it does not exist yet.
 
@@ -168,3 +168,64 @@ Provisional until the ADRs land; recheck each against them and add a dated note.
 | #52 config, worlds, players | Config only while stopped; world list from `universe/worlds/`; player count only if a source is verified |
 | #53 backup preparation | Layout is documented; consistency unproven |
 | #54 multi-instance tests | Per-instance UDP ports and directories; real-server tests need a licence |
+
+## 13. Recheck 2026-12-15 against ADRs 0001 to 0004
+
+Checked against `main` @ `f72c7d0`. No Hytale server was run. **The primary sources could not be re-read:** the live *Server Manual* (article 45326769420827), the *Server Provider Authentication Guide* (45328341414043) and a hosting provider's authentication page all returned HTTP 403 to the fetch tool on 2026-12-15, so every "Confirmed" above still rests on the owner's saved copy of the manual and the "Updated 1 month ago" caveat in the header still applies. Nothing below changes a recorded finding about what Hytale does; it records what the ADRs have since decided and what remains open. No decision here changes #15's outcome (the server is available; the adapter's stop, console, count and backup capabilities are unconfirmed), so #15 stays closed.
+
+### 13.1 Settled by the ADRs
+
+| Topic | Original text | Now |
+|---|---|---|
+| Launcher script versus direct Java (section 9 finding 2, section 12 #48) | Open design decision for ADR 0002 | **Decided in ADR 0002 section 9.** The game is launched directly or through a launcher that `exec`s it, never through a looping script; `start.sh` is rejected at validation. The adapter must therefore reproduce what the script supplied: `--assets ../Assets.zip`, the `jvm.options` contents and the `--backup` flags. JVM arguments pass the closed allowlist (ADR 0004 S5) |
+| Exit code 8 | "Treat as an expected restart whatever `AutoApplyMode` is set to" | The adapter **declares** `8` in the closed expected-restart list. It starts a new unit invocation, is bounded at 3 in a row and never goes through the crash policy. Staged files are applied only by an adapter pre-start action, on an explicit intent. Other non-zero codes and signals are crashes under the per-server policy (default `never`) |
+| Headless console input (finding 4, section 11) | Open; "supervisor may need to own stdin" | **Design settled** (ADR 0002 section 10): the holder owns the game's stdin, stdout and stderr and re-exposes them. Whether Hytale's console reads piped stdin without a terminal is still a **test**. An RCON or HTTP plugin channel is **not** an allowed stop strategy (ADR 0002 allows only a stdin command or an allowed signal) |
+| No documented graceful stop (finding 3) | Adapter cannot declare it | The adapter declares stop strategy **`none`** until a command or signal is verified (ADR 0002 section 8): `stop` is refused with the reason, a host shutdown sends only systemd's `SIGTERM`, inactivity shutdown and restart are unavailable, and forced termination is the only deliberate stop. `/stop` (not in the manual) and `SIGTERM` are candidates to test, and a signal is acceptable only if a test shows a save and a clean exit |
+| Memory (section 10) | "Per-server `MemoryMax` ... needed" | The ceiling is the group limit on `gsm-games.slice`; per-server limits scope accounting and OOM, not security. Add an admission rule: refuse or warn when the declared per-server limits sum above the ceiling. Expose view distance and `-Xmx` |
+| Ports | One UDP port per instance | The contract must carry a **protocol per port** (TCP or UDP) and the conflict check must probe UDP. The manager always passes an explicit `--bind` (ADR 0004 section 8, item 6) |
+
+### 13.2 Rules the ADRs now impose on this assessment
+
+- **Backup.** Under ADR 0004 section 7 a copy is `consistent` only after a **supervisor-confirmed graceful exit**. With stop strategy `none` no Hytale copy can be `consistent`, Hytale has no verified save-off equivalent so `world-consistent` does not apply, and the server's own `--backup` output is `unverified` until tested. The `--backup` flags default on only through `start.sh`, so a direct launch needs an explicit choice. Backups the server writes under `Server/backups` sit inside the install and are not the manager's backups. The failure behaviour of `Update.RunBackupBeforeUpdate` (it needs a backup directory) is unknown and needs a test.
+- **Credentials.** `auth.enc` and `auth.key` follow the secret rules of ADR 0004 section 6: never logged, audited or returned by the API, and **excluded from backups, diffs, history, import and export** (a restored server then needs a new device login). With the file-access amendment they are group-readable by the manager's service user, so "do not read these" needs a code-level denylist and the `O_NOFOLLOW` rules of ADR 0004 section 4. Because all game servers run as `gsm-game` (ADR 0002 accepts no isolation between servers), a Hytale mod or plugin, which is arbitrary Java, can read every server's `auth.key`; this is an accepted risk to record, as ADR 0004 did.
+- **Device login.** The code and URL appear on the console, which is persisted to a rotated log. As ADR 0004 S4 does for the EULA, the step is **interactive only, by a person with `administer`**, never by an API token, schedule or the bot, audited, and run as a registered workflow action rather than a free-form `/auth` on the console. Whether the code and URL are redacted from persisted logs is a decision for the install design.
+- **Player count.** A count from `Nitrado:Query` (or any plugin that may cache) is stamped with the time the request was **sent**, and is informational only and `unavailable` for inactivity unless a test shows an age bound (ADR 0004 section 6). A count built only from join and leave events needs a fresh request at connect, reconnect and the pre-shutdown recheck. New gap: the supervisor's probe is a closed kind and launch files hold no secrets (ADR 0002), so if `Nitrado:WebServer` needs a token the contract must say where the probe reads it. Installing third-party plugin jars is new trust surface and needs a source allowlist and a hash check, and nothing is installed by inference on import.
+- **Import.** The file-access amendment (install roots `gsm-game:gsm-game`, mode `2770`) conflicts with "import never moves or rewrites files": an imported tree owned by another user cannot be managed in place, so an explicit, owner-approved **adopt** step separate from detection is needed (the same applies to #40). `start.sh` is never run, and an imported `jvm.options` must pass the JVM-argument allowlist (a `-javaagent` is a code-execution vector); a server needing a Java the host lacks is shown, not startable (ADR 0004 section 3).
+- **Updates.** The server's own hourly check and download conflict with "the manager owns the update policy". The choice is `Update.AutoApplyMode=Disabled` set at install (config is edited only while stopped) or `HYTALE_DISABLE_UPDATES` as a launch environment variable, which would need adding to the closed environment allowlist. Also test: exit code 8 when nothing is staged, and whether an operator typing `/update apply --confirm` on the console would then apply a staged update without the manager's intent (the adapter may need to refuse that input).
+
+### 13.3 New secondary information (2026-12-15, not verified)
+
+From web search results and two public plugin pages, **none** of it from Hytale's own documentation:
+
+- **Provider route.** Search summaries describe the *Server Provider Authentication Guide* as covering automatic authentication of up to 500 servers, with provisioned tokens and a 30-day refresh-token lifetime. **Unconfirmed**: the guide itself was not readable. A third-party guide quotes a limit of 100 servers per licence, which contradicts the 500 recorded in section 1, so **the licence limit is unconfirmed** until the owner reads the primary source.
+- **`Nitrado:Query`** (CurseForge page): "Exposes server information via an HTTP endpoint", requires `Nitrado:WebServer`, "Returns current player count and default world name", and returns only the sections the authenticated user may view. No endpoint path, field names, update frequency or authentication mechanism is stated. MIT licence.
+- **`HyQuery`** (GitHub `Hyvote/hyquery`, MIT): a UDP query plugin with a binary request and reply, an online-player count (`uint32`), a worker status update default of 5 seconds, a 5-second response cache and a rate limit of 10 requests per second per address. Another candidate count source; same rules as above (cache means no proven age bound).
+- A third plugin, `QueryHy` (HTTP JSON, default port 5523), appears in search results only.
+
+These are claims by plugin authors, not tested behaviour, and do not change the "no built-in count" finding.
+
+### 13.4 Open items, with owner and test split
+
+| Item | Type | Affects |
+|---|---|---|
+| Unattended install and authentication terms: read the *Server Provider Authentication Guide* and `QUICKSTART.md`; confirm the 100 or 500 licence limit and whether credentials are per server | Owner reads | #49, #54, ADR 0005 (#16) |
+| Download integrity and host allowlist for the downloader or bootstrap (no hash source is recorded; ADR 0004 S3 sets the bar) | Owner decision and test | #49, #34 |
+| Does `/update` work without `start.sh` (the updater is disabled without the layout and launcher script)? | Test | #48, #49, #24 |
+| Update policy (`AutoApplyMode`, `HYTALE_DISABLE_UPDATES`, `/update apply` from the console, exit 8 with nothing staged) | Owner decision and test | #48, #49, #25, #51, #59, #60 |
+| Graceful stop (`/stop`, `SIGTERM`, stdin end-of-file, normal-shutdown exit code) | Test | #51, #53, #56, #61, #62, #25, #16 |
+| Piped stdin without a terminal; behaviour on end-of-file, `SIGPIPE` and holder death | Test | #33, #51, #26 |
+| Player-count source, endpoint, caching, age bound and where the probe's secret lives | Test and design | #52, #61, #62, #16 |
+| Third-party plugin install trust (source, hash, who installs) | Owner decision | #52 |
+| `--backup` consistency, format, restore, `RunBackupBeforeUpdate` failure, whether `auth.*` stays out of backups | Test and owner decision | #53, #56 |
+| `--disable-sentry` (a privacy decision with no ADR precedent; the conservative default is disabled) | Owner decision | #48 |
+| Full `--help` and a flag allowlist | Test | #48 |
+| UDP port policy, provider firewall, memory admission ceiling | Owner and test | #48, #54, #26 |
+| Import "adopt" step against the ownership amendment | Owner decision | #50, #40, #26 |
+
+Real-server tests need a game licence, which gates #51 to #54. #61 and #62 also need rechecking: an inactivity countdown is never resumed after a supervisor restart (ADR 0002 section 9).
+
+### 13.5 Should there be a Hytale scope ADR?
+
+**Recommendation: yes, a short ADR 0006 ("Hytale initial scope"), accepted before #48 starts, as the first part of Phase 4.** It is not an output of #15 (the issue asks only for this assessment), and ADR 0005 (#16) should not carry it: that ADR is the generic contract and should not wait on a licence or on the owner reading the provider guide.
+
+Reasons: the open choices above are product and policy decisions (install trust and terms, interactive login, update policy, launch shape and flag allowlist, count source and trust, backup level and credential exclusion, ports and memory), each of which ADR 0004 settled for Minecraft; #48 to #54 would otherwise each re-argue the same cross-cutting decisions; and a "provisional until verified" capability table, as in ADR 0004, lets Phase 4 start with stop strategy `none`, no count and no inactivity shutdown, flipping each capability by a dated note when a test passes. ADR 0006 should refer to ADR 0002 section 9 and ADR 0004 rather than restate them. Creating it means adding a sub-issue under #5 and "Depends on" edges from #48 to #54, which is a split that needs the owner's say.
