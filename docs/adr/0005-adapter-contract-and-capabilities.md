@@ -115,7 +115,7 @@ type PlayerCountResult =
       count: number;              // integer >= 0
       source: string;             // probe kind or method that produced it
       grade: 'inactivity' | 'informational';
-      requestedAt: number;        // when the request was SENT (ms since the epoch, supervisor clock)
+      requestedAt: number;        // when the request was SENT (supervisor's monotonic clock, ms)
       cacheAllowanceMs: number;   // verified maximum cache age of the source, 0 for a live read
       maxAgeMs: number;           // the freshness limit for this source
       completeList?: boolean }
@@ -126,7 +126,7 @@ type PlayerCountResult =
 ```
 
 - **There is no number on the unavailable branch.** Code cannot read a count from an unavailable result, and there is no default. `stale` is not a stored value: it is **computed by the consumer** and means `now - (requestedAt - cacheAllowanceMs) > maxAgeMs`. The earliest possible sample time is the request time minus the verified cache allowance, so a cached reply is never judged younger than it is (a zero sampled before the request is measured from the sample, not the request). An adapter whose source has no known cache bound declares **no** inactivity-grade count (`unverified_age`).
-- **Time is measured by the supervisor only**, with its own clock. An adapter or the API never decides freshness for inactivity.
+- **Time is measured by the supervisor only**, with its own monotonic clock, so a wall-clock change cannot make a count look fresh. A count is never carried across a supervisor restart (ADR 0002 section 9: nobody observed the count while it was down). An adapter or the API never decides freshness for inactivity.
 - **Validity for inactivity** means all of: `status: 'ok'`, `grade: 'inactivity'`, not stale at the moment of use, produced by a supervisor probe. The **immediate pre-shutdown recheck** is a **new request**, never a cached value (spec 12). A count built from join and leave events is never used without a fresh request at connect, at reconnect and in the recheck, and not after any gap in the event stream (ADR 0004 section 6).
 - **Failure states** are `unavailable` with a reason: a timeout, a refusal, a malformed reply, a bad credential, a game that is starting, stopping, saving or paused, and a state the adapter cannot tell. They **suspend the countdown and never count as zero** (spec 12).
 - **The gate (C5).** `inactivityShutdown` is `supported` only if the adapter declares a probe producing inactivity-grade counts **and** its stop strategy is not `none` (ADR 0002 section 8). Otherwise it is `unavailable` or `unsupported` with an explanation shown next to the setting, and the setting cannot be turned on. Import never turns it on (spec 12). A change to the declared probe or stop strategy on an upgrade that removes the gate switches it off and records why.
