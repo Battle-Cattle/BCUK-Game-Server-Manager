@@ -1,6 +1,7 @@
 # ADR 0005: Adapter contract, capability model and player-count reliability
 
-- **Status:** **Proposed** (2026-12-15). The repo owner made the four choices in section 12 on 2026-12-15, each as recommended. The ADR itself is not yet accepted.
+- **Status:** **Accepted** by the repo owner on 2026-12-15, who made the four choices in section 12 as recommended and asked for the ADR to be reviewed and accepted. An independent review of the proposed text found 8 major and 6 minor points; they were fixed before acceptance (the probe's request allowlist, the context's channels, the tool registry, the supervisor-measured age, the `inactivity.hold` operation, the secret copy, the capability-to-method map, permissions, download digests). (Proposed earlier the same day.)
+- **Amends:** ADR 0002 section 6 and section 7 (secret store, `inactivity.hold`, the job operation, the console filter) and ADR 0004 section 6 (the copy of the management secret). Dated notes are in those ADRs.
 - **Date:** 2026-12-15
 - **Issue:** [#16](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/16) (part 8 of 8 of #1)
 - **Checked against:** `main` @ `99592fe`.
@@ -27,7 +28,7 @@ The contract therefore has two halves: **data** the supervisor consumes, and **m
 | C1 | Shape | One `GameAdapter` per game and edition (`minecraft-java`, later `minecraft-bedrock`, `hytale`), loaded **only by the API**. A static **descriptor** plus methods that receive a narrow **context**. No inheritance between games | One class hierarchy with Minecraft as the base; adapters in the supervisor |
 | C2 | Capabilities | A **closed core list**. Each is `supported`, `unavailable` (with a reason, per server) or `unsupported`, always reported explicitly. Game-specific extras are **extension descriptors** rendered generically | A free-text feature list; per-game UI code in the core |
 | C3 | What the supervisor gets | **Data from closed sets** in `packages/contract`: launch definition, ports with protocol, readiness signal, stop strategy, expected-restart exit codes, pre-start action, probe definition. A new kind needs a supervisor release | Calling adapter code; free-form commands |
-| C4 | Player count | A **discriminated result**: `ok` with a count, a source, a request time and a maximum age, or `unavailable` with a reason. There is no number on the unavailable branch. Only a **supervisor probe** produces inactivity-grade counts | A nullable number; a default of zero |
+| C4 | Player count | A **discriminated result**: `ok` with a count, a source and an age measured by the supervisor, or `unavailable` with a reason. There is no number on the unavailable branch. Only a **supervisor probe** produces inactivity-grade counts | A nullable number; a default of zero |
 | C5 | Inactivity gate | Inactivity shutdown is available only when the count is inactivity-grade and the stop strategy is not `none`. Otherwise it is off, with an explanation | Enabling it by inference |
 | C6 | Install and update | **Workflows** of declared steps, some interactive (an audited actor with a named permission). Downloads go through a host-allowlisted client. A step that needs a process is a **registered job** run by the supervisor | Adapters spawning processes or running shell commands |
 | C7 | Configuration | **Versioned TypeBox schemas** with annotations (`secret`, `managed`, `editableWhen`), migrations as pure functions, game metadata in one namespaced block | One config model for all games |
@@ -46,7 +47,12 @@ packages/contract  schemas and types for everything that crosses the line
 
 **Descriptor** (static, no I/O): `adapterId`, `name`, `contractVersion`, the allowed `edition` and `distribution` values, the configuration schema versions (section 8), the capability list (section 4), the **hosts** the adapter may download from (exact names, section 7), the registered commands (section 6) and the extension descriptors.
 
-**Context.** Every method gets a context object instead of ambient access. It offers: a file API scoped to the server's install root (the safe-path rules of #34: canonical paths, no symlink escape, `O_NOFOLLOW`), a download client that refuses any host not in the descriptor, the audit log, a clock, and read access to the supervisor's state for that server. It offers **no way to spawn a process, open an arbitrary socket or file, or run a shell.** This is the contract's enforcement of "no arbitrary shell execution": an adapter cannot do what its context does not provide, and the conformance suite (section 10) checks that an adapter imports nothing outside the contract and an allowlist of modules.
+**Context.** Every method gets a context object instead of ambient access. It offers: a file API scoped to the server's install root (the safe-path rules of #34: canonical paths, no symlink escape, `O_NOFOLLOW`, refusal of hard links), a download client (section 7), the audit log, a clock, read access to the supervisor's state for that server, and three narrow channels:
+- **`console.sendRegistered(commandId, args)`**: sends one of the descriptor's registered commands (ADR 0004 section 5) through the supervisor's `sendConsoleInput`. It takes no free text.
+- **`serverChannel(portName)`**: a client for one of the server's **own declared loopback ports** (`purpose: management` or `query`), for kinds in a closed set (`jsonrpc-websocket`, `http-json`, `status-ping`). The host is fixed to `127.0.0.1`, and only requests and notifications the **descriptor lists** can be sent, each of which must also be on the per-kind **read-only allowlist** in `packages/contract` (for Minecraft: reading `minecraft:players` and receiving the `saving` and `saved` notifications; no management call that changes the game).
+- **`inactivity.hold(reason, ttlMs)`**: asks the supervisor to hold the inactivity countdown (section 6).
+
+It offers **no way to spawn a process, open any other socket or file, or run a shell.** This is the contract's enforcement of "no arbitrary shell execution": an adapter cannot do what its context does not provide, and the conformance suite (section 10) checks that an adapter imports nothing outside the contract and an allowlist of modules.
 
 **Methods** (API only). The permission is from ADR 0003; the adapter does not check it, the route does, but the contract records it so routes and the capability list agree.
 
@@ -54,15 +60,19 @@ packages/contract  schemas and types for everything that crosses the line
 |---|---|---|
 | `describe()` | The descriptor | none |
 | `validateConfig(config)` | Validate and migrate a game config block | `configure` |
-| `detect(path)` | Recognise an existing installation without changing it | global `administer` |
-| `install(server, options)`, `update(server)` | Return a **workflow** (section 7) | `administer` for install, `operate` for update (the workflow may require more) |
+| `detect(path)` | Recognise an existing installation without changing it. The path has already passed the permitted-directories check (spec 7, #34) before the adapter sees it | global `administer` |
+| `install(server, options)` | Return a **workflow** (section 7). Adding a server is a global action | global `administer` |
+| `checkUpdate(server)`, `update(server)` | Detect a newer version; return an update **workflow**. Replacing game files changes the server | `view` to check, `configure` to apply (a step may require more) |
 | `buildLaunch(server)` | Pure: from the server record and its config, produce the launch data of section 5 | internal |
 | `getStatusDetail(server)` | Game-specific detail for display (version, readiness hints). Lifecycle state is the supervisor's, never the adapter's | `view` |
 | `getPlayerList(server)` | Names where the game exposes them. **May be partial** (`complete: false`) and never feeds inactivity | `view` |
 | `getInformationalCount(server)` | A count from a source that cannot be inactivity-grade (the Minecraft status ping) | `view` |
-| `commands` (registry) | Registered, validated console commands (section 6) | per command |
-| `prepareBackup(server, mode)` | Section 9 | `operate` |
+| `commands` (registry) | Registered, validated console commands (ADR 0004 section 5). Free text needs `console`; commands that change players or the world need `configure` | per command |
+| `getVersion(server)`, `listWorlds(server)` | Read-only detail for display | `view` |
+| `prepareBackup(server, mode)` | Section 9. Restoring is `administer` (ADR 0003); the permission for taking a backup is set with the backup engine (#56) | set by #56 |
 | `capabilities(server)` | Per-server capability states (section 4) | `view` |
+
+**Which capability has what.** `console.read` and `console.send` are the supervisor's console stream and `console.sendRegistered` (the API route enforces the permission); `lifecycle.gracefulStop` is the declared stop strategy; `install` and `import` are `install` and `detect`; `version.detect` is `getVersion`; `update.check` is `checkUpdate` and `update.manual` is `update`; `config.read` and `config.edit` are API routes over the configuration schema; `players.count` is the probe (or `getInformationalCount`); `players.list` is `getPlayerList`; `players.manage` is the registered commands; `worlds` is `listWorlds`; `backup.stopped` and `backup.live` are `prepareBackup`. `plugins` and `mods` are reserved ids with no method in the first release: no adapter declares them until a later contract version adds one. The conformance suite checks this map.
 
 Lifecycle (`start`, `stop`, `restart`, forced termination) is **not an adapter method**. It belongs to the supervisor (spec 8, ADR 0002). The adapter only supplies the data the supervisor runs.
 
@@ -70,15 +80,15 @@ Lifecycle (`start`, `stop`, `restart`, forced termination) is **not an adapter m
 
 A **core list** of capability ids lives in `packages/contract`. A new id is a contract change. The first release has:
 
-`console.read`, `console.send`, `lifecycle.gracefulStop`, `install`, `import`, `version.detect`, `update.manual`, `config.read`, `config.edit`, `players.count`, `players.list`, `players.manage`, `worlds`, `plugins`, `mods`, `backup.stopped`, `backup.live`, and the derived `inactivityShutdown` (section 6).
+`console.read`, `console.send`, `lifecycle.gracefulStop`, `install`, `import`, `version.detect`, `update.check`, `update.manual`, `config.read`, `config.edit`, `players.count`, `players.list`, `players.manage`, `worlds`, `plugins`, `mods`, `backup.stopped`, `backup.live`, and the derived `inactivityShutdown` (section 6).
 
 Each capability is reported **per server** with a state:
 
 - `supported`: works now.
-- `unavailable`, with a reason code from a closed list (`management_connection_down`, `version_too_old`, `runtime_missing`, `supervisor_too_old`, `not_verified`, `stopped_only`, and so on): the adapter can do it for this kind of server but not at the moment. The UI **shows it disabled with the reason**.
+- `unavailable`, with a reason code from a closed list (`management_connection_down`, `version_too_old`, `runtime_missing`, `supervisor_too_old`, `not_verified`, `stopped_only`, `server_pauses_when_empty`, and so on): the adapter can do it for this kind of server but not at the moment. The UI **shows it disabled with the reason**.
 - `unsupported`: the adapter never offers it. The UI **hides it**.
 
-The API returns all of them, so a client such as the bot can tell "off for this server" from "never". It never returns a capability as `supported` that the adapter cannot back with a method, and the conformance suite checks that every `supported` capability has a working method and every other state refuses calls with a defined error, `capability_unavailable` or `capability_unsupported`. The state `not_verified` is for a capability the adapter has built but that no test has shown to work on a real server; it is **not shown as supported** (this is how the Hytale stop strategy `none` and the unproven live-backup level are expressed).
+The API returns all of them, so a client such as the bot can tell "off for this server" from "never". It never returns a capability as `supported` that the adapter cannot back with a method, and the conformance suite checks that every `supported` capability has a working method and every other state refuses calls with a defined error, `capability_unavailable` or `capability_unsupported`. The reason `not_verified` is for a capability the adapter has built but that no test has shown to work on a real server; it is **not shown as supported** (the Hytale graceful stop is `unavailable (not_verified)` while its declared stop strategy is `none`, and a live backup is offered only at the level its tests support).
 
 **Extensions.** A game-specific feature that is not in the core list (for example a Minecraft game-rule form) is an **extension descriptor**: an id, a label, a permission and either a typed form (a schema from the configuration schemas) or a registered action. The UI renders extensions generically from the descriptor. Per-game pages with custom code are **not** part of the core contract, so a new game never needs a change to the web app. If a future game needs one, that is a new decision.
 
@@ -88,19 +98,20 @@ Missing player-count support is never read as zero (spec 8): the count capabilit
 
 Everything below is data validated against a schema in `packages/contract`. The supervisor re-validates it and the holder validates it again before running anything (ADR 0002 D5). **No field is a command line to be parsed by a shell.** A value that is a path is relative to the install root and is canonicalised.
 
-**Launch definition.** `executable` (resolved from the **managed runtimes registry** that the manager keeps, never a user path), `arguments` (each from the adapter's closed argument set), `workingDirectory`, `environment` (a closed allowlist), `limits` (memory, tasks, CPU weight, within the supervisor's caps) and the following.
+**Launch definition.** `executable` (resolved from the **managed runtimes registry** that the manager keeps, never a user path), `arguments` (each from the adapter's closed argument set, which includes a port's bind argument), `workingDirectory`, `environment` (names from the adapter's closed list, within the supervisor's own cap list, for example Hytale's `HYTALE_DISABLE_UPDATES` if chosen), `limits` (memory, tasks, CPU weight, within the supervisor's caps) and the following.
 
-- **Ports:** a list of `{name, protocol: 'tcp' | 'udp', purpose: 'game' | 'management' | 'query' | 'other', exposure: 'public' | 'loopback', default}`. **The protocol is part of the contract** because Bedrock uses UDP, Hytale uses UDP and Minecraft Java uses TCP, and a conflict check that ignores the protocol is wrong (this settles the proposal in the Hytale recheck for every game, not only Hytale). The manager allocates ports per instance from a configured range and checks conflicts **per protocol and bind address**. The manager passes an explicit bind address where the game accepts one.
-- **Readiness signal** (closed set, v1): `log-line` (a literal or anchored pattern matched by the holder) and `port-listening` (TCP or UDP). A game that matches neither within the start timeout is `failed`, not `running` (ADR 0002 section 8). Further kinds are supervisor releases.
+- **Ports:** a list of `{name, protocol: 'tcp' | 'udp', purpose: 'game' | 'management' | 'query' | 'other', exposure: 'public' | 'loopback', default, bindArgument?}` (`bindArgument` names the closed-set argument that sets the bind address, for example Hytale's `--bind`). **The protocol is part of the contract** because Bedrock uses UDP, Hytale uses UDP and Minecraft Java uses TCP, and a conflict check that ignores the protocol is wrong (this settles the proposal in the Hytale recheck for every game, not only Hytale). The manager allocates ports per instance from a configured range and checks conflicts **per protocol and bind address**. The manager passes an explicit bind address where the game accepts one.
+- **Readiness signal** (closed set, v1): `log-line` (a literal or anchored pattern matched by the holder) and `port-listening` (TCP or UDP). A game that matches neither within the start timeout is `failed`, not `running` (ADR 0002 section 8). ADR 0004 prefers the management server's `started` notification where it works; that needs a probe-based readiness kind, which is a later supervisor release if #41 shows the log line is not good enough.
 - **Stop strategy** (closed set): `stdin-command {command, timeoutMs}`, `signal {signal, timeoutMs}` (from the short allowed list, and only once a test shows it saves and exits cleanly), and `none` (ADR 0002 section 8). A strategy not yet tested is declared `none`, with the capability `lifecycle.gracefulStop` as `unavailable (not_verified)`.
 - **Expected-restart exit codes:** a closed list per adapter (Hytale `8`), bounded and never through the crash policy (ADR 0002 section 9).
 - **Pre-start action** (closed set, v1): `none` and `copy-staged-files {from, to}`, with both paths relative to the install root, canonical, never following symlinks. It runs only on an explicit intent (ADR 0002 section 9, principles (a) to (e)). The mechanics belong to #49 and #24.
-- **Probe definition** (section 6): kind, parameters, request timeout, `maxAgeMs`, `cacheAllowanceMs`.
+- **Probe definition** (section 6): kind, a **declared port name** (never a free host or port), the request from the kind's read-only allowlist, an extractor, a request timeout, `maxAgeMs`, `cacheAllowanceMs` with the test that verified it, and a `secretId` if the endpoint needs a credential.
+- **Console input filter and redaction:** the holder needs data that refuses chosen input (for example Hytale's `/update apply --confirm` typed on the console) and redacts chosen output (a pending device-login code) from the persisted log and the live stream. The need comes from the Hytale recheck (assessment section 13.2); the closed form of the data is designed in #22 and #33.
 
 **Probe kinds, v1** (closed set, run by the supervisor):
 
-- `jsonrpc-websocket`: connect, send a named request, read a numeric field of the result. Used for the Minecraft management server. A global WebSocket client exists in current Node (present in Node 22 where this was checked; confirm on the host's Node 24 in #42).
-- `http-json`: a `GET` of a declared path on loopback, reading a numeric field. Used for a plugin that serves players over HTTP (a Hytale candidate, #52).
+- `jsonrpc-websocket`: connect to the declared loopback port, send **one request from the read-only allowlist** (for Minecraft `minecraft:players`, which returns a list, so the extractor is `array-length`), and read the result with an extractor, `number-field` or `array-length`. A missing, non-integer or negative value, or a reply of the wrong shape, is `malformed`, never zero. Used for the Minecraft management server. A global WebSocket client exists in current Node (present in Node 22 where this was checked; confirm on the host's Node 24 in #42).
+- `http-json`: a `GET` of a path from the allowlist on the declared loopback port, with an optional bearer from `secretId`, reading a field with the same extractors and the same `malformed` rule. Used for a plugin that serves players over HTTP (a Hytale candidate, #52). A UDP binary query such as HyQuery has **no kind in v1**: using it would be a supervisor release (a `udp-query` kind) if #52 chooses it.
 - `none`.
 
 A probe that needs a credential names it as a **secret reference** (section 8); the probe definition never contains the value. **The status ping is not a probe kind**: its age has no known bound (ADR 0004 section 6), so it can only feed `getInformationalCount`.
@@ -110,35 +121,41 @@ A probe that needs a credential names it as a **secret reference** (section 8); 
 This is the rule the whole inactivity feature depends on, so the type forbids the mistake.
 
 ```ts
+// Produced only by the supervisor's probe runner. Adapters cannot build one.
 type PlayerCountResult =
   | { status: 'ok';
       count: number;              // integer >= 0
-      source: string;             // probe kind or method that produced it
-      grade: 'inactivity' | 'informational';
-      requestedAt: number;        // when the request was SENT (supervisor's monotonic clock, ms)
-      cacheAllowanceMs: number;   // verified maximum cache age of the source, 0 for a live read
-      maxAgeMs: number;           // the freshness limit for this source
-      completeList?: boolean }
+      source: string;             // the probe kind and port
+      ageMs: number;              // upper bound on the sample's age when the supervisor read it
+      fresh: boolean;             // ageMs <= maxAgeMs, computed by the supervisor
+      maxAgeMs: number }
   | { status: 'unavailable';
       reason: 'timeout' | 'refused' | 'malformed' | 'auth' | 'starting' | 'stopping'
-            | 'saving' | 'paused' | 'not_ready' | 'unsupported' | 'unverified_age';
-      since: number };
+            | 'not_ready' | 'held' | 'unsupported' | 'unverified_age';
+      sinceMs: number };
+
+// Produced by an adapter (for example the Minecraft status ping). Display only.
+type InformationalCount =
+  | { status: 'ok'; count: number; source: string }
+  | { status: 'unavailable'; reason: string };
 ```
 
-- **There is no number on the unavailable branch.** Code cannot read a count from an unavailable result, and there is no default. `stale` is not a stored value: it is **computed by the consumer** and means `now - (requestedAt - cacheAllowanceMs) > maxAgeMs`. The earliest possible sample time is the request time minus the verified cache allowance, so a cached reply is never judged younger than it is (a zero sampled before the request is measured from the sample, not the request). An adapter whose source has no known cache bound declares **no** inactivity-grade count (`unverified_age`).
-- **Time is measured by the supervisor only**, with its own monotonic clock, so a wall-clock change cannot make a count look fresh. A count is never carried across a supervisor restart (ADR 0002 section 9: nobody observed the count while it was down). An adapter or the API never decides freshness for inactivity.
-- **Validity for inactivity** means all of: `status: 'ok'`, `grade: 'inactivity'`, not stale at the moment of use, produced by a supervisor probe. The **immediate pre-shutdown recheck** is a **new request**, never a cached value (spec 12). A count built from join and leave events is never used without a fresh request at connect, at reconnect and in the recheck, and not after any gap in the event stream (ADR 0004 section 6).
-- **Failure states** are `unavailable` with a reason: a timeout, a refusal, a malformed reply, a bad credential, a game that is starting, stopping, saving or paused, and a state the adapter cannot tell. They **suspend the countdown and never count as zero** (spec 12).
-- **The gate (C5).** `inactivityShutdown` is `supported` only if the adapter declares a probe producing inactivity-grade counts **and** its stop strategy is not `none` (ADR 0002 section 8). Otherwise it is `unavailable` or `unsupported` with an explanation shown next to the setting, and the setting cannot be turned on. Import never turns it on (spec 12). A change to the declared probe or stop strategy on an upgrade that removes the gate switches it off and records why.
-- **Informational counts** (the status ping) may be shown in the UI, labelled as such, and never start or continue a countdown.
+- **There is no number on the unavailable branch.** Code cannot read a count from an unavailable result, and there is no default. **The supervisor measures the age**, with its own monotonic clock, when it reads the result: `ageMs` is the time since the request was **sent** plus the source's verified cache allowance (the earliest possible sample time is the request time minus the allowance, so a cached reply is never judged younger than it is), and `fresh` says whether that is within `maxAgeMs`. The API and the adapter never compare timestamps across processes and never decide freshness: they show what the supervisor sent. A count is never carried across a supervisor restart (ADR 0002 section 9: nobody observed the count while it was down).
+- **Limits on the adapter's numbers.** `maxAgeMs` and the request timeout are capped by the supervisor's own configuration. `cacheAllowanceMs` must name the test that verified it (a descriptor field, checked by the conformance suite). A source with no verified bound declares **no** inactivity-grade count (`unverified_age`).
+- **Only the supervisor produces `PlayerCountResult`.** An adapter in the API can return only an `InformationalCount`, which has no age and no freshness, so it cannot be mistaken for an inactivity-grade count. `getPlayerList` returns names and never a number. An adapter or the API never decides freshness for inactivity.
+- **Validity for inactivity** means `status: 'ok'` and `fresh: true` at the moment of use. The **immediate pre-shutdown recheck** is a **new request**, never a cached value (spec 12). A count built from join and leave events is **not a probe kind in v1**; adding one needs a supervisor release and the rules of ADR 0004 section 6 (a fresh request at connect, at reconnect and in the recheck, and none after a gap in the stream).
+- **Failure states** are `unavailable` with a reason: a timeout, a refusal, a malformed reply, a bad credential, a game that is starting, stopping or not ready, and a **hold** (below). They **suspend the countdown and never count as zero** (spec 12).
+- **Holds.** The supervisor has no adapter code, so it cannot tell that a game is saving. During a live backup the API calls **`inactivity.hold`**, a new supervisor operation that #22 adds to ADR 0002's closed set. It sets a hold with a reason and a short expiry, recorded in the supervisor's state, so a crashed API cannot leave the countdown held forever. Every count while a hold is set is `unavailable (held)`. The same operation covers other maintenance windows.
+- **The gate (C5).** `inactivityShutdown` is `supported` for a server only if its adapter declares a probe producing inactivity-grade counts, `players.count` is `supported` for **this** server (an import too old for the management server is not), its stop strategy is not `none` (ADR 0002 section 8), and no game setting makes the count unreliable (for Minecraft a non-zero `pause-when-empty-seconds`, ADR 0004 section 6: the adapter reports the capability `unavailable (server_pauses_when_empty)`, so the supervisor never has to detect a pause itself). Otherwise it is `unavailable` or `unsupported` with an explanation shown next to the setting, and the setting cannot be turned on. When it is supported it defaults to **off** and needs an explicit user action. Import never turns it on (spec 12). A change to the declared probe, stop strategy or setting that removes the gate switches it off and records why.
+- **Informational counts** (the status ping) may be shown in the UI, labelled as such. They are a different type and never start or continue a countdown.
 
 ## 7. C6: install, import and update workflows
 
 `install` and `update` return a **workflow**: an ordered list of steps with ids, progress and a result, run by the API's workflow framework (#35).
 
-- **Steps** are one of: `download` (through the allowlisted client: exact hosts from the descriptor, HTTPS, no redirect to another host, an abort over the declared size, a digest check when the source publishes one), `write-files` (through the context's file API), `await-actor` (an **interactive step**: it names the permission the person must hold and what is shown to them), `run-job` (below), and `verify`.
-- **Interactive steps** are audited with the actor, the time and what was accepted. Accepting a licence (the Minecraft EULA) and a device login (Hytale) are these steps. They are **never completed by a token, a schedule or the bot** (ADR 0003 permission ceiling, ADR 0004 S4). Any code or URL shown by a step is visible **only to the person who started it**.
-- **Jobs.** Some installs need a process that is not the game: Hytale's downloader tool, or running the server once to extract itself (`--bootstrap`, assessment section 2). The adapter does not start it. It declares a **registered job**: a launch definition of the section 5 shape, flagged as a one-shot, from the manager's registry of tools (path fixed by the manager, a pinned digest where the tool is downloaded), run by the supervisor as the game user under the same validation, with its console available to the interactive step. This **extends ADR 0002** (which has only `gsm-server@` units) and is owner choice 2 in section 12. Minecraft needs no jobs.
+- **Steps** are one of: `download` (through the allowlisted client: exact hosts from the descriptor, HTTPS, no redirect to another host, an abort over the declared size, a **public address checked at every hop**, and a **required digest**; a source that publishes none needs an owner-approved `unverified` flag that is audited and shown to the person, which is Hytale's case until #49 finds a hash source), `write-files` (through the context's file API), `await-actor` (an **interactive step**: it names the permission the person must hold and what is shown to them), `run-job` (below), `request-start {applyUpdate}` (the explicit intent of ADR 0002 section 9, made by an update workflow) and `verify`.
+- **Interactive steps** are audited with the actor, the time and what was accepted. Accepting a licence (the Minecraft EULA) and a device login (Hytale) are these steps. They are **never completed by a token, a schedule or the bot** (ADR 0003 permission ceiling, ADR 0004 S4). Any code or URL shown by a step is visible **only to the person who started it**, which needs the console redaction of section 5.
+- **Jobs.** Some installs need a process that is not the game: Hytale's downloader tool, or running the server once to extract itself (`--bootstrap`, assessment section 2). The adapter does not start it. It declares a **registered job**: a launch definition of the section 5 shape, flagged as a one-shot, whose executable is an entry in the manager's **tool registry**. The registry is a manager-owned, read-only directory (not the game-writable install tree, so a tool cannot be swapped between the check and the run), filled by the manager from the descriptor's pinned digest after a verified download. The supervisor runs the job as the game user under the same validation. Console input to a job is limited to the step's **registered commands** (for example `/auth login device`). This **extends ADR 0002**: it needs a new supervisor operation and a unit class that exists before a server is registered, designed in #22. It is owner choice 2 in section 12. Minecraft needs no jobs. The tool registry is separate from the **managed runtimes registry** of section 5 (the Java installs the manager chose).
 - **Import** (`detect`) never moves, rewrites or chowns files, never runs the game and never enables inactivity shutdown. Where the file-access amendment (install roots owned `gsm-game:gsm-game`) means an imported tree cannot be managed in place, a separate, owner-approved **adopt** step does the change (assessment section 13.2, #40, #50).
 
 ## 8. C7: configuration, metadata and secrets
@@ -150,7 +167,7 @@ type PlayerCountResult =
   - `managed`: set by the manager and not user-editable (ports, bind addresses, the management server keys).
   - `editableWhen: 'stopped' | 'always'`: where a game needs a restart, the API refuses the edit while it runs.
   - `range` and enum limits for typed allowlists (ADR 0004 S9).
-- **Secret references.** A probe or step names a secret as `{file, key}` (a path relative to the install root and the key in it). The value is read at the point of use and never stored in a definition, a record or a response. The supervisor is **not** in the `gsm-game` group (ADR 0002 section 4), so it cannot read the game's own file. **Owner choice 1** is how the supervisor gets a probe's secret.
+- **Secret references.** An API-side step reads a secret as `{file, key}` (a path relative to the install root and the key in it) at the point of use. A **probe** carries only a `secretId`, never a path: the supervisor is **not** in the `gsm-game` group (ADR 0002 D9), so it cannot read the game's own file, and **owner choice 1** (section 12) is that the manager sends the value at registration. The manager re-registers the secret whenever it rewrites it (only while the server is stopped) and removes it when the server is removed. No value is stored in a definition, a record or a response.
 
 ## 9. C8: backup preparation
 
@@ -179,7 +196,7 @@ type BackupPlan = {
 
 - The descriptor and every launch definition validate against the schemas, with no field outside the closed sets.
 - Every `supported` capability has a working method and every other capability returns the defined error.
-- `unavailable` count results carry no number, and an `ok` result with a source that has no declared cache bound is rejected as inactivity-grade.
+- An adapter cannot return a `PlayerCountResult` (only an `InformationalCount`), a probe's `cacheAllowanceMs` names a verifying test, and an unavailable result carries no number.
 - Secrets in the schemas never appear in a serialised API response, a backup plan, a diff or a history record (a planted value is searched for).
 - The adapter reaches only its context (no `child_process`, `net`, `dns` or unrestricted `fs`, by an import check) and only its declared download hosts.
 - Migrations round-trip from every earlier version fixture.
@@ -195,7 +212,7 @@ type BackupPlan = {
 - A new probe, readiness, stop or pre-start kind needs a supervisor release. The v1 sets are deliberately small, and this is the price of ADR 0001's independence rule.
 - The generic extension rendering is less rich than hand-built pages. It is a choice for the first two games, not a ceiling.
 - The conformance import check is a heuristic. It stops mistakes, not a hostile adapter, which is in-repo code reviewed like the rest.
-- Jobs (section 7) and the secret delivery (owner choice 1) extend ADR 0002 and need Phase 1 design.
+- Jobs (section 7), the secret delivery (owner choice 1), `inactivity.hold` and the console filter extend ADR 0002 and need Phase 1 design. The ADR 0002 amendment note lists them.
 - The two Minecraft management connections (a supervisor probe for the count, an API-side client for save notices) may not both be accepted by one server: a test in #42 and #44.
 
 **Alternatives not chosen.** A base class shared by games (it would have taught Bedrock and Hytale Java's shape); adapters inside the supervisor (breaks ADR 0001 rule 1); a nullable count (the failure it permits is the one the spec forbids); adapters that spawn their own processes; per-game web pages in the core.
@@ -204,7 +221,7 @@ type BackupPlan = {
 |---|---|
 | #17 scaffold | The `packages/contract` layout for the schemas in sections 3 to 9 and the `contract/testing` entry point |
 | #19, #20 | The server record with the game block; the adapter registry, descriptor loading and the mock adapter |
-| #22 | The registration operation carrying the section 5 data, the secret-delivery mechanism (choice 1) and the job kind (choice 2) |
+| #22 | The registration operation carrying the section 5 data; the secret delivery (choice 1); the job operation and the tool registry (choice 2); the `inactivity.hold` operation; the holder's console input filter and output redaction |
 | #24, #25 | Readiness, stop strategies, expected restarts and the pre-start action (with #49 for the copy) |
 | #27, #30 | The capabilities endpoint (`supported`, `unavailable` with reason, `unsupported`) and the error codes `capability_unavailable` and `capability_unsupported` |
 | #33 | Registered commands and the console permission split |
@@ -219,9 +236,9 @@ type BackupPlan = {
 
 The owner answered all four on 2026-12-15 and chose the recommendation each time (marked **Chosen**).
 
-1. **How does the supervisor get a probe's secret?** **Chosen: the recommendation.** The Minecraft management secret lives in the game's own `server.properties`, readable only by `gsm-game` and the manager (ADR 0004). The supervisor is not in that group (ADR 0002). *Recommended:* the manager sends the secret to the supervisor at registration over the authenticated local socket, and the supervisor keeps it in a separate file (`secrets/<id>`, owner `gsm-supervisor`, mode `0600`), never in a launch file, state file, log or response. This amends ADR 0002 section 6 and keeps the supervisor out of the game's group. *Alternative:* add the supervisor to `gsm-game`, which lets it read every server's secrets and files.
+1. **How does the supervisor get a probe's secret?** **Chosen: the recommendation.** The Minecraft management secret lives in the game's own `server.properties`, readable only by `gsm-game` and the manager (ADR 0004). The supervisor is not in that group (ADR 0002). *Recommended:* the manager sends the secret to the supervisor at registration over the authenticated local socket, and the supervisor keeps it in a separate file (`secrets/<id>`, owner `gsm-supervisor`, mode `0600`), never in a launch file, state file, log or response. This amends ADR 0002 section 6 and ADR 0004 section 6, whose "keeps no second copy" then means no copy outside the game's own file and the supervisor's secret store. It keeps the supervisor out of the game's group. *Alternative:* add the supervisor to `gsm-game`, which lets it read every server's secrets and files.
 2. **Who runs an install tool?** **Chosen: the recommendation.** Hytale may need its downloader or a one-off server run (jobs, section 7). *Recommended:* registered jobs run by the supervisor as the game user, validated like a launch definition, from a closed registry of tools. This extends ADR 0002 and is designed in #22 and #49. *Alternatives:* the API spawns tools itself (breaks "no arbitrary shell" and the unit sandbox), or Hytale installs by in-process download only (may be impossible: the downloader needs a device login and the bootstrap runs the server).
 3. **Extensions.** **Chosen: the recommendation.** *Recommended:* a closed core capability list plus generic, schema-driven extension descriptors, no per-game pages in the core. *Alternative:* allow per-game web modules. They are richer but couple every new game to the web app.
 4. **Ports carry a protocol in the core contract** **Chosen: the recommendation.**, with conflicts checked per protocol and bind address (section 5). *Recommended* because Bedrock and Hytale are UDP and Java is TCP. It changes #19 and #34 slightly. *Alternative:* leave the protocol to each adapter's own check, which repeats the logic and misses conflicts between games.
 
-When the owner accepts the ADR, it is marked **Accepted** with the date and the choices, a dated amendment note is added to ADR 0002 (secret delivery and jobs, if chosen), and a recheck note is added to the issues in the hand-off table.
+On acceptance the ADR was marked **Accepted**, dated amendment notes were added to ADR 0002 and ADR 0004, and recheck notes go on the issues in the hand-off table once this merges.
