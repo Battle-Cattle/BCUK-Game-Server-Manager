@@ -1,6 +1,6 @@
 # ADR 0005: Adapter contract, capability model and player-count reliability
 
-- **Status:** **Proposed** (2026-12-15), waiting for the repo owner. The four owner choices in section 12 need an answer before it can be accepted.
+- **Status:** **Proposed** (2026-12-15). The repo owner made the four choices in section 12 on 2026-12-15, each as recommended. The ADR itself is not yet accepted.
 - **Date:** 2026-12-15
 - **Issue:** [#16](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/16) (part 8 of 8 of #1)
 - **Checked against:** `main` @ `99592fe`.
@@ -217,11 +217,11 @@ type BackupPlan = {
 
 ## 12. Owner choices
 
-These need an answer before the ADR is accepted. Each states a recommendation.
+The owner answered all four on 2026-12-15 and chose the recommendation each time (marked **Chosen**).
 
-1. **How does the supervisor get a probe's secret?** The Minecraft management secret lives in the game's own `server.properties`, readable only by `gsm-game` and the manager (ADR 0004). The supervisor is not in that group (ADR 0002). *Recommended:* the manager sends the secret to the supervisor at registration over the authenticated local socket, and the supervisor keeps it in a separate file (`secrets/<id>`, owner `gsm-supervisor`, mode `0600`), never in a launch file, state file, log or response. This amends ADR 0002 section 6 and keeps the supervisor out of the game's group. *Alternative:* add the supervisor to `gsm-game`, which lets it read every server's secrets and files.
-2. **Who runs an install tool?** Hytale may need its downloader or a one-off server run (jobs, section 7). *Recommended:* registered jobs run by the supervisor as the game user, validated like a launch definition, from a closed registry of tools. This extends ADR 0002 and is designed in #22 and #49. *Alternatives:* the API spawns tools itself (breaks "no arbitrary shell" and the unit sandbox), or Hytale installs by in-process download only (may be impossible: the downloader needs a device login and the bootstrap runs the server).
-3. **Extensions.** *Recommended:* a closed core capability list plus generic, schema-driven extension descriptors, no per-game pages in the core. *Alternative:* allow per-game web modules. They are richer but couple every new game to the web app.
-4. **Ports carry a protocol in the core contract**, with conflicts checked per protocol and bind address (section 5). *Recommended* because Bedrock and Hytale are UDP and Java is TCP. It changes #19 and #34 slightly. *Alternative:* leave the protocol to each adapter's own check, which repeats the logic and misses conflicts between games.
+1. **How does the supervisor get a probe's secret?** **Chosen: the recommendation.** The Minecraft management secret lives in the game's own `server.properties`, readable only by `gsm-game` and the manager (ADR 0004). The supervisor is not in that group (ADR 0002). *Recommended:* the manager sends the secret to the supervisor at registration over the authenticated local socket, and the supervisor keeps it in a separate file (`secrets/<id>`, owner `gsm-supervisor`, mode `0600`), never in a launch file, state file, log or response. This amends ADR 0002 section 6 and keeps the supervisor out of the game's group. *Alternative:* add the supervisor to `gsm-game`, which lets it read every server's secrets and files.
+2. **Who runs an install tool?** **Chosen: the recommendation.** Hytale may need its downloader or a one-off server run (jobs, section 7). *Recommended:* registered jobs run by the supervisor as the game user, validated like a launch definition, from a closed registry of tools. This extends ADR 0002 and is designed in #22 and #49. *Alternatives:* the API spawns tools itself (breaks "no arbitrary shell" and the unit sandbox), or Hytale installs by in-process download only (may be impossible: the downloader needs a device login and the bootstrap runs the server).
+3. **Extensions.** **Chosen: the recommendation.** *Recommended:* a closed core capability list plus generic, schema-driven extension descriptors, no per-game pages in the core. *Alternative:* allow per-game web modules. They are richer but couple every new game to the web app.
+4. **Ports carry a protocol in the core contract** **Chosen: the recommendation.**, with conflicts checked per protocol and bind address (section 5). *Recommended* because Bedrock and Hytale are UDP and Java is TCP. It changes #19 and #34 slightly. *Alternative:* leave the protocol to each adapter's own check, which repeats the logic and misses conflicts between games.
 
-If the owner accepts, this ADR is marked **Accepted** with the date and the choices, a dated amendment note is added to ADR 0002 (secret delivery and jobs, if chosen), and a recheck note is added to the issues in the hand-off table.
+When the owner accepts the ADR, it is marked **Accepted** with the date and the choices, a dated amendment note is added to ADR 0002 (secret delivery and jobs, if chosen), and a recheck note is added to the issues in the hand-off table.
