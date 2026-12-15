@@ -67,6 +67,8 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 | `/var/lib/gsm-game/` (`logs/<id>/`, `runs/<id>.json`) | `gsm-game`, group `gsm-supervisor` read-only | The holder's rotated console logs and run record; the supervisor reads them |
 | `/run/gsm-console/` | `gsm-game`, group `gsm-supervisor` | The holder's console sockets (section 10) |
 
+*Amended 2026-12-15 by [ADR 0004](0004-minecraft-initial-scope.md) (file access):* so the manager can install and edit game files, the install roots are owned `gsm-game:gsm-game`, mode `2770` (setgid), the manager's service user is in group `gsm-game`, the game unit runs with `UMask=0007`, and the manager unit lists the install roots in `ReadWritePaths=`. Details are settled in #26 and #69.
+
 `/var/lib/gsm-supervisor/launch/` is read-only to the unit (group `gsm-game`). Apart from the private `/tmp` and `/var/tmp` and the API file systems named above, a path missing from this table is not writable by a game.
 
 **Why this shape.**
