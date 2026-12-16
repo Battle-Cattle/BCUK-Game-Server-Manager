@@ -69,7 +69,7 @@ It offers **no way to spawn a process, open any other socket or file, or run a s
 | `getInformationalCount(server)` | A count from a source that cannot be inactivity-grade (the Minecraft status ping) | `view` |
 | `commands` (registry) | Registered, validated console commands (ADR 0004 section 5). Free text needs `console`; commands that change players or the world need `configure` | per command |
 | `getVersion(server)`, `listWorlds(server)` | Read-only detail for display | `view` |
-| `prepareBackup(server, mode)` | Section 9. Restoring is `administer` (ADR 0003); the permission for taking a backup is set with the backup engine (#56) | set by #56 |
+| `prepareBackup(server, mode, releaseActionId)` | Section 9. Restoring is `administer` (ADR 0003); the permission for taking a backup is set with the backup engine (#56) | set by #56 |
 | `capabilities(server)` | Per-server capability states (section 4) | `view` |
 
 **Which capability has what.** `console.read` and `console.send` are the supervisor's console stream and `console.sendRegistered` (the API route enforces the permission); `lifecycle.gracefulStop` is the declared stop strategy; `install` and `import` are `install` and `detect`; `version.detect` is `getVersion`; `update.check` is `checkUpdate` and `update.manual` is `update`; `config.read` and `config.edit` are API routes over the configuration schema; `players.count` is the probe (or `getInformationalCount`); `players.list` is `getPlayerList`; `players.manage` is the registered commands; `worlds` is `listWorlds`; `backup.stopped` and `backup.live` are `prepareBackup`. `plugins` and `mods` are reserved ids with no method in the first release: no adapter declares them until a later contract version adds one. The conformance suite checks this map.
@@ -128,7 +128,8 @@ type PlayerCountResult =
       source: string;             // the probe kind and port
       ageMs: number;              // upper bound on the sample's age when the supervisor read it
       fresh: boolean;             // ageMs <= maxAgeMs, computed by the supervisor
-      maxAgeMs: number }
+      maxAgeMs: number;
+      validForMs: number }        // maxAgeMs - ageMs, floored at 0: how long this result stays fresh
   | { status: 'unavailable';
       reason: 'timeout' | 'refused' | 'malformed' | 'auth' | 'starting' | 'stopping'
             | 'not_ready' | 'held' | 'unsupported' | 'unverified_age';
@@ -140,12 +141,12 @@ type InformationalCount =
   | { status: 'unavailable'; reason: string };
 ```
 
-- **There is no number on the unavailable branch.** Code cannot read a count from an unavailable result, and there is no default. **The supervisor measures the age**, with its own monotonic clock, when it reads the result: `ageMs` is the time since the request was **sent** plus the source's verified cache allowance (the earliest possible sample time is the request time minus the allowance, so a cached reply is never judged younger than it is), and `fresh` says whether that is within `maxAgeMs`. The API and the adapter never compare timestamps across processes and never decide freshness: they show what the supervisor sent. A count is never carried across a supervisor restart (ADR 0002 section 9: nobody observed the count while it was down).
+- **There is no number on the unavailable branch.** Code cannot read a count from an unavailable result, and there is no default. **The supervisor measures the age**, with its own monotonic clock, when it reads the result: `ageMs` is the time since the request was **sent** plus the source's verified cache allowance (the earliest possible sample time is the request time minus the allowance, so a cached reply is never judged younger than it is), and `fresh` says whether that is within `maxAgeMs`. The API and the adapter never compare timestamps across processes and never decide freshness: they show what the supervisor sent. **Freshness is re-evaluated at every use, by the supervisor**: it keeps the sample's monotonic deadline (`validForMs` is that deadline as a remaining time at read), so a result that was fresh when read is **never reused after the deadline**. A copy held by the API or the UI is for display and can only be stale, never a basis for a countdown or a shutdown. The countdown consumes only the supervisor's own samples, a zero must be observed by fresh samples across the whole inactivity period (a gap with no fresh sample suspends it), and the pre-shutdown recheck is a new request, so a fresh recheck is never taken as proof that the count stayed zero before it. A count is never carried across a supervisor restart (ADR 0002 section 9: nobody observed the count while it was down).
 - **Limits on the adapter's numbers.** `maxAgeMs` and the request timeout are capped by the supervisor's own configuration. `cacheAllowanceMs` must name the test that verified it (a descriptor field, checked by the conformance suite). A source with no verified bound declares **no** inactivity-grade count (`unverified_age`).
 - **Only the supervisor produces `PlayerCountResult`.** An adapter in the API can return only an `InformationalCount`, which has no age and no freshness, so it cannot be mistaken for an inactivity-grade count. `getPlayerList` returns names and never a number. An adapter or the API never decides freshness for inactivity.
 - **Validity for inactivity** means `status: 'ok'` and `fresh: true` at the moment of use. The **immediate pre-shutdown recheck** is a **new request**, never a cached value (spec 12). A count built from join and leave events is **not a probe kind in v1**; adding one needs a supervisor release and the rules of ADR 0004 section 6 (a fresh request at connect, at reconnect and in the recheck, and none after a gap in the stream).
 - **Failure states** are `unavailable` with a reason: a timeout, a refusal, a malformed reply, a bad credential, a game that is starting, stopping or not ready, and a **hold** (below). They **suspend the countdown and never count as zero** (spec 12).
-- **Holds.** The supervisor has no adapter code, so it cannot tell that a game is saving. During a live backup the API calls **`inactivity.hold`**, a new supervisor operation that #22 adds to ADR 0002's closed set. It sets a hold with a reason and a short expiry, recorded in the supervisor's state, so a crashed API cannot leave the countdown held forever. Every count while a hold is set is `unavailable (held)`. The same operation covers other maintenance windows.
+- **Holds.** The supervisor has no adapter code, so it cannot tell that a game is saving. During a live backup the API calls **`inactivity.hold`**, a new supervisor operation that #22 adds to ADR 0002's closed set. It sets a hold with a reason and a short expiry, recorded in the supervisor's state, so a crashed API cannot leave the countdown held forever. **The holder of a live backup renews the hold at an interval shorter than its expiry until the release has run**, so a copy that outlasts one expiry stays held and no fresh zero can resume the countdown mid-copy. If a renewal fails, the backup is reported as failed and the release runs. The expiry stays as the crash safety net. Every count while a hold is set is `unavailable (held)`. The same operation covers other maintenance windows.
 - **The gate (C5).** `inactivityShutdown` is `supported` for a server only if its adapter declares a probe producing inactivity-grade counts, `players.count` is `supported` for **this** server (an import too old for the management server is not), its stop strategy is not `none` (ADR 0002 section 8), and no game setting makes the count unreliable (for Minecraft a non-zero `pause-when-empty-seconds`, ADR 0004 section 6: the adapter reports the capability `unavailable (server_pauses_when_empty)`, so the supervisor never has to detect a pause itself). Otherwise it is `unavailable` or `unsupported` with an explanation shown next to the setting, and the setting cannot be turned on. When it is supported it defaults to **off** and needs an explicit user action. Import never turns it on (spec 12). A change to the declared probe, stop strategy or setting that removes the gate switches it off and records why.
 - **Informational counts** (the status ping) may be shown in the UI, labelled as such. They are a different type and never start or continue a countdown.
 
@@ -171,7 +172,7 @@ type InformationalCount =
 
 ## 9. C8: backup preparation
 
-`prepareBackup(server, mode)` returns:
+`prepareBackup(server, mode, releaseActionId)` returns the plan below. **The API generates `releaseActionId` and records it** (with the server, the mode and the release step) in its database **before it calls `prepareBackup`**, so a crash before or during the preparation (after `save-off` and before the call returns) leaves a record from which a restart can run the release. The adapter echoes the id in the plan, and the record exists before the adapter sends its first state-changing command (for Minecraft, `save-off`).
 
 ```ts
 type BackupPlan = {
@@ -179,13 +180,13 @@ type BackupPlan = {
   mode: 'stopped' | 'live';
   include: string[];      // paths relative to the install root
   exclude: string[];      // always includes every `secret` file
-  release: { actionId: string }; // always run, retried; recorded so a restart can recover it
+  release: { actionId: string }; // the id the API supplied; always run, retried
 };
 ```
 
 - The adapter decides **what** to copy and how consistent it is; the **backup engine** (#56) copies, stores, validates and reports.
 - Levels are those of ADR 0004 section 7: `consistent` only for a stopped copy after a graceful exit the supervisor confirmed, `world-consistent` only once the game's completion signal is verified to be attributable to the flush, and `unverified` otherwise. **An adapter never claims a higher level than its tests show.** A game with stop strategy `none` cannot offer `consistent` (Hytale until a stop is verified).
-- **`release`** is the step that undoes the preparation (for Minecraft, `save-on`). It is recorded in the API's database as an in-flight operation before the preparation begins, so after a crash or restart the manager runs it when it reconnects. A preparation that cannot be released reports the backup as failed.
+- **`release`** is the step that undoes the preparation (for Minecraft, `save-on`). It is the in-flight operation recorded by `releaseActionId` before the preparation begins (above), so after a crash or restart the manager runs it when it reconnects. A preparation that cannot be released reports the backup as failed.
 - `include` and `exclude` never contain a path outside the install root, and **`exclude` contains every `secret` file**, which the conformance suite checks.
 
 ## 10. C9: the mock adapter and the conformance suite
