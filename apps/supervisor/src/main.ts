@@ -1,8 +1,5 @@
-import { ConfigError, createLogger } from '@gsm/contract/runtime';
+import { startService } from '@gsm/contract/runtime';
 import { loadSupervisorConfig } from './config.ts';
-
-/** The exit code for invalid configuration (`EX_CONFIG`), which systemd shows in the unit's status. */
-const EXIT_CONFIG = 78;
 
 /**
  * Starts the supervisor. For now it validates its configuration and reports ready; the local
@@ -11,18 +8,11 @@ const EXIT_CONFIG = 78;
  * @returns The process exit code.
  */
 export function run(env: NodeJS.ProcessEnv): number {
-  try {
-    const config = loadSupervisorConfig(env);
-    const log = createLogger('gsm-supervisor', config.logLevel);
-    log.info({ stateDir: config.stateDir, socketPath: config.socketPath }, 'configuration valid');
-    return 0;
-  } catch (error) {
-    if (error instanceof ConfigError) {
-      createLogger('gsm-supervisor', 'info').fatal({ problems: error.problems }, 'invalid configuration');
-      return EXIT_CONFIG;
-    }
-    throw error;
-  }
+  return startService(
+    'gsm-supervisor',
+    () => loadSupervisorConfig(env),
+    (config) => ({ stateDir: config.stateDir, socketPath: config.socketPath }),
+  );
 }
 
 if (import.meta.main) {
