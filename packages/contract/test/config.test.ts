@@ -79,3 +79,20 @@ describe('socketPathField', () => {
     expect(() => loadConfig(socketSpec, { T_SOCKET: `/run/${'a'.repeat(96)}` })).toThrow(/T_SOCKET/);
   });
 });
+
+describe('defaults are validated', () => {
+  it('rejects a relative default path and an over-long default socket path', () => {
+    const relative = { socket: socketPathField('T_SOCKET', 'relative.sock') } as const;
+    expect(() => loadConfig(relative, {})).toThrow(/T_SOCKET/);
+    const long = { socket: socketPathField('T_SOCKET', `/run/${'a'.repeat(96)}`) } as const;
+    expect(() => loadConfig(long, {})).toThrow(/at most 100 bytes/);
+  });
+
+  it('collects an invalid default with the other problems', () => {
+    const bad = {
+      port: { env: 'T_PORT', schema: Port, default: 80 },
+      dir: { env: 'T_DIR', schema: AbsolutePath },
+    } as const;
+    expect(() => loadConfig(bad, {})).toThrow(/T_PORT[\s\S]*T_DIR/);
+  });
+});

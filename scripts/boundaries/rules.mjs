@@ -13,7 +13,7 @@ function isBuiltin(spec) {
 }
 
 /**
- * Whether a specifier is the built-in database, which the supervisor must never use.
+ * Whether a specifier is the built-in database, which the supervisor and the contract it loads must never use.
  * @param {string} spec - The import specifier.
  * @returns {boolean} True for `node:sqlite`.
  */
@@ -53,12 +53,13 @@ function supervisorAllows(spec, inTest) {
 }
 
 /**
- * The contract: Node built-ins and its two declared dependencies.
+ * The contract: Node built-ins (not the database, as the supervisor loads it) and its two declared dependencies.
  * @param {string} spec - The import specifier.
  * @param {boolean} inTest - Whether the importing file is under `test/`.
  * @returns {boolean} True when the import is allowed.
  */
 function contractAllows(spec, inTest) {
+  if (isDatabaseBuiltin(spec)) return false;
   return isBuiltin(spec) || isPackage(spec, ['pino', 'typebox']) || isTestTool(spec, inTest);
 }
 

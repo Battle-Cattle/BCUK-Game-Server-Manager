@@ -107,12 +107,12 @@ function coerce(schema: TSchema, raw: string): unknown {
  */
 function loadField(field: ConfigField, env: NodeJS.ProcessEnv): { value: unknown } | { problem: string } {
   const raw = env[field.env];
-  if (raw === undefined || raw === '') {
-    return field.default === undefined
-      ? { problem: `${field.env}: is required but not set` }
-      : { value: field.default };
+  const missing = raw === undefined || raw === '';
+  if (missing && field.default === undefined) {
+    return { problem: `${field.env}: is required but not set` };
   }
-  const value = coerce(field.schema, raw);
+  // A default is held to the same schema and check as a supplied value, so a bad one fails loudly.
+  const value = missing ? field.default : coerce(field.schema, raw);
   if (!Value.Check(field.schema, value)) {
     return { problem: describeProblem(field, value) };
   }
