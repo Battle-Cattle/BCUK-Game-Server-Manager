@@ -90,7 +90,11 @@ export function createConfigSchemaRegistry(definitions: Readonly<Record<string, 
       }
       let data = stored.data;
       for (const next of versions.slice(stored.version)) {
-        data = (next.upgrade as (previous: unknown) => unknown)(data);
+        try {
+          data = (next.upgrade as (previous: unknown) => unknown)(data);
+        } catch {
+          throw new ConfigSchemaError('invalid', `upgrade of "${adapterId}" to version ${String(next.version)} failed`);
+        }
         if (!Value.Check(next.schema, data)) {
           throw new ConfigSchemaError('invalid', `upgrade of "${adapterId}" to version ${String(next.version)} produced invalid configuration`);
         }

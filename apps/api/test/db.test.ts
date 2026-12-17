@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Type from 'typebox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { listAdapterMetadata, saveAdapterMetadata, upgradeAdapterMetadata } from '../src/db/adapter-metadata.ts';
@@ -39,6 +40,24 @@ describe('database settings', () => {
     db.close();
   });
 
+  it('keeps the original error when SQLite already rolled the transaction back', () => {
+    const db = openDatabase(':memory:');
+    db.exec('CREATE TABLE t (n INTEGER PRIMARY KEY) STRICT; INSERT INTO t VALUES (1)');
+    const insertDuplicate = (): void => {
+      db.transaction(() => {
+        db.exec('INSERT OR ROLLBACK INTO t VALUES (1)');
+      });
+    };
+    expect(insertDuplicate).toThrow(/UNIQUE/);
+    db.close();
+  });
+
+  it('does not leak the connection when initialisation fails', () => {
+    const notADatabase = join(dir, 'garbage.db');
+    writeFileSync(notADatabase, 'this is not a sqlite database file, it only has to be long enough to be read as a header');
+    expect(() => openDatabase(notADatabase)).toThrow(/not a database/);
+  });
+
   it('rolls a transaction back when it throws', () => {
     const db = openDatabase(':memory:');
     db.exec('CREATE TABLE t (n INTEGER) STRICT');
@@ -62,7 +81,7 @@ describe('migrations', () => {
     db.close();
     openManagerDatabase(dir).close();
     expect(readFileSync(join(dir, DATABASE_FILE)).length).toBeGreaterThan(0);
-    expect(MIGRATIONS_DIR.pathname.endsWith('/migrations/')).toBe(true);
+    expect(fileURLToPath(MIGRATIONS_DIR).endsWith('/migrations/')).toBe(true);
   });
 
   it('closes the database and fails when the recorded history was tampered with', () => {
@@ -152,6 +171,18 @@ describe('versioned configuration schemas', () => {
     const zero: VersionedConfig = { version: 0, data: {} };
     expect(code(() => registry.upgrade('mock', zero))).toBe('invalid');
     expect(registry.currentVersion('mock')).toBe(2);
+  });
+
+  it('validates current-version metadata and reports a throwing upgrade step as a schema error', () => {
+    const db = openDatabase(':memory:');
+    db.exec(readFileSync(join(fileURLToPath(MIGRATIONS_DIR), '0001_adapter_metadata.sql'), 'utf8'));
+    saveAdapterMetadata(db, { adapterId: 'mock', edition: 'x', configSchemaVersion: 2, metadata: { name: 'n' } });
+    expect(() => upgradeAdapterMetadata(db, registry)).toThrow(ConfigSchemaError);
+    const throwing = createConfigSchemaRegistry({
+      g: [{ version: 1, schema: v1 }, { version: 2, schema: v2, upgrade: () => { throw new Error('upgrade failed'); } }],
+    });
+    expect(() => throwing.upgrade('g', { version: 1, data: { name: 'n' } })).toThrow(ConfigSchemaError);
+    db.close();
   });
 
   it('refuses an upgrade step that produces invalid data', () => {

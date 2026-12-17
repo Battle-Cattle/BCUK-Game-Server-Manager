@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Db } from './database.ts';
 
 /** Where the numbered `.sql` files live, in the checkout and in a release artifact alike. */
@@ -54,7 +55,7 @@ function readMigrations(dir: string): MigrationFile[] {
  * @returns The names of the migrations applied by this call.
  * @throws {MigrationError} When an applied file changed or has gone missing.
  */
-export function migrate(db: Db, dir: string = MIGRATIONS_DIR.pathname): string[] {
+export function migrate(db: Db, dir: string = fileURLToPath(MIGRATIONS_DIR)): string[] {
   db.exec(
     'CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT',
   );

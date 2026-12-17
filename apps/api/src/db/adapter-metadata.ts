@@ -56,8 +56,9 @@ export function upgradeAdapterMetadata(db: Db, registry: ConfigSchemaRegistry): 
   return db.transaction(() => {
     let upgraded = 0;
     for (const record of listAdapterMetadata(db)) {
-      if (record.configSchemaVersion === registry.currentVersion(record.adapterId)) continue;
+      // Current-version records are validated too, so invalid stored metadata is never skipped.
       const next = registry.upgrade(record.adapterId, { version: record.configSchemaVersion, data: record.metadata });
+      if (next.version === record.configSchemaVersion) continue;
       saveAdapterMetadata(db, { ...record, configSchemaVersion: next.version, metadata: next.data });
       upgraded += 1;
     }

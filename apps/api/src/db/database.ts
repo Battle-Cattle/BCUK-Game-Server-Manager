@@ -34,7 +34,12 @@ const BUSY_TIMEOUT_MS = 5000;
  */
 export function openDatabase(path: string): Db {
   const raw = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
-  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;');
+  try {
+    raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;');
+  } catch (error) {
+    raw.close(); // do not leak the connection when another process holds the lock
+    throw error;
+  }
   return {
     prepare: (sql) => raw.prepare(sql),
     exec: (sql) => {
@@ -49,7 +54,11 @@ export function openDatabase(path: string): Db {
         raw.exec('COMMIT');
         return result;
       } catch (error) {
-        raw.exec('ROLLBACK');
+        try {
+          raw.exec('ROLLBACK');
+        } catch {
+          // SQLite already rolled back (for example INSERT OR ROLLBACK); keep the original error.
+        }
         throw error;
       }
     },
