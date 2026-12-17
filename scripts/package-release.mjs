@@ -1,11 +1,18 @@
 // Stages one app's release artifact (ADR 0001 D3): compiled JavaScript and that app's production
-// dependencies only, in release/<app>/. Run `npm run build` first. CI builds it; the host never does.
+// dependencies only, in release/<app>/. Run `npm ci` and `npm run build` first. CI builds it;
+// the host never does.
+//
+// The production dependency tree is copied from the repository's own locked install (`npm ls`
+// reads node_modules, which `npm ci` made from package-lock.json), so the artifact carries exactly
+// the versions the lockfile review and the tests covered, nothing is resolved afresh, and no
+// install script runs.
 // Usage: node scripts/package-release.mjs <supervisor|api>
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const app = process.argv[2];
 if (app !== 'supervisor' && app !== 'api') {
   process.stderr.write('usage: package-release.mjs <supervisor|api>\n');
@@ -19,36 +26,67 @@ if (app !== 'supervisor' && app !== 'api') {
  */
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
+/**
+ * Stops with a message.
+ * @param {string} message - What went wrong.
+ * @returns {never} Never returns.
+ */
+function fail(message) {
+  process.stderr.write(`${message}\n`);
+  process.exit(1);
+}
+
+/**
+ * Lists the installed production dependencies of the app, external packages only.
+ * @returns {Array<{name: string, version: string, dir: string}>} Each package's name, version and directory.
+ */
+function productionPackages() {
+  const ls = spawnSync('npm', ['ls', '--omit=dev', '--all', '--parseable', '--long', '--workspace', `@gsm/${app}`], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  if (ls.status !== 0) fail(`npm ls failed (run "npm ci" first):\n${ls.stderr}`);
+  const modules = join(root, 'node_modules');
+  const packages = [];
+  for (const line of ls.stdout.split('\n')) {
+    const [dir, id, link] = line.split(':');
+    // A third field marks a workspace link (our own packages); the root has no node_modules path.
+    if (!dir?.startsWith(`${modules}/`) || id === undefined || link !== undefined) continue;
+    const at = id.lastIndexOf('@');
+    packages.push({ name: id.slice(0, at), version: id.slice(at + 1), dir });
+  }
+  return packages;
+}
+
 const appDir = join(root, 'apps', app);
 const contractDir = join(root, 'packages', 'contract');
 for (const dir of [join(appDir, 'dist'), join(contractDir, 'dist')]) {
-  if (!existsSync(dir)) {
-    process.stderr.write(`missing ${dir}: run "npm run build" first\n`);
-    process.exit(1);
-  }
+  if (!existsSync(dir)) fail(`missing ${dir}: run "npm run build" first`);
 }
 
-// Pin each production dependency to the version in the committed lockfile.
-const lock = readJson(join(root, 'package-lock.json'));
-const wanted = { ...readJson(appDir + '/package.json').dependencies, ...readJson(contractDir + '/package.json').dependencies };
-delete wanted['@gsm/contract'];
-const dependencies = {};
-for (const name of Object.keys(wanted)) {
-  const version = lock.packages?.[`node_modules/${name}`]?.version;
-  if (version === undefined) throw new Error(`${name} is not in package-lock.json`);
-  dependencies[name] = version;
-}
-
+const packages = productionPackages();
 const out = join(root, 'release', app);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(join(appDir, 'dist'), join(out, 'dist'), { recursive: true });
+for (const pkg of packages) {
+  cpSync(pkg.dir, join(out, 'node_modules', relative(join(root, 'node_modules'), pkg.dir)), { recursive: true });
+}
+
+// Our own contract package goes in last, with its source-only export condition removed.
 const contractOut = join(out, 'node_modules', '@gsm', 'contract');
 mkdirSync(contractOut, { recursive: true });
 cpSync(join(contractDir, 'dist'), join(contractOut, 'dist'), { recursive: true });
 const contractPackage = readJson(join(contractDir, 'package.json'));
 for (const entry of Object.values(contractPackage.exports)) delete entry['gsm-source'];
 writeFileSync(join(contractOut, 'package.json'), JSON.stringify(contractPackage, null, 2));
+
+const direct = Object.keys({ ...readJson(join(contractDir, 'package.json')).dependencies, ...readJson(join(appDir, 'package.json')).dependencies });
+const dependencies = {};
+for (const name of direct) {
+  const found = packages.find((pkg) => pkg.name === name);
+  if (found) dependencies[name] = found.version;
+}
 writeFileSync(
   join(out, 'package.json'),
   JSON.stringify(
@@ -57,7 +95,4 @@ writeFileSync(
     2,
   ),
 );
-
-const install = spawnSync('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: out, stdio: 'inherit' });
-if (install.status !== 0) process.exit(install.status ?? 1);
-process.stdout.write(`release staged in release/${app}\n`);
+process.stdout.write(`release staged in release/${app} (${String(packages.length)} packages from the locked tree)\n`);

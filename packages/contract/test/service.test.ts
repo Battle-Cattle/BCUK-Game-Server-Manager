@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, EXIT_CONFIG, startService } from '../src/runtime/index.ts';
 
 describe('startService', () => {
+  beforeEach(() => {
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('returns 0 when the configuration loads', () => {
     expect(startService('svc', () => ({ logLevel: 'error' }), () => ({}))).toBe(0);
   });

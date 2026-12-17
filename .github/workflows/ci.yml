@@ -50,7 +50,12 @@ jobs:
         run: |
           for app in supervisor api; do
             npm run "release:$app"
-            # Without configuration the compiled service must refuse to start with EX_CONFIG (78).
-            set +e; (cd "release/$app" && node dist/main.js); code=$?; set -e
+            # Run a copy outside the checkout, so a module missing from the artifact cannot be
+            # found in the workspace's node_modules. Without configuration the compiled service
+            # must refuse to start with EX_CONFIG (78).
+            dest="$(mktemp -d)"
+            cp -r "release/$app" "$dest/"
+            set +e; (cd "$dest/$app" && node dist/main.js); code=$?; set -e
+            rm -rf "$dest"
             test "$code" -eq 78
           done

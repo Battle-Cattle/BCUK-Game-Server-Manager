@@ -5,6 +5,7 @@ export {
   Port,
   loadConfig,
   permittedDirectories,
+  socketPathField,
   type ConfigField,
   type ConfigSpec,
   type ConfigValues,

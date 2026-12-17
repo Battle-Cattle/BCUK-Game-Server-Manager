@@ -7,6 +7,12 @@ export interface ConfigField<S extends TSchema = TSchema> {
   readonly env: string;
   readonly schema: S;
   readonly default?: Static<S>;
+  /**
+   * Checks a value the schema cannot express.
+   * @param value - A value that already passed the schema.
+   * @returns A short reason when the value is not acceptable, otherwise nothing.
+   */
+  validate?(value: Static<S>): string | undefined;
 }
 
 /** A configuration description: setting name to field. */
@@ -17,10 +23,32 @@ export type ConfigValues<C extends ConfigSpec> = { [K in keyof C]: Static<C[K]['
 
 /** An absolute, normalised path: no `..` or `.` segments, no `//`, no NUL. */
 export const AbsolutePath = Type.String({
-  pattern: String.raw`^(?!.*(?:^|/)\.\.?(?:/|$))/(?:[^/\0]+/)*[^/\0]*$`,
+  pattern: String.raw`^(?![\s\S]*(?:^|/)\.\.?(?:/|$))/(?:[^/\0]+/)*[^/\0]*$`,
   maxLength: 4096,
   description: 'an absolute path with no "." or ".." segments',
 });
+
+/** The longest Unix socket path the kernel accepts, in bytes (`sun_path` is 108 including the NUL). */
+const MAX_SOCKET_PATH_BYTES = 100;
+
+/**
+ * Builds the setting for a Unix socket path: absolute and normalised, and short enough in
+ * UTF-8 bytes (not characters) for the kernel's limit (ADR 0002 section 7).
+ * @param env - The environment variable that carries the path.
+ * @param defaultPath - The path used when the variable is unset.
+ * @returns The field.
+ */
+export function socketPathField(env: string, defaultPath: string): ConfigField<typeof AbsolutePath> {
+  return {
+    env,
+    schema: AbsolutePath,
+    default: defaultPath,
+    validate: (value) =>
+      Buffer.byteLength(value, 'utf8') > MAX_SOCKET_PATH_BYTES
+        ? `must be at most ${String(MAX_SOCKET_PATH_BYTES)} bytes in UTF-8`
+        : undefined,
+  };
+}
 
 /** A TCP port an unprivileged service may bind. */
 export const Port = Type.Integer({ minimum: 1024, maximum: 65535, description: 'an integer from 1024 to 65535' });
@@ -85,7 +113,11 @@ function loadField(field: ConfigField, env: NodeJS.ProcessEnv): { value: unknown
       : { value: field.default };
   }
   const value = coerce(field.schema, raw);
-  return Value.Check(field.schema, value) ? { value } : { problem: describeProblem(field, value) };
+  if (!Value.Check(field.schema, value)) {
+    return { problem: describeProblem(field, value) };
+  }
+  const reason = field.validate?.(value);
+  return reason === undefined ? { value } : { problem: `${field.env}: ${reason}` };
 }
 
 /**

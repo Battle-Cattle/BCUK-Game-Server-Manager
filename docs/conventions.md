@@ -19,7 +19,7 @@ packages/contract schemas and types shared by every app
   src/testing      the mock adapter and conformance suite (#20)
 ```
 
-`apps/web` (Phase 2) and `packages/adapters` (#20, Phase 3) are added by their own parts. `npm run boundaries` enforces ADR 0001 section 5: the supervisor imports only the contract, has no database, and no app imports another.
+`apps/web` (Phase 2) and `packages/adapters` (#20, Phase 3) are added by their own parts. `npm run boundaries` enforces ADR 0001 section 5 by reading imports from the syntax tree and checking each package's declared dependencies: the supervisor may import only Node built-ins (not `node:sqlite`) and the contract, and declares no other dependency; the contract declares only `typebox` and `pino`; no app imports another. Adding a dependency there means editing the lists in `scripts/check-boundaries.mjs`, with the reason in the pull request.
 
 ## Configuration and secrets
 
@@ -42,7 +42,7 @@ Strict type-checked `typescript-eslint`, `no-floating-promises`, `no-misused-pro
 
 ## Release artifacts
 
-`npm run release:supervisor` and `npm run release:api` stage `release/<app>/`: the app's `dist/`, the compiled contract package and that app's production dependencies, pinned to the versions in `package-lock.json`, installed with `--ignore-scripts`. Nothing is built on the host (ADR 0001 D3). How an artifact reaches the host is #26 and #69.
+`npm run release:supervisor` and `npm run release:api` (after `npm ci` and `npm run build`) stage `release/<app>/`: the app's `dist/`, the compiled contract package and that app's production dependencies, copied from the locked install (`npm ls` over `node_modules`), so the artifact carries exactly the versions `package-lock.json` pins, resolves nothing afresh and runs no install script. Nothing is built on the host (ADR 0001 D3). CI starts a copy of each artifact outside the checkout. How an artifact reaches the host is #26 and #69.
 
 ## Dependencies
 

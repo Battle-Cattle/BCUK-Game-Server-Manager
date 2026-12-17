@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import Type from 'typebox';
-import { AbsolutePath, ConfigError, LogLevel, Port, loadConfig } from '../src/runtime/index.ts';
+import { AbsolutePath, ConfigError, LogLevel, Port, loadConfig, socketPathField } from '../src/runtime/index.ts';
 
 const spec = {
   dir: { env: 'T_DIR', schema: AbsolutePath },
@@ -50,7 +50,7 @@ describe('loadConfig', () => {
     expect(problemsFor({ T_DIR: '/a', T_PORT: '3000.5' })[0]).toContain('T_PORT');
   });
 
-  it.each(['/a/../b', '/a/./b', '//a', '/a//b', 'a/b', '/a\0b', '..', '/..'])('rejects the path %j', (path) => {
+  it.each(['/a/../b', '/a/./b', '//a', '/a//b', 'a/b', '/a\0b', '..', '/..', '/a\n/../b', '/a\n/./b'])('rejects the path %j', (path) => {
     expect(problemsFor({ T_DIR: path })[0]).toContain('T_DIR');
   });
 
@@ -62,5 +62,20 @@ describe('loadConfig', () => {
     const error = new ConfigError(['A: bad', 'B: worse']);
     expect(error.message).toBe('Invalid configuration:\n  - A: bad\n  - B: worse');
     expect(error.name).toBe('ConfigError');
+  });
+});
+
+describe('socketPathField', () => {
+  const socketSpec = { socket: socketPathField('T_SOCKET', '/run/gsm/x.sock') } as const;
+
+  it('keeps the default and accepts a short path', () => {
+    expect(loadConfig(socketSpec, {}).socket).toBe('/run/gsm/x.sock');
+    expect(loadConfig(socketSpec, { T_SOCKET: `/run/${'a'.repeat(95)}` }).socket).toHaveLength(100);
+  });
+
+  it('counts UTF-8 bytes, not characters', () => {
+    const path = `/run/${'é'.repeat(60)}.sock`; // 70 characters, 130 bytes
+    expect(() => loadConfig(socketSpec, { T_SOCKET: path })).toThrow(/at most 100 bytes/);
+    expect(() => loadConfig(socketSpec, { T_SOCKET: `/run/${'a'.repeat(96)}` })).toThrow(/T_SOCKET/);
   });
 });

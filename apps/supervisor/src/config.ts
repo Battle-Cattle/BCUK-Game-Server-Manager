@@ -3,6 +3,7 @@ import {
   LogLevel,
   loadConfig,
   permittedDirectories,
+  socketPathField,
   readCredential,
   type ConfigValues,
   type Secret,
@@ -12,11 +13,7 @@ import {
 const supervisorSpec = {
   ...permittedDirectories,
   stateDir: { env: 'GSM_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-supervisor' },
-  socketPath: {
-    env: 'GSM_SOCKET_PATH',
-    schema: { ...AbsolutePath, maxLength: 100, description: 'an absolute path of at most 100 characters' },
-    default: '/run/gsm/supervisor.sock',
-  },
+  socketPath: socketPathField('GSM_SOCKET_PATH', '/run/gsm/supervisor.sock'),
   logLevel: { env: 'GSM_LOG_LEVEL', schema: LogLevel, default: 'info' },
 } as const;
 

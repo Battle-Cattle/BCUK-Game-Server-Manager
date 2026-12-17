@@ -29,12 +29,26 @@ describe('api startup', () => {
 
   it.each([
     ['a non-loopback host', { GSM_API_HOST: '0.0.0.0' }],
+    ['an invalid IPv4 octet', { GSM_API_HOST: '127.999.999.999' }],
+    ['a hostname instead of an address', { GSM_API_HOST: 'localhost' }],
+    ['an origin that is only a prefix', { GSM_MANAGER_ORIGIN: 'https://?' }],
+    ['an origin with a port out of range', { GSM_MANAGER_ORIGIN: 'https://host.example:99999' }],
+    ['an origin with a query', { GSM_MANAGER_ORIGIN: 'https://host.example?x=1' }],
+    ['an origin with a fragment', { GSM_MANAGER_ORIGIN: 'https://host.example#x' }],
+    ['an origin with a trailing slash', { GSM_MANAGER_ORIGIN: 'https://host.example/' }],
+    ['a socket path over the byte limit', { GSM_SOCKET_PATH: `/run/${'é'.repeat(60)}.sock` }],
     ['an origin with a path', { GSM_MANAGER_ORIGIN: 'https://x.example/path' }],
     ['a plain-http remote origin', { GSM_MANAGER_ORIGIN: 'http://x.example' }],
     ['a short guild id', { GSM_GUILD_ID: '123' }],
     ['port 80', { GSM_API_PORT: '80' }],
   ])('rejects %s', (_label, override) => {
     expect(run({ ...valid, ...override, CREDENTIALS_DIRECTORY: dir })).toBe(78);
+  });
+
+  it('accepts ::1, another 127.x address and an https origin with a port', () => {
+    const env = { ...valid, GSM_MANAGER_ORIGIN: 'https://servers.example.org:8443', CREDENTIALS_DIRECTORY: dir };
+    expect(run({ ...env, GSM_API_HOST: '::1' })).toBe(0);
+    expect(run({ ...env, GSM_API_HOST: '127.0.1.5' })).toBe(0);
   });
 
   it('accepts a localhost development origin and exits 0', () => {
