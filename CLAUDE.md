@@ -1,6 +1,6 @@
 # BCUK-Game-Server-Manager: agent instructions
 
-A standalone, multi-game server manager that BCUK-Bot-4 integrates with. **The repo is in planning: there is no code yet.** Read these before doing anything:
+A standalone, multi-game server manager that BCUK-Bot-4 integrates with. **Phase 0 (assessment and ADRs) is done; Phase 1 (#2) is under way and the scaffold exists.** Read these before doing anything:
 
 1. [`docs/spec.md`](docs/spec.md): the requirements (the source of truth).
 2. [`docs/roadmap.md`](docs/roadmap.md): the phases, the issue map, the order of work and the owner's decisions.
@@ -8,9 +8,9 @@ A standalone, multi-game server manager that BCUK-Bot-4 integrates with. **The r
 
 ## Where to start
 
-**Phase 0 (#1) first.** It is documentation and decisions only; write no implementation code until its ADRs are accepted by the repo owner. Suggested order: #9 (assess BCUK-Bot-4) and #10 (host), then #11, #12, #13, with #14 and #15 in parallel, then #16. Phase 0 outputs go in `docs/phase-0/` and `docs/adr/` (`0001` to `0005`, mapped in the roadmap).
+**Phase 0 (#1) is complete** (ADRs 0001 to 0005 accepted, 2026-12-16). **Phase 1 (#2) is next**, in the order of its parts (#17 scaffold first). Phase 0 outputs are in `docs/phase-0/` and `docs/adr/`.
 
-Phases 1 to 7 are **provisional until the Phase 0 ADRs land**. When picking one up, recheck its issues against the ADRs and add a dated note with the new commit sha instead of silently rewriting.
+Phases 1 to 7 were rechecked against the ADRs on 2026-12-16 (`7bfeeaa`). When picking up a part, recheck its issue against the current `main` and the ADRs and add a dated note with the new commit sha instead of silently rewriting.
 
 ## Owner decisions already made (2026-11-26)
 
@@ -56,7 +56,7 @@ Practical notes: the GitHub tools cannot create a label that does not exist: cre
 
 - Docs-only changes may go straight to `main` when the owner has said so; otherwise use a branch and a draft PR.
 - The `workflow-guard` and `precommit` hooks belong to BCUK-Bot-4's session setup and may block `git commit` when working here. They do not apply to this repo; if one blocks you, ask the owner instead of working around it.
-- Add this repo's own build, lint, test and commit conventions here once #17 (project scaffold) and #11 (stack ADR) define them.
+- Build, lint, test and code conventions are in [`docs/conventions.md`](docs/conventions.md). Use Node 24. `npm ci`, then `npm run check` runs what CI runs (`typecheck`, `lint`, `boundaries`, `circular`, `knip`, `test`); `npm run build` compiles.
 
 ## PR review and merge rules
 

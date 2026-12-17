@@ -1,8 +1,7 @@
 # Dependabot version updates. Options:
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 #
-# The repo has no code yet, so only GitHub Actions are tracked. Add the project's package
-# ecosystem here (daily, like the other BCUK repos) once the scaffold lands.
+# npm is checked daily, like the other BCUK repos; GitHub Actions weekly.
 
 version: 2
 updates:
@@ -16,3 +15,30 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/"
+    assignees:
+      - "ExpiredMinotaur"
+    schedule:
+      interval: "daily"
+    groups:
+      # Dev tooling moves together; production dependencies are reviewed on their own so a change
+      # to the supervisor's dependency set stands out (ADR 0001 D12).
+      dev-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      production-dependencies:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # typescript-eslint caps TypeScript below 6.1 (ADR 0001 D1); revisit when it supports 7.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The Node floor tracks the host (ADR 0001 D1).
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
