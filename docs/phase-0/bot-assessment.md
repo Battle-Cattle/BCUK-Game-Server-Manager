@@ -1,5 +1,7 @@
 # Phase 0: BCUK-Bot-4 assessment
 
+> **Note (2026-12-17):** the manager's real hostname is `servers.expiredminotaur.com`; `servers.bcuk.co.uk` below was the spec's suggestion. See `docs/roadmap.md`.
+
 Output of [#9](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/9) (part 1 of 8 of #1). Read-only: nothing in BCUK-Bot-4 was changed.
 
 - **Checked against:** `Battle-Cattle/BCUK-Bot-4` `main` at commit `1b5555b643e3e6e659a3b7434100135ccca9cefb` (2026-11-26, shallow clone).

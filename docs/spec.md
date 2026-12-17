@@ -82,6 +82,8 @@ Suggested hostnames:
 
 These are proposed hostnames, subject to deployment configuration.
 
+> **Owner decision (2026-12-17):** the manager's hostname is `servers.expiredminotaur.com`. `servers.bcuk.co.uk` here and below is the original suggestion and is not used. The hostname is deployment configuration, never hard-coded.
+
 Both interfaces must communicate with the same manager API and server records. They must not maintain separate or conflicting server state.
 
 ### 2.4 Logical architecture
