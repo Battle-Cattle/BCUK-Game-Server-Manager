@@ -65,6 +65,14 @@ describe('migrations', () => {
     expect(MIGRATIONS_DIR.pathname.endsWith('/migrations/')).toBe(true);
   });
 
+  it('closes the database and fails when the recorded history was tampered with', () => {
+    openManagerDatabase(dir).close();
+    const raw = openDatabase(join(dir, DATABASE_FILE));
+    raw.prepare("UPDATE schema_migrations SET checksum = 'x'").run();
+    raw.close();
+    expect(() => openManagerDatabase(dir)).toThrow(expect.objectContaining({ code: 'checksum_mismatch' }) as MigrationError);
+  });
+
   it('applies new files later and rolls a failing file back whole', () => {
     const db = openDatabase(':memory:');
     const first = migrationsDir({ '0001_a.sql': 'CREATE TABLE a (n INTEGER) STRICT;' });
