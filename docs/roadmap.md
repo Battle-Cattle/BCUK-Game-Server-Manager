@@ -15,6 +15,7 @@ Answers from the repo owner while planning. Each still gets verified and recorde
 | First Minecraft edition? | Java, Vanilla first. Paper, other Java distributions and Bedrock stay deferred (#47); plugin/mod management (#46) does not apply to Vanilla | #14 |
 | Is Hytale dedicated server software available? | Yes, available now (to be verified against the real software, not assumed) | #15 |
 | Where do the bot-side issues live? | Only in this repo for now (#65 to #68); mirrored into BCUK-Bot-4 only when the owner asks | #7 |
+| What is the manager's hostname? (2026-12-17) | `servers.expiredminotaur.com`. The spec's `servers.bcuk.co.uk` was only a suggestion and is not used | #69 |
 
 ## Phases
 

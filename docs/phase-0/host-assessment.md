@@ -1,5 +1,7 @@
 # Phase 0: deployment host assessment
 
+> **Note (2026-12-17):** the manager's real hostname is `servers.expiredminotaur.com`; `servers.bcuk.co.uk` below was the spec's suggestion. See `docs/roadmap.md`.
+
 Output of [#10](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/10) (part 2 of 8 of #1). Read-only: nothing on the host was changed.
 
 - **Method:** a read-only probe script run by the owner on the live host, as the bot's service user with passwordless sudo, on **2026-11-28 11:19:59 UTC**. Output lines with secret-looking words were redacted and addresses masked before sharing. The script is not in this repo.
