@@ -35,6 +35,7 @@ const RULES = {
     dependencies: ['typebox', 'pino'],
   },
   'apps/web': {
+    optional: true, // Phase 2 adds it
     allows: (spec) => !spec.startsWith('@gsm/') || spec === '@gsm/contract',
   },
   'apps/api': {
@@ -140,8 +141,8 @@ for (const pkg of Object.keys(RULES)) {
   try {
     statSync(base);
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    present = false; // an optional package that does not exist yet (apps/web)
+    if (error.code !== 'ENOENT' || !RULES[pkg].optional) throw error;
+    present = false; // only an optional package (apps/web) may be absent
   }
   if (!present) continue;
   problems.push(...checkManifest(pkg, base));
