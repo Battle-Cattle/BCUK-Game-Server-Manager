@@ -1,8 +1,24 @@
+import { existsSync } from 'node:fs';
 import js from '@eslint/js';
 import jsdoc from 'eslint-plugin-jsdoc';
 import sonarjs from 'eslint-plugin-sonarjs';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+
+// Qlty's cloud run installs only ESLint and its plugins, not this repo's dependencies, so imports
+// such as `typebox` and `@gsm/contract` cannot resolve and every rule that reads a resolved type
+// fires on a type that is really `error`. Those rules only mean something when the dependencies
+// are installed (CI and `npm run lint` always are), so they are switched off when they are not.
+const dependenciesInstalled = existsSync(new URL('node_modules/typebox/package.json', import.meta.url));
+const NEEDS_RESOLVED_TYPES = [
+  '@typescript-eslint/no-unsafe-argument',
+  '@typescript-eslint/no-unsafe-assignment',
+  '@typescript-eslint/no-unsafe-call',
+  '@typescript-eslint/no-unsafe-member-access',
+  '@typescript-eslint/no-unsafe-return',
+  '@typescript-eslint/no-redundant-type-constituents',
+  '@typescript-eslint/restrict-template-expressions',
+];
 
 export default tseslint.config(
   { ignores: ['**/dist/**', '**/coverage/**', 'release/**', 'node_modules/**'] },
@@ -51,4 +67,7 @@ export default tseslint.config(
     extends: [tseslint.configs.disableTypeChecked],
     languageOptions: { globals: globals.node },
   },
+  ...(dependenciesInstalled
+    ? []
+    : [{ files: ['**/*.ts'], rules: Object.fromEntries(NEEDS_RESOLVED_TYPES.map((rule) => [rule, 'off'])) }]),
 );
