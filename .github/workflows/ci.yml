@@ -1,0 +1,56 @@
+name: CI
+
+# Build, type-check, lint, boundary checks, tests and the release-artifact smoke test.
+# Ubuntu only: the supervisor depends on /proc and systemd (ADR 0001 D10).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          check-latest: true
+          cache: npm
+      - name: Install
+        run: |
+          for attempt in 1 2 3; do npm ci && exit 0; echo "npm ci failed (attempt $attempt)"; sleep 5; done
+          exit 1
+      - name: Build
+        run: npm run build
+      - name: Type-check
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Boundaries (ADR 0001 section 5)
+        run: npm run boundaries
+      - name: Circular dependencies
+        run: npm run circular
+      - name: Unused code
+        run: npm run knip
+      - name: Test with coverage
+        run: npm run test:coverage
+      - name: Release artifacts start standalone
+        run: |
+          for app in supervisor api; do
+            npm run "release:$app"
+            # Without configuration the compiled service must refuse to start with EX_CONFIG (78).
+            set +e; (cd "release/$app" && node dist/main.js); code=$?; set -e
+            test "$code" -eq 78
+          done

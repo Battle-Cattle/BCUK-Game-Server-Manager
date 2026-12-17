@@ -1,0 +1,11 @@
+{
+  "name": "@gsm/supervisor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --conditions=gsm-source src/main.ts",
+    "start": "node dist/main.js"
+  },
+  "dependencies": { "@gsm/contract": "*" }
+}

@@ -1,0 +1,49 @@
+# Conventions
+
+Build, lint, test and code conventions, from [ADR 0001](adr/0001-stack-and-repository-layout.md) (sections 4, 5, 11 and 12). Issue, PR and review rules are in [`CLAUDE.md`](../CLAUDE.md).
+
+## Toolchain
+
+- **Node 24** (`engines.node >=24.22.3`), ESM, **TypeScript 6.0.x** as the only compiler. `.npmrc` sets `engine-strict`.
+- Source imports use **`.ts` specifiers**. Development and tests run TypeScript directly (Node's type stripping); production runs compiled JavaScript from `dist/`, emitted by `tsc -b`. No enums, runtime namespaces, parameter properties or `tsconfig` `paths` (`erasableSyntaxOnly`).
+- Workspace packages expose a `gsm-source` export condition that points at `src/*.ts`. `npm run dev` in an app, the Vitest config and the root type-check turn it on; a compiled build and a release artifact use the default `dist/` export. Run `npm run build` once before packaging.
+
+## Layout
+
+```text
+apps/supervisor   own process and unit; imports only packages/contract
+apps/api          manager API (the HTTP server arrives in #27)
+packages/contract schemas and types shared by every app
+  src/index.ts     browser-safe exports (protocol version; the schemas of ADR 0005 land here)
+  src/runtime      Node-only helpers: typed config, credentials, logger
+  src/testing      the mock adapter and conformance suite (#20)
+```
+
+`apps/web` (Phase 2) and `packages/adapters` (#20, Phase 3) are added by their own parts. `npm run boundaries` enforces ADR 0001 section 5: the supervisor imports only the contract, has no database, and no app imports another.
+
+## Configuration and secrets
+
+- Settings are typed `ConfigSpec` objects loaded with `loadConfig` from the environment (the unit's `EnvironmentFile=`). Missing, malformed or out-of-range values fail at startup, all at once, naming the variable and **never its value**. A service that cannot configure itself exits with code **78** (`EX_CONFIG`).
+- Secrets are **never** environment variables or files in a checkout: they are systemd credentials (`LoadCredential=`) read with `readCredential` into a `Secret`, which prints as `[redacted]` and is shown only by an explicit `reveal()`.
+- Permitted directories (installs, backups, logs) are configuration. Defaults follow the host assessment's suggested layout (`/srv/gsm/...`, `/var/lib/gsm-*`); the deployment parts (#26, #69) may change them.
+
+## Logging and errors
+
+- `createLogger(service, level)`: pino JSON lines on stdout for journald, with secret keys redacted. No `console` (lint rule).
+- Throw typed errors with a stable machine-readable code where a caller reacts to them; never put a secret in a message.
+
+## Code style (enforced by `npm run lint`)
+
+Strict type-checked `typescript-eslint`, `no-floating-promises`, `no-misused-promises`, no `any`, exhaustive `switch`, complexity 12, cognitive complexity 15, at most 5 parameters, nesting depth 3, 80 lines per function, and **JSDoc on every function** (parameters and return value described), as in BCUK-Bot-4.
+
+## Checks and CI
+
+`npm run check` runs everything CI does: `typecheck`, `lint`, `boundaries`, `circular` (madge), `knip` (unused code) and `test`. CI (`.github/workflows/ci.yml`) is Ubuntu only, runs build first, adds coverage, and starts each compiled release artifact to prove it runs standalone. Qlty and CodeRabbit review pull requests (see `CLAUDE.md`).
+
+## Release artifacts
+
+`npm run release:supervisor` and `npm run release:api` stage `release/<app>/`: the app's `dist/`, the compiled contract package and that app's production dependencies, pinned to the versions in `package-lock.json`, installed with `--ignore-scripts`. Nothing is built on the host (ADR 0001 D3). How an artifact reaches the host is #26 and #69.
+
+## Dependencies
+
+A committed lockfile and `npm ci`. Dependabot checks npm **daily** and GitHub Actions weekly (`.github/dependabot.yml`); development and production updates are grouped separately. TypeScript stays on 6.0.x until `typescript-eslint` supports 7. A new runtime dependency in `apps/supervisor` needs a reason in its pull request.

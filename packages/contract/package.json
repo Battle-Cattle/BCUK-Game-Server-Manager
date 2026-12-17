@@ -1,0 +1,28 @@
+{
+  "name": "@gsm/contract",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Schemas and types shared by every app. The only package the supervisor may import.",
+  "exports": {
+    ".": {
+      "gsm-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./runtime": {
+      "gsm-source": "./src/runtime/index.ts",
+      "types": "./dist/runtime/index.d.ts",
+      "default": "./dist/runtime/index.js"
+    },
+    "./testing": {
+      "gsm-source": "./src/testing/index.ts",
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    }
+  },
+  "dependencies": {
+    "pino": "^10.4.0",
+    "typebox": "^1.4.9"
+  }
+}

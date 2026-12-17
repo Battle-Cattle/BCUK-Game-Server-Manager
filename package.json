@@ -1,0 +1,46 @@
+{
+  "name": "bcuk-game-server-manager",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone multi-game server manager (supervisor, API and web) that BCUK-Bot-4 integrates with.",
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b apps/supervisor apps/api",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "knip": "knip",
+    "circular": "madge --circular --extensions ts --ts-config tsconfig.json apps packages",
+    "boundaries": "node scripts/check-boundaries.mjs",
+    "check": "npm run typecheck && npm run lint && npm run boundaries && npm run circular && npm run knip && npm test",
+    "release:supervisor": "node scripts/package-release.mjs supervisor",
+    "release:api": "node scripts/package-release.mjs api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.5",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-jsdoc": "^65.8.5",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "globals": "^17.15.0",
+    "knip": "^6.56.2",
+    "madge": "^8.0.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "madge": {
+      "typescript": "$typescript"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "customConditions": ["gsm-source"],
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": false
+  },
+  "include": ["apps/*/src", "apps/*/test", "packages/*/src", "packages/*/test", "scripts", "*.ts", "*.js"]
+}
