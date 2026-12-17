@@ -125,10 +125,11 @@ describe('two connections to one database', () => {
   it('lets a second connection read and write while the first is open', () => {
     const first = openManagerDatabase(dir);
     const second = openDatabase(join(dir, DATABASE_FILE));
+    const open = createConfigSchemaRegistry({ mock: [{ version: 1, schema: Type.Object({}, { additionalProperties: true }) }] });
     saveAdapterMetadata(first, { adapterId: 'mock', edition: 'x', configSchemaVersion: 1, metadata: { a: 1 } });
-    expect(listAdapterMetadata(second)).toHaveLength(1);
+    expect(listAdapterMetadata(second, open)).toHaveLength(1);
     saveAdapterMetadata(second, { adapterId: 'mock', edition: 'y', configSchemaVersion: 1, metadata: {} });
-    expect(listAdapterMetadata(first)).toHaveLength(2);
+    expect(listAdapterMetadata(first, open)).toHaveLength(2);
     first.close();
     second.close();
   });
@@ -149,11 +150,12 @@ describe('versioned configuration schemas', () => {
     saveAdapterMetadata(db, { adapterId: 'mock', edition: 'x', configSchemaVersion: 1, metadata: { name: 'n' } });
     saveAdapterMetadata(db, { adapterId: 'mock', edition: 'y', configSchemaVersion: 2, metadata: { name: 'm', slots: 3 } });
     expect(upgradeAdapterMetadata(db, registry)).toBe(1);
-    expect(listAdapterMetadata(db)[0]).toMatchObject({ configSchemaVersion: 2, metadata: { name: 'n', slots: 10 } });
+    expect(listAdapterMetadata(db, registry)[0]).toMatchObject({ configSchemaVersion: 2, metadata: { name: 'n', slots: 10 } });
     expect(upgradeAdapterMetadata(db, registry)).toBe(0);
     saveAdapterMetadata(db, { adapterId: 'mock', edition: 'z', configSchemaVersion: 1, metadata: { wrong: true } });
     expect(() => upgradeAdapterMetadata(db, registry)).toThrow(ConfigSchemaError);
-    expect(listAdapterMetadata(db).find((r) => r.edition === 'z')?.configSchemaVersion).toBe(1);
+    expect(db.prepare("SELECT config_schema_version AS v FROM adapter_metadata WHERE edition = 'z'").get()).toMatchObject({ v: 1 });
+    expect(() => listAdapterMetadata(db, registry)).toThrow(ConfigSchemaError);
     db.close();
   });
 
