@@ -69,6 +69,8 @@ const out = join(root, 'release', app);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(join(appDir, 'dist'), join(out, 'dist'), { recursive: true });
+// SQL migrations are read at run time from `migrations/` beside `dist/` (the API's database, #18).
+if (existsSync(join(appDir, 'migrations'))) cpSync(join(appDir, 'migrations'), join(out, 'migrations'), { recursive: true });
 for (const pkg of packages) {
   cpSync(pkg.dir, join(out, 'node_modules', relative(join(root, 'node_modules'), pkg.dir)), { recursive: true });
 }
