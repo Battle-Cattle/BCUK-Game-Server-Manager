@@ -1,4 +1,4 @@
-import { CapabilityError, capabilityReport, isFresh, type AdapterContext, type AdapterServer, type GameAdapter } from '@gsm/contract';
+import { CapabilityError, capabilityReport, isFresh, type AdapterContext, type AdapterServer, type GameAdapter, type PlayerCountResult } from '@gsm/contract';
 import { createMockAdapter, createMockCountSource, runAdapterConformance } from '@gsm/contract/testing';
 import { describe, expect, it } from 'vitest';
 import { createAdapterRegistry, type AdapterRegistryError } from '../src/adapters/registry.ts';
@@ -296,8 +296,10 @@ describe('capability hardening', () => {
   });
 
   it('never treats a sample at or past its maximum age as fresh', () => {
-    expect(isFresh({ status: 'ok', count: 0, ageMs: 900, maxAgeMs: 1000, validForMs: 5000, source: 'x' } as never, 99)).toBe(true);
-    expect(isFresh({ status: 'ok', count: 0, ageMs: 900, maxAgeMs: 1000, validForMs: 5000, source: 'x' } as never, 100)).toBe(false);
-    expect(isFresh({ status: 'ok', count: 0, ageMs: 1000, maxAgeMs: 1000, validForMs: 5000, source: 'x' } as never, 0)).toBe(false);
+    const sample = (ageMs: number): PlayerCountResult => ({ status: 'ok', count: 0, source: 'x', ageMs, maxAgeMs: 1000, validForMs: 5000, sampledAt: '2026-12-18T00:00:00Z' });
+    expect(isFresh(sample(900), 99)).toBe(true);
+    expect(isFresh(sample(900), 100)).toBe(false);
+    expect(isFresh(sample(1000), 0)).toBe(false);
   });
+
 });
