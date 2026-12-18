@@ -10,7 +10,6 @@ import {
   exceedsDeclaration,
   launchCapabilityProblems,
   isInactivityGrade,
-  type CapabilityId,
   type CapabilityReport,
   type LaunchDefinition,
   type ProbeDefinition,
@@ -99,6 +98,15 @@ function malformedStates(report: unknown): readonly string[] {
 }
 
 /**
+ * Type guard: whether a value is a complete capability report.
+ * @param report - What `capabilities()` returned.
+ * @returns True when every capability has a valid state.
+ */
+function isCapabilityReport(report: unknown): report is CapabilityReport {
+  return malformedStates(report).length === 0;
+}
+
+/**
  * Per-server rules that need the launch: a supported graceful stop, count or inactivity shutdown
  * must be backed by it.
  * @param adapter - The adapter.
@@ -108,7 +116,7 @@ function malformedStates(report: unknown): readonly string[] {
  */
 function checkLaunchBacking(adapter: GameAdapter, report: CapabilityReport, launch: LaunchDefinition): ConformanceFailure[] {
   const problems = launchCapabilityProblems(adapter, report, launch);
-  return (Object.keys(problems) as CapabilityId[]).map((id) => ({ check: id === 'inactivityShutdown' ? 'inactivity-gate' : 'capability-report', message: `${id}: ${problems[id] ?? ''}` }));
+  return problems.map(([id, problem]) => ({ check: id === 'inactivityShutdown' ? 'inactivity-gate' : 'capability-report', message: `${id}: ${problem}` }));
 }
 
 /**
@@ -136,9 +144,8 @@ function sampleLaunch(adapter: GameAdapter, server: AdapterServer): { launch: La
  */
 function checkServer(adapter: GameAdapter, server: AdapterServer): ConformanceFailure[] {
   const report: unknown = adapter.capabilities(server);
-  const malformed = malformedStates(report);
-  if (malformed.length > 0) return [{ check: 'capability-report', message: `malformed or missing states for: ${malformed.join(', ')}` }];
-  const valid = report as CapabilityReport;
+  if (!isCapabilityReport(report)) return [{ check: 'capability-report', message: `malformed or missing states for: ${malformedStates(report).join(', ')}` }];
+  const valid = report;
   const failures: ConformanceFailure[] = [];
   for (const id of exceedsDeclaration(adapter.describe(), valid)) failures.push({ check: 'capability-report', message: `"${id}" is reported above its declaration` });
   for (const id of CAPABILITY_IDS) {

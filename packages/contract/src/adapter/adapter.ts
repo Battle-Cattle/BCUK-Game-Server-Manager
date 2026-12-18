@@ -215,19 +215,19 @@ export function exceedsDeclaration(descriptor: AdapterDescriptor, report: Capabi
  * @param adapter - The adapter.
  * @param report - The server's capability report.
  * @param launch - The server's launch definition.
- * @returns The capabilities that must not be `supported`, each with why.
+ * @returns The capabilities that must not be `supported`, each with why, in a fixed order.
  */
-export function launchCapabilityProblems(adapter: GameAdapter, report: CapabilityReport, launch: LaunchDefinition): Partial<Record<CapabilityId, string>> {
-  const problems: Partial<Record<CapabilityId, string>> = {};
+export function launchCapabilityProblems(adapter: GameAdapter, report: CapabilityReport, launch: LaunchDefinition): [CapabilityId, string][] {
+  const problems = new Map<CapabilityId, string>();
   if (report['lifecycle.gracefulStop'].state === 'supported' && launch.stop.kind === 'none') {
-    problems['lifecycle.gracefulStop'] = 'a supported graceful stop needs a stop strategy other than none';
+    problems.set('lifecycle.gracefulStop', 'a supported graceful stop needs a stop strategy other than none');
   }
   const countBacked = typeof adapter.getInformationalCount === 'function' || launch.probe.kind !== 'none';
-  if (report['players.count'].state === 'supported' && !countBacked) problems['players.count'] = 'a supported count needs a method or a probe in the launch';
-  const effective = problems['players.count'] ? { ...report, 'players.count': UNSUPPORTED } : report;
+  if (report['players.count'].state === 'supported' && !countBacked) problems.set('players.count', 'a supported count needs a method or a probe in the launch');
+  const effective = problems.has('players.count') ? { ...report, 'players.count': UNSUPPORTED } : report;
   const gate = report.inactivityShutdown.state === 'supported' ? inactivityGateProblem(effective, launch) : undefined;
-  if (gate) problems.inactivityShutdown = gate;
-  return problems;
+  if (gate) problems.set('inactivityShutdown', gate);
+  return [...problems];
 }
 
 /**

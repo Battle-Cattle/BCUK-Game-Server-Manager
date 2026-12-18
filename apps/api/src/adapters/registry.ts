@@ -146,7 +146,7 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
         // A state above the declaration is lowered, never trusted.
         report[id] = exceeded.has(id) ? lowered(descriptor.capabilities[id]) : reported[id];
       }
-      for (const id of Object.keys(launchProblems(adapter, server, report)) as CapabilityId[]) report[id] = { state: 'unavailable', reason: 'not_verified' };
+      for (const [id] of launchProblems(adapter, server, report)) report[id] = { state: 'unavailable', reason: 'not_verified' };
       return report;
     },
     require(adapterId, server, capability) {
@@ -160,6 +160,9 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
   };
 }
 
+/** The capabilities the launch backs, which fail closed when it cannot be built. */
+const LAUNCH_BACKED: readonly CapabilityId[] = ['lifecycle.gracefulStop', 'players.count', 'inactivityShutdown'];
+
 /**
  * The capabilities this server's launch does not back; a launch that cannot be built fails them all closed.
  * @param adapter - The server's adapter.
@@ -167,15 +170,11 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
  * @param report - The report so far.
  * @returns The capabilities to lower, each with why.
  */
-function launchProblems(adapter: GameAdapter, server: AdapterServer, report: CapabilityReport): Partial<Record<CapabilityId, string>> {
+function launchProblems(adapter: GameAdapter, server: AdapterServer, report: CapabilityReport): [CapabilityId, string][] {
   try {
     return launchCapabilityProblems(adapter, report, adapter.buildLaunch(server));
   } catch {
-    const problems: Partial<Record<CapabilityId, string>> = {};
-    for (const id of ['lifecycle.gracefulStop', 'players.count', 'inactivityShutdown'] as const) {
-      if (report[id].state === 'supported') problems[id] = 'the launch could not be built';
-    }
-    return problems;
+    return LAUNCH_BACKED.filter((id) => report[id].state === 'supported').map((id): [CapabilityId, string] => [id, 'the launch could not be built']);
   }
 }
 
