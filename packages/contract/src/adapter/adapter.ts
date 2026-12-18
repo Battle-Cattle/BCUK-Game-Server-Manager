@@ -208,6 +208,9 @@ export function exceedsDeclaration(descriptor: AdapterDescriptor, report: Capabi
   return CAPABILITY_IDS.filter((id) => rank(report[id].state) > rank(descriptor.capabilities[id]));
 }
 
+/** The port purposes a probe may use: the supervisor reaches them on loopback only. */
+const PROBE_PURPOSES: readonly string[] = ['management', 'query'];
+
 /**
  * Whether a launch's probe resolves to a usable port: exactly one port of that name, TCP, on
  * loopback, for management or query.
@@ -219,8 +222,10 @@ export function probePortProblem(launch: LaunchDefinition): string | undefined {
   if (probe.kind === 'none') return undefined;
   const matches = launch.ports.filter((candidate) => candidate.name === probe.port);
   const [port] = matches;
-  const usable = matches.length === 1 && port !== undefined && port.protocol === 'tcp' && port.exposure === 'loopback' && (port.purpose === 'management' || port.purpose === 'query');
-  return usable ? undefined : 'the probe must name exactly one loopback TCP management or query port declared by the launch';
+  const problem = 'the probe must name exactly one loopback TCP management or query port declared by the launch';
+  if (matches.length !== 1 || port === undefined) return problem;
+  const usable = port.protocol === 'tcp' && port.exposure === 'loopback' && PROBE_PURPOSES.includes(port.purpose);
+  return usable ? undefined : problem;
 }
 
 /**

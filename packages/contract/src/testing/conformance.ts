@@ -140,10 +140,10 @@ function sampleLaunch(adapter: GameAdapter, server: AdapterServer): { launch: La
  * and what the report claims is backed by the launch.
  * @param adapter - The adapter, with a valid descriptor.
  * @param server - A sample server.
+ * @param report - What `capabilities()` returned for it.
  * @returns The failures.
  */
-function checkServer(adapter: GameAdapter, server: AdapterServer): ConformanceFailure[] {
-  const report: unknown = adapter.capabilities(server);
+function checkServer(adapter: GameAdapter, server: AdapterServer, report: unknown): ConformanceFailure[] {
   if (!isCapabilityReport(report)) return [{ check: 'capability-report', message: `malformed or missing states for: ${malformedStates(report).join(', ')}` }];
   const valid = report;
   const failures: ConformanceFailure[] = [];
@@ -216,6 +216,20 @@ async function attemptAsync<T>(check: string, run: () => Promise<T>, failures: C
 }
 
 /**
+ * The per-server checks with each adapter call guarded: a throw from `capabilities` is reported
+ * under `capability-report`, and a later throw from `describe` under `descriptor`.
+ * @param adapter - The adapter, with a valid descriptor.
+ * @param server - A sample server.
+ * @param failures - Where a throw is recorded.
+ * @returns The failures of the checks that ran.
+ */
+function checkServerGuarded(adapter: GameAdapter, server: AdapterServer, failures: ConformanceFailure[]): ConformanceFailure[] {
+  const read = attempt('capability-report', () => ({ report: adapter.capabilities(server) }), failures);
+  if (!read) return [];
+  return attempt('descriptor', () => checkServer(adapter, server, read.report), failures) ?? [];
+}
+
+/**
  * Runs the offline conformance checks every adapter must pass (ADR 0005 section 10). Returns the
  * failures instead of asserting, so the contract package needs no test runner. Checks that need
  * data later parts introduce (secret redaction in backup plans, the import allowlist, migration
@@ -229,10 +243,10 @@ export async function runAdapterConformance(adapter: GameAdapter, ctx: AdapterCo
   const failures: ConformanceFailure[] = [];
   const descriptor = attempt('descriptor', () => checkDescriptor(adapter), failures);
   failures.push(...(descriptor?.failures ?? []), ...checkConfigVersions(adapter));
-  if (!descriptor?.valid) return failures;
-  failures.push(...(attempt('descriptor', () => checkProbe(adapter), failures) ?? []));
+  const usable = descriptor?.valid === true;
+  if (usable) failures.push(...(attempt('descriptor', () => checkProbe(adapter), failures) ?? []));
   for (const server of servers) {
-    failures.push(...(attempt('capability-report', () => checkServer(adapter, server), failures) ?? []));
+    if (usable) failures.push(...checkServerGuarded(adapter, server, failures));
     failures.push(...((await attemptAsync('player-count', () => checkCounts(adapter, ctx, server), failures)) ?? []));
   }
   return failures;

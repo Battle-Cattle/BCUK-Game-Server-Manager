@@ -345,6 +345,18 @@ describe('capability hardening', () => {
       },
     };
     expect(await failedChecks(later)).toContain('descriptor');
+    let reading = false;
+    const lateDescribe: GameAdapter = {
+      ...base,
+      capabilities: (target) => {
+        reading = true;
+        return base.capabilities(target);
+      },
+      describe: () => (reading ? boom() : base.describe()),
+    };
+    expect(await failedChecks(lateDescribe)).toEqual(['descriptor']);
+    const badCount = { ...base, describe: boom, getInformationalCount: () => Promise.resolve({ status: 'ok', count: -1, source: 'x' } as never) };
+    expect(await failedChecks(badCount)).toEqual(['descriptor', 'player-count']);
   });
 
   it('rejects an invalid mock count window', () => {
