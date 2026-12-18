@@ -162,6 +162,28 @@ export const CAPABILITY_BACKING: Readonly<Record<CapabilityId, Backing>> = {
 /** Capabilities with no method in the first release: no adapter may declare them until a contract version adds one. */
 export const RESERVED_CAPABILITIES: readonly CapabilityId[] = ['plugins', 'mods'];
 
+/** The kinds of backing a capability can need. */
+type BackingKind = Backing[0];
+
+/**
+ * Whether the adapter provides one kind of backing.
+ * @param adapter - The adapter.
+ * @param kind - The kind of backing.
+ * @param methods - The methods that count for `method` and `method-or-probe`.
+ * @returns True when the backing is present.
+ */
+function isBacked(adapter: GameAdapter, kind: BackingKind, methods: readonly (keyof GameAdapter)[]): boolean {
+  const hasMethod = methods.some((name) => typeof adapter[name] === 'function');
+  const table: Record<BackingKind, boolean> = {
+    none: true,
+    method: hasMethod,
+    'method-or-probe': hasMethod || adapter.describe().probe.kind !== 'none',
+    commands: adapter.describe().commands.length > 0,
+    config: adapter.configVersions.length > 0,
+  };
+  return table[kind];
+}
+
 /**
  * Describes what a `supported` capability is missing, if anything.
  * @param adapter - The adapter.
@@ -170,19 +192,8 @@ export const RESERVED_CAPABILITIES: readonly CapabilityId[] = ['plugins', 'mods'
  */
 export function missingBacking(adapter: GameAdapter, capability: CapabilityId): string | undefined {
   if (RESERVED_CAPABILITIES.includes(capability)) return `"${capability}" is reserved and has no method in this contract version`;
-  const backing = CAPABILITY_BACKING[capability];
-  const [kind, ...methods] = backing;
-  if (kind === 'method-or-probe') {
-    const hasMethod = methods.some((name) => typeof adapter[name] === 'function');
-    return hasMethod || adapter.describe().probe.kind !== 'none' ? undefined : `"${capability}" needs a probe or ${methods.join(' or ')}`;
-  }
-  if (kind === 'method') {
-    const present = methods.some((name) => typeof adapter[name] === 'function');
-    return present ? undefined : `"${capability}" needs ${methods.join(' or ')}`;
-  }
-  if (kind === 'commands') return adapter.describe().commands.length > 0 ? undefined : `"${capability}" needs registered commands`;
-  if (kind === 'config') return adapter.configVersions.length > 0 ? undefined : `"${capability}" needs configuration schemas`;
-  return undefined;
+  const [kind, ...methods] = CAPABILITY_BACKING[capability];
+  return isBacked(adapter, kind, methods as (keyof GameAdapter)[]) ? undefined : `"${capability}" has no backing (${kind}: ${methods.join(' or ')})`;
 }
 
 /**
