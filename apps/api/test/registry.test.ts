@@ -7,7 +7,7 @@ import { createConfigSchemaRegistry, type ConfigSchemaRegistry } from '../src/db
 import type { Db } from '../src/db/database.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
-import { canonicalPath, danglingAlias, pathsOverlap } from '../src/registry/paths.ts';
+import { canonicalPath, danglingAliases, pathsOverlap } from '../src/registry/paths.ts';
 import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer } from '../src/registry/registry.ts';
 import { RegistryError, type NewServer } from '../src/registry/types.ts';
 
@@ -273,8 +273,19 @@ describe('path canonicalisation', () => {
     symlinkSync(join(dir, 'future'), join(dir, 'link'));
     expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'future', 'instance') })))).toBe('directory_overlap');
     expect(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'unrelated') }))).not.toThrow();
-    expect(danglingAlias(join(dir, 'plain', 'dir'))).toBeUndefined();
-    expect(danglingAlias('/')).toBeUndefined();
+    expect(danglingAliases(join(dir, 'plain', 'dir'))).toEqual([]);
+    expect(danglingAliases('/')).toEqual([]);
+  });
+
+  it('follows a chain of dangling links, and stops at a cycle', () => {
+    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'link', 'instance') }));
+    symlinkSync(join(dir, 'alias'), join(dir, 'link'));
+    symlinkSync(join(dir, 'future'), join(dir, 'alias'));
+    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'future', 'instance') })))).toBe('directory_overlap');
+    expect(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'unrelated') }))).not.toThrow();
+    symlinkSync(join(dir, 'two'), join(dir, 'one'));
+    symlinkSync(join(dir, 'one'), join(dir, 'two'));
+    expect(danglingAliases(join(dir, 'one', 'x'))).toEqual([join(dir, 'two', 'x')]);
   });
 
   it('keeps a literal backslash in a missing directory name', () => {

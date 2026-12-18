@@ -54,13 +54,15 @@ export function pathsOverlap(a: string, b: string): boolean {
   return inside(a, b) || inside(b, a);
 }
 
+/** How many symlink steps are followed before giving up, which also ends a cycle. */
+const MAX_LINK_STEPS = 40;
+
 /**
- * For a stored path that no longer resolves because a symlink on the way dangles, the path it would
- * have once the link's target exists (one step), so an overlap through the link is still seen.
- * @param path - A canonical path as stored.
- * @returns The path through the first symlink found on the way, or `undefined` when there is none.
+ * One step through the first symlink found on the way to a path.
+ * @param path - A path.
+ * @returns The path through that link, or `undefined` when no ancestor is a symlink.
  */
-export function danglingAlias(path: string): string | undefined {
+function throughFirstLink(path: string): string | undefined {
   let ancestor = path;
   for (;;) {
     try {
@@ -72,4 +74,25 @@ export function danglingAlias(path: string): string | undefined {
     if (parent === ancestor) return undefined;
     ancestor = parent;
   }
+}
+
+/**
+ * For a stored path that no longer resolves because a symlink on its way dangles, every path it may
+ * come to mean once the links' targets exist, following a chain of links up to a bound and stopping
+ * at a cycle, so an overlap through the links is still seen.
+ * @param path - A canonical path as stored.
+ * @returns The paths reached through the links (empty when there is no symlink on the way).
+ */
+export function danglingAliases(path: string): string[] {
+  const seen = new Set([path]);
+  const aliases: string[] = [];
+  let current = path;
+  for (let step = 0; step < MAX_LINK_STEPS; step += 1) {
+    const next = throughFirstLink(current);
+    if (next === undefined || seen.has(next)) break;
+    seen.add(next);
+    aliases.push(next);
+    current = next;
+  }
+  return aliases;
 }

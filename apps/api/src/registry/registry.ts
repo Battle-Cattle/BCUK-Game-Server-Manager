@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
 import type { Db } from '../db/database.ts';
 import { ConfigSchemaError, type ConfigSchemaRegistry } from '../db/config-schemas.ts';
-import { canonicalPath, danglingAlias, pathsOverlap } from './paths.ts';
+import { canonicalPath, danglingAliases, pathsOverlap } from './paths.ts';
 import {
   DESIRED_STATES,
   NewServerSchema,
@@ -88,15 +88,14 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
 
 /**
  * The paths a stored directory may now refer to: where it resolves today, or, when a symlink on its
- * way dangles, its own name and the path through that link.
+ * way dangles, its own name and the paths through those links.
  * @param dir - A stored directory.
  * @returns The paths to compare a candidate against.
  */
 function storedPaths(dir: string): string[] {
   const resolved = canonicalPath(dir);
   if (resolved !== undefined) return [resolved];
-  const alias = danglingAlias(dir);
-  return alias === undefined ? [dir] : [dir, alias];
+  return [dir, ...danglingAliases(dir)];
 }
 
 /**
