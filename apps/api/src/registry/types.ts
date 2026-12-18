@@ -1,4 +1,5 @@
 import Type, { type Static } from 'typebox';
+import type { ConfigSchemaError } from '../db/config-schemas.ts';
 
 /** What the supervisor is asked to keep true. */
 export const DESIRED_STATES = ['running', 'stopped'] as const;
@@ -89,7 +90,10 @@ export interface ServerRecord {
   readonly desiredState: DesiredState;
   readonly observedState: ObservedState;
   readonly gameSchemaVersion: number;
+  /** Undefined when the stored game block could not be read; see `configError`. */
   readonly gameData: unknown;
+  /** Set when the stored game block is invalid or newer than this build, so the server shows as `config_invalid` (ADR 0005 section 8). */
+  readonly configError?: ConfigSchemaError['code'];
   readonly createdAt: string;
   readonly updatedAt: string;
 }

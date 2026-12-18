@@ -1,6 +1,6 @@
 import Value from 'typebox/value';
 import type { Db } from '../db/database.ts';
-import type { ConfigSchemaRegistry } from '../db/config-schemas.ts';
+import { ConfigSchemaError, type ConfigSchemaRegistry } from '../db/config-schemas.ts';
 import { canonicalPath, pathsOverlap } from './paths.ts';
 import {
   DESIRED_STATES,
@@ -33,9 +33,14 @@ interface ServerRow {
   observed_state: ObservedState;
   game_schema_version: number;
   game_data: string;
+  ports: string;
   created_at: string;
   updated_at: string;
 }
+
+/** One statement for a server and its ports, so a read sees a single snapshot (WAL readers do not block writers). */
+const SELECT_SERVER = `SELECT s.*, (SELECT json_group_array(json_object('name', name, 'port', port, 'protocol', protocol))
+    FROM (SELECT name, port, protocol FROM server_ports WHERE server_id = s.id ORDER BY name)) AS ports FROM servers s`;
 
 /** The stored shape of a server before the fields the caller may leave out are filled in. */
 type Resolved = Omit<ServerRecord, 'desiredState' | 'observedState' | 'createdAt' | 'updatedAt'>;
@@ -88,9 +93,11 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
  */
 function checkDirectories(db: Db, server: Resolved): void {
   const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(server.id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
+  // Stored paths are canonicalised again: a symlink created since may now alias them.
+  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].map((dir) => canonicalPath(dir) ?? dir));
   for (const mine of [server.installDir, server.dataDir]) {
-    for (const other of others) {
-      if (pathsOverlap(mine, other.install_dir) || pathsOverlap(mine, other.data_dir)) {
+    for (const other of theirs) {
+      if (pathsOverlap(mine, other)) {
         throw new RegistryError('directory_overlap', 'an install or data directory overlaps another server');
       }
     }
@@ -104,6 +111,9 @@ function checkDirectories(db: Db, server: Resolved): void {
  */
 function checkPorts(db: Db, server: Resolved): void {
   if (new Set(server.ports.map((port) => port.name)).size !== server.ports.length) throw new RegistryError('invalid', 'port names must be unique within a server');
+  if (new Set(server.ports.map((port) => `${port.protocol}/${String(port.port)}`)).size !== server.ports.length) {
+    throw new RegistryError('port_conflict', 'a protocol and port can be claimed only once within a server');
+  }
   const taken = db.prepare('SELECT 1 FROM server_ports WHERE protocol = ? AND port = ? AND server_id <> ?');
   for (const { protocol, port } of server.ports) {
     if (taken.get(protocol, port, server.id)) throw new RegistryError('port_conflict', `${protocol} port ${String(port)} is already claimed by another server`);
@@ -123,16 +133,30 @@ function writePorts(db: Db, id: string, ports: readonly ServerPort[]): void {
 }
 
 /**
- * Converts a stored row and its port rows to a record, bringing the game block to the adapter's
- * newest schema version in memory (nothing is written).
- * @param db - The open database.
+ * Brings a stored game block to the adapter's newest schema version in memory (nothing is written).
  * @param schemas - The adapters' versioned schemas.
  * @param row - The server row.
+ * @param tolerant - When true, an unreadable block is reported on the record instead of thrown.
+ * @returns The game block fields of the record.
+ */
+function readGameBlock(schemas: ConfigSchemaRegistry, row: ServerRow, tolerant: boolean): Pick<ServerRecord, 'gameSchemaVersion' | 'gameData' | 'configError'> {
+  try {
+    const game = schemas.upgrade(row.game, { version: row.game_schema_version, data: JSON.parse(row.game_data) });
+    return { gameSchemaVersion: game.version, gameData: game.data };
+  } catch (error) {
+    if (!tolerant || !(error instanceof ConfigSchemaError)) throw error;
+    return { gameSchemaVersion: row.game_schema_version, gameData: undefined, configError: error.code };
+  }
+}
+
+/**
+ * Converts a stored row to a record.
+ * @param schemas - The adapters' versioned schemas.
+ * @param row - The server row, with its ports.
+ * @param tolerant - Report an unreadable game block on the record instead of throwing.
  * @returns The record.
  */
-function toRecord(db: Db, schemas: ConfigSchemaRegistry, row: ServerRow): ServerRecord {
-  const ports = db.prepare('SELECT name, port, protocol FROM server_ports WHERE server_id = ? ORDER BY name').all(row.id) as unknown as ServerPort[];
-  const game = schemas.upgrade(row.game, { version: row.game_schema_version, data: JSON.parse(row.game_data) });
+function toRecord(schemas: ConfigSchemaRegistry, row: ServerRow, tolerant = false): ServerRecord {
   return {
     id: row.id,
     displayName: row.display_name,
@@ -145,12 +169,11 @@ function toRecord(db: Db, schemas: ConfigSchemaRegistry, row: ServerRow): Server
     launch: JSON.parse(row.launch) as ServerRecord['launch'],
     runtimeRequirements: JSON.parse(row.runtime_requirements) as ServerRecord['runtimeRequirements'],
     resourceLimits: JSON.parse(row.resource_limits) as ServerRecord['resourceLimits'],
-    ports: ports.map(({ name, port, protocol }) => ({ name, port, protocol })),
+    ports: JSON.parse(row.ports) as ServerPort[],
     installSource: row.install_source,
     desiredState: row.desired_state,
     observedState: row.observed_state,
-    gameSchemaVersion: game.version,
-    gameData: game.data,
+    ...readGameBlock(schemas, row, tolerant),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -163,7 +186,7 @@ function toRecord(db: Db, schemas: ConfigSchemaRegistry, row: ServerRow): Server
  * @returns The row, or `undefined`.
  */
 function findRow(db: Db, id: string): ServerRow | undefined {
-  return db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as ServerRow | undefined;
+  return db.prepare(`${SELECT_SERVER} WHERE s.id = ?`).get(id) as ServerRow | undefined;
 }
 
 /**
@@ -193,7 +216,7 @@ export function createServer(db: Db, schemas: ConfigSchemaRegistry, input: NewSe
       server.installSource, server.gameSchemaVersion, JSON.stringify(server.gameData), now, now,
     );
     writePorts(db, server.id, server.ports);
-    return toRecord(db, schemas, findRow(db, server.id) as ServerRow);
+    return toRecord(schemas, findRow(db, server.id) as ServerRow);
   });
 }
 
@@ -206,18 +229,19 @@ export function createServer(db: Db, schemas: ConfigSchemaRegistry, input: NewSe
  */
 export function getServer(db: Db, schemas: ConfigSchemaRegistry, id: string): ServerRecord | undefined {
   const row = findRow(db, id);
-  return row ? toRecord(db, schemas, row) : undefined;
+  return row ? toRecord(schemas, row) : undefined;
 }
 
 /**
- * Lists every server in a stable order.
+ * Lists every server in a stable order. A server whose game block cannot be read is still listed,
+ * with `configError` set and no game data, so one bad row neither hides itself nor fails the list.
  * @param db - The open database.
  * @param schemas - The adapters' versioned schemas.
  * @returns The records.
  */
 export function listServers(db: Db, schemas: ConfigSchemaRegistry): ServerRecord[] {
-  const rows = db.prepare('SELECT * FROM servers ORDER BY id').all() as unknown as ServerRow[];
-  return rows.map((row) => toRecord(db, schemas, row));
+  const rows = db.prepare(`${SELECT_SERVER} ORDER BY s.id`).all() as unknown as ServerRow[];
+  return rows.map((row) => toRecord(schemas, row, true));
 }
 
 /**
@@ -236,7 +260,7 @@ export function updateServer(db: Db, schemas: ConfigSchemaRegistry, id: string, 
     const current = getServer(db, schemas, id);
     if (!current) throw new RegistryError('not_found', `server "${id}" does not exist`);
     // Directories already default to the install dir when stored, so an update only replaces what it names.
-    const merged: NewServer = { ...current, ports: [...current.ports], ...update, gameData: update.gameData ?? current.gameData };
+    const merged: NewServer = { ...current, ports: [...current.ports], ...update, gameData: update.gameData === undefined ? current.gameData : update.gameData };
     const server = resolve(merged, schemas);
     checkDirectories(db, server);
     checkPorts(db, server);
@@ -249,7 +273,7 @@ export function updateServer(db: Db, schemas: ConfigSchemaRegistry, id: string, 
       server.gameSchemaVersion, JSON.stringify(server.gameData), new Date().toISOString(), id,
     );
     writePorts(db, id, server.ports);
-    return toRecord(db, schemas, findRow(db, id) as ServerRow);
+    return toRecord(schemas, findRow(db, id) as ServerRow);
   });
 }
 

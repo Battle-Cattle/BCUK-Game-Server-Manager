@@ -19,6 +19,7 @@ beforeEach(() => {
   db = openDatabase(':memory:');
   migrate(db);
   schemas = createConfigSchemaRegistry({
+    nullable: [{ version: 1, schema: Type.Union([Type.Null(), Type.Object({ a: Type.String() })]) }],
     mock: [
       { version: 1, schema: Type.Object({ motd: Type.String() }) },
       { version: 2, schema: Type.Object({ motd: Type.String(), slots: Type.Integer() }), upgrade: (previous) => ({ ...(previous as object), slots: 10 }) },
@@ -116,6 +117,14 @@ describe('registering servers', () => {
     expect(codeOf(() => createServer(db, schemas, input('a', 70000)))).toBe('invalid');
   });
 
+  it('rejects one protocol and port claimed twice inside a server, but allows tcp and udp together', () => {
+    const twice = [{ name: 'game', port: 1000, protocol: 'tcp' as const }, { name: 'query', port: 1000, protocol: 'tcp' as const }];
+    expect(codeOf(() => createServer(db, schemas, input('a', 1, { ports: twice })))).toBe('port_conflict');
+    const both = [{ name: 'game', port: 1000, protocol: 'tcp' as const }, { name: 'query', port: 1000, protocol: 'udp' as const }];
+    createServer(db, schemas, input('b', 1, { ports: both }));
+    expect(codeOf(() => updateServer(db, schemas, 'b', { ports: twice }))).toBe('port_conflict');
+  });
+
   it('rejects game data that does not match the adapter schema, and an unknown adapter', () => {
     expect(() => createServer(db, schemas, input('a', 1, { gameData: { motd: 5 } }))).toThrow(/does not match/);
     expect(() => createServer(db, schemas, input('a', 1, { game: 'nope' }))).toThrow(/no configuration schema/);
@@ -161,6 +170,22 @@ describe('metadata versioning', () => {
     createServer(db, schemas, input('a', 25565));
     db.prepare('UPDATE servers SET game_schema_version = 9 WHERE id = ?').run('a');
     expect(() => getServer(db, schemas, 'a')).toThrow(/newer than this build knows/);
+  });
+
+  it('lists a server with an unreadable game block as config invalid instead of failing the list', () => {
+    createServer(db, schemas, input('a', 25565));
+    createServer(db, schemas, input('b', 25566));
+    db.prepare('UPDATE servers SET game_schema_version = 9 WHERE id = ?').run('a');
+    const listed = listServers(db, schemas);
+    expect(listed.map((server) => server.id)).toEqual(['a', 'b']);
+    expect(listed[0]).toMatchObject({ configError: 'newer_than_known', gameData: undefined });
+    expect(listed[1]?.configError).toBeUndefined();
+  });
+
+  it('keeps an explicit null game block on update', () => {
+    createServer(db, schemas, input('n', 25570, { game: 'nullable', gameData: { a: 'x' } }));
+    expect(updateServer(db, schemas, 'n', { gameData: null }).gameData).toBeNull();
+    expect(updateServer(db, schemas, 'n', { displayName: 'Same data' }).gameData).toBeNull();
   });
 });
 
@@ -211,6 +236,20 @@ describe('path canonicalisation', () => {
     symlinkSync(real, join(dir, 'link'));
     createServer(db, schemas, input('a', 25565, { installDir: real }));
     expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'link', 'inner') })))).toBe('directory_overlap');
+  });
+
+  it('refuses a path through a dangling symlink instead of keeping its lexical name', () => {
+    symlinkSync(join(dir, 'future'), join(dir, 'dangling'));
+    expect(canonicalPath(join(dir, 'dangling', 'instance'))).toBeUndefined();
+    expect(codeOf(() => createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'dangling', 'instance') })))).toBe('invalid');
+  });
+
+  it('compares stored directories again, so a symlink made later cannot alias them', () => {
+    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'later', 'instance') }));
+    const real = join(dir, 'real');
+    mkdirSync(real);
+    symlinkSync(real, join(dir, 'later'));
+    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(real, 'instance') })))).toBe('directory_overlap');
   });
 
   it('refuses relative paths, traversal and NUL, and compares paths by segment', () => {
