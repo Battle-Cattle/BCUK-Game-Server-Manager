@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Type from 'typebox';
@@ -7,7 +7,7 @@ import { createConfigSchemaRegistry, type ConfigSchemaRegistry } from '../src/db
 import type { Db } from '../src/db/database.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
-import { canonicalPath, danglingAliases, pathsOverlap } from '../src/registry/paths.ts';
+import { canonicalDirectory, pathsOverlap } from '../src/registry/paths.ts';
 import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer } from '../src/registry/registry.ts';
 import { RegistryError, type NewServer } from '../src/registry/types.ts';
 
@@ -15,7 +15,7 @@ let dir: string;
 let db: Db;
 let schemas: ConfigSchemaRegistry;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'gsm-registry-'));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-registry-')));
   db = openDatabase(':memory:');
   migrate(db);
   schemas = createConfigSchemaRegistry({
@@ -39,7 +39,7 @@ afterEach(() => {
  * @returns The input.
  */
 function input(id: string, port: number, overrides: Partial<NewServer> = {}): NewServer {
-  return {
+  const made: NewServer = {
     id,
     displayName: `Server ${id}`,
     game: 'mock',
@@ -52,6 +52,16 @@ function input(id: string, port: number, overrides: Partial<NewServer> = {}): Ne
     gameData: { motd: 'hi', slots: 20 },
     ...overrides,
   };
+  // Registration needs existing directories, so create them (a path that cannot be created is left for the test).
+  for (const path of [made.installDir, made.dataDir, made.workingDir]) {
+    if (path === undefined) continue;
+    try {
+      mkdirSync(path, { recursive: true });
+    } catch {
+      // for example a dangling symlink: the registry must refuse it
+    }
+  }
+  return made;
 }
 
 /**
@@ -245,7 +255,7 @@ describe('updating and deleting', () => {
   });
 });
 
-describe('path canonicalisation', () => {
+describe('directory canonicalisation', () => {
   it('resolves symlinks so a link cannot hide an overlap', () => {
     const real = join(dir, 'real');
     mkdirSync(real);
@@ -254,49 +264,42 @@ describe('path canonicalisation', () => {
     expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'link', 'inner') })))).toBe('directory_overlap');
   });
 
-  it('refuses a path through a dangling symlink instead of keeping its lexical name', () => {
+  it('refuses a directory that does not exist, a file, and a dangling symlink', () => {
+    const missing = input('a', 25565);
+    rmSync(missing.installDir, { recursive: true });
+    expect(codeOf(() => createServer(db, schemas, missing))).toBe('invalid');
+    writeFileSync(join(dir, 'file'), '');
+    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'file') })))).toBe('invalid');
     symlinkSync(join(dir, 'future'), join(dir, 'dangling'));
-    expect(canonicalPath(join(dir, 'dangling', 'instance'))).toBeUndefined();
-    expect(codeOf(() => createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'dangling', 'instance') })))).toBe('invalid');
+    expect(codeOf(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'dangling') })))).toBe('invalid');
+    expect(listServers(db, schemas)).toHaveLength(0);
   });
 
   it('compares stored directories again, so a symlink made later cannot alias them', () => {
-    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'later', 'instance') }));
-    const real = join(dir, 'real');
-    mkdirSync(real);
-    symlinkSync(real, join(dir, 'later'));
-    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(real, 'instance') })))).toBe('directory_overlap');
+    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'x') }));
+    rmSync(join(dir, 'x'), { recursive: true });
+    mkdirSync(join(dir, 'real'));
+    symlinkSync(join(dir, 'real'), join(dir, 'x'));
+    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'real', 'sub') })))).toBe('directory_overlap');
   });
 
-  it('keeps a stored directory claimed when a symlink on its way later dangles', () => {
-    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'link', 'instance') }));
-    symlinkSync(join(dir, 'future'), join(dir, 'link'));
-    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'future', 'instance') })))).toBe('directory_overlap');
-    expect(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'unrelated') }))).not.toThrow();
-    expect(danglingAliases(join(dir, 'plain', 'dir'))).toEqual([]);
-    expect(danglingAliases('/')).toEqual([]);
+  it('compares a stored directory that no longer resolves as it was stored, without blocking others', () => {
+    createServer(db, schemas, input('a', 25565));
+    rmSync(join(dir, 'a'), { recursive: true });
+    expect(() => createServer(db, schemas, input('b', 25566))).not.toThrow();
+    expect(codeOf(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'a') })))).toBe('directory_overlap');
   });
 
-  it('follows a chain of dangling links, and stops at a cycle', () => {
-    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'link', 'instance') }));
-    symlinkSync(join(dir, 'alias'), join(dir, 'link'));
-    symlinkSync(join(dir, 'future'), join(dir, 'alias'));
-    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'future', 'instance') })))).toBe('directory_overlap');
-    expect(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'unrelated') }))).not.toThrow();
-    symlinkSync(join(dir, 'two'), join(dir, 'one'));
-    symlinkSync(join(dir, 'one'), join(dir, 'two'));
-    expect(danglingAliases(join(dir, 'one', 'x'))).toEqual([join(dir, 'two', 'x')]);
-  });
-
-  it('keeps a literal backslash in a missing directory name', () => {
-    expect(canonicalPath(join(dir, '\\inst'))).toBe(join(dir, '\\inst'));
+  it('keeps a literal backslash in a directory name', () => {
+    mkdirSync(join(dir, '\\inst'));
+    expect(canonicalDirectory(join(dir, '\\inst'))).toBe(join(dir, '\\inst'));
   });
 
   it('refuses relative paths, traversal and NUL, and compares paths by segment', () => {
-    expect(canonicalPath('rel')).toBeUndefined();
-    expect(canonicalPath('/a/../b')).toBeUndefined();
-    expect(canonicalPath('/a\0b')).toBeUndefined();
-    expect(canonicalPath('/')).toBe('/');
+    expect(canonicalDirectory('rel')).toBeUndefined();
+    expect(canonicalDirectory('/a/../b')).toBeUndefined();
+    expect(canonicalDirectory('/a\0b')).toBeUndefined();
+    expect(canonicalDirectory('/')).toBe('/');
     expect(pathsOverlap('/a/b', '/a/b')).toBe(true);
     expect(pathsOverlap('/a', '/a/b')).toBe(true);
     expect(pathsOverlap('/a/b', '/a/bc')).toBe(false);

@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
 import type { Db } from '../db/database.ts';
 import { ConfigSchemaError, type ConfigSchemaRegistry } from '../db/config-schemas.ts';
-import { canonicalPath, danglingAliases, pathsOverlap } from './paths.ts';
+import { canonicalDirectory, pathsOverlap } from './paths.ts';
 import {
   DESIRED_STATES,
   NewServerSchema,
@@ -52,8 +52,8 @@ type Resolved = Omit<ServerRecord, 'desiredState' | 'observedState' | 'createdAt
  * @returns The canonical path.
  */
 function mustCanonicalise(field: string, path: string): string {
-  const canonical = canonicalPath(path);
-  if (canonical === undefined) throw new RegistryError('invalid', `${field} must be an absolute path with no ".." segment`);
+  const canonical = canonicalDirectory(path);
+  if (canonical === undefined) throw new RegistryError('invalid', `${field} must be an absolute path to an existing directory (no ".." segment)`);
   return canonical;
 }
 
@@ -87,26 +87,14 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
 }
 
 /**
- * The paths a stored directory may now refer to: where it resolves today, or, when a symlink on its
- * way dangles, its own name and the paths through those links.
- * @param dir - A stored directory.
- * @returns The paths to compare a candidate against.
- */
-function storedPaths(dir: string): string[] {
-  const resolved = canonicalPath(dir);
-  if (resolved !== undefined) return [resolved];
-  return [dir, ...danglingAliases(dir)];
-}
-
-/**
  * Refuses a server whose install or data directory is, or lies inside or around, another server's.
  * @param db - The open database.
  * @param server - The server being stored.
  */
 function checkDirectories(db: Db, server: Resolved): void {
   const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(server.id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
-  // Stored paths are canonicalised again: a symlink created since may now alias them.
-  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].flatMap(storedPaths));
+  // Stored paths are resolved again: a symlink made since may now alias them (one that no longer resolves is compared as stored).
+  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].map((dir) => canonicalDirectory(dir) ?? dir));
   for (const mine of [server.installDir, server.dataDir]) {
     for (const other of theirs) {
       if (pathsOverlap(mine, other)) {
