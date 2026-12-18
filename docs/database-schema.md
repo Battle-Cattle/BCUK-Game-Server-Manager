@@ -12,6 +12,7 @@ World files, server installs, game logs and backup archives are **never** stored
 | `migrate.ts` | Applies `apps/api/migrations/NNNN_description.sql` in order, each in one transaction, recording a SHA-256 checksum in `schema_migrations`. Startup **fails** (`MigrationError`) if an applied file changed or went missing, a name is malformed or a number is skipped. |
 | `config-schemas.ts` | Per-adapter versioned configuration schemas (TypeBox) with an upgrade step between versions, so one game's shape is not forced on another (spec 17). |
 | `adapter-metadata.ts` | Reads and writes `adapter_metadata`. Reads (`listAdapterMetadata`) validate every record against its adapter's schema and return it at the newest version, so a caller never receives data the registry rejects; `upgradeAdapterMetadata` writes the upgraded records back in one transaction at startup. |
+| `../registry/` | The server registry (#19): `registry.ts` (create, read, update, list, delete, and the two lifecycle setters), `paths.ts` (canonicalisation and overlap), `types.ts` (schemas, record, `RegistryError`). |
 | `index.ts` | `openManagerDatabase(dataDir)`: open and migrate. |
 
 Migration files are never edited once merged: a change is a new file. The release artifact carries `migrations/` beside `dist/`.
@@ -36,6 +37,16 @@ All tables are `STRICT`. Each part that needs tables adds its own migration (#19
 | `config_schema_version` | INTEGER, at least 1 | The schema version `metadata` was written with. |
 | `metadata` | TEXT, valid JSON | Validated against that version's schema when read. |
 | `updated_at` | TEXT | ISO 8601 time. |
+
+### `servers` (0002)
+
+One row per server instance (spec 6). `id` is a lower-case slug. `install_dir`, `data_dir` and `working_dir` are canonical absolute paths of **existing directories** (`data_dir` and `working_dir` default to the install directory): the operating system resolves them (`realpathSync.native`), so symlinks and `..` after a link are settled by the kernel; a path that is relative, contains `..` or NUL, does not exist, is a file or does not resolve (a dangling link, an unreadable entry) is refused. An installer therefore creates the directory before registering the server. No two servers may have overlapping install or data directories (equal, or one inside the other); stored paths are resolved again on every check, so a symlink made later cannot alias them. The check is only as current as the filesystem at that moment, so a consumer must re-establish a directory's identity and ownership before using it (#22, #34). `launch`, `runtime_requirements` and `resource_limits` are JSON. `install_source` is `manager` or `imported`.
+
+`desired_state` (`running`, `stopped`; default `stopped`) and `observed_state` (`unknown`, `stopped`, `starting`, `running`, `stopping`, `failed`, `stale`; default `unknown`) are separate columns written by separate functions, so a start request is never read as a started server. The supervisor stays the authority for runtime facts (ADR 0002 section 6); the registry holds the manager's copy. The game block is `game_schema_version` plus `game_data` (ADR 0005 section 8), validated against the adapter's versioned schema on write and read, and upgraded in memory on read.
+
+### `server_ports` (0002)
+
+`(server_id, name)` is the key and `(protocol, port)` is unique across the host, so a port conflict is refused by the database as well as by the registry. Rows go with their server (`ON DELETE CASCADE`). Deleting a server removes only these records, never game files.
 
 ## Versioned configuration
 
