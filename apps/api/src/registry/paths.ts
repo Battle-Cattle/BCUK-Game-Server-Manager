@@ -1,6 +1,9 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 
+/** Separators that delimit path components here: both on Windows, only `/` on POSIX (where `\` is a name character). */
+const PARENT_SEPARATORS = sep === '\\' ? /[\\/]/ : '/';
+
 /**
  * Canonicalises a directory with the operating system's own resolution, so symlinks, `.`/`..` after
  * a link and permissions are settled by the kernel rather than reconstructed from text. The path
@@ -10,7 +13,7 @@ import { isAbsolute, relative, sep } from 'node:path';
  * @returns The canonical absolute path, or `undefined` when it is not an existing, resolvable directory.
  */
 export function canonicalDirectory(path: string): string | undefined {
-  if (path.includes('\0') || !isAbsolute(path) || path.split(/[\\/]/).includes('..')) return undefined;
+  if (path.includes('\0') || !isAbsolute(path) || path.split(PARENT_SEPARATORS).includes('..')) return undefined;
   try {
     const resolved = realpathSync.native(path);
     return statSync(resolved).isDirectory() ? resolved : undefined;

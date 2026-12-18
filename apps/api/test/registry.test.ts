@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import Type from 'typebox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createConfigSchemaRegistry, type ConfigSchemaRegistry } from '../src/db/config-schemas.ts';
@@ -288,6 +288,11 @@ describe('directory canonicalisation', () => {
     rmSync(join(dir, 'a'), { recursive: true });
     expect(() => createServer(db, schemas, input('b', 25566))).not.toThrow();
     expect(codeOf(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'a') })))).toBe('directory_overlap');
+  });
+
+  it.skipIf(sep === '\\')('accepts a POSIX directory whose name looks like a parent component after a backslash', () => {
+    mkdirSync(join(dir, '..\\inst'));
+    expect(canonicalDirectory(join(dir, '..\\inst'))).toBe(join(dir, '..\\inst'));
   });
 
   it('keeps a literal backslash in a directory name', () => {
