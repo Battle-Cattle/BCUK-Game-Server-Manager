@@ -9,6 +9,7 @@ import {
   PlayerCountResultSchema,
   exceedsDeclaration,
   launchCapabilityProblems,
+  probePortProblem,
   isInactivityGrade,
   type CapabilityReport,
   type LaunchDefinition,
@@ -79,9 +80,8 @@ function checkLaunchProbe(launch: LaunchDefinition): ConformanceFailure[] {
   if (new Set(names).size !== names.length) failures.push({ check: 'launch', message: 'port names must be unique within a launch' });
   const { probe } = launch;
   if (probe.kind === 'none') return failures;
-  const port = launch.ports.find((candidate) => candidate.name === probe.port);
-  const ok = port !== undefined && port.protocol === 'tcp' && port.exposure === 'loopback' && (port.purpose === 'management' || port.purpose === 'query');
-  if (!ok) failures.push({ check: 'probe', message: 'a probe must name a loopback TCP management or query port declared by the same launch' });
+  const portProblem = probePortProblem(launch);
+  if (portProblem) failures.push({ check: 'probe', message: portProblem });
   if (!allowanceVerified(probe)) failures.push({ check: 'probe', message: 'a launch probe with a non-zero cacheAllowanceMs must name the test that verified it (verifiedBy)' });
   return failures;
 }
@@ -184,6 +184,38 @@ async function checkCounts(adapter: GameAdapter, ctx: AdapterContext, server: Ad
 }
 
 /**
+ * Runs a check that calls adapter code, turning a throw into a failure so the runner still returns its list.
+ * @param check - The check name a throw is reported under.
+ * @param run - The check.
+ * @param failures - Where a throw is recorded.
+ * @returns The check's result, or undefined when it threw.
+ */
+function attempt<T>(check: string, run: () => T, failures: ConformanceFailure[]): T | undefined {
+  try {
+    return run();
+  } catch (error) {
+    failures.push({ check, message: `the adapter threw: ${String(error)}` });
+    return undefined;
+  }
+}
+
+/**
+ * The async form of {@link attempt}: a throw or rejection becomes a failure.
+ * @param check - The check name a failure is reported under.
+ * @param run - The check.
+ * @param failures - Where a failure is recorded.
+ * @returns The check's result, or undefined when it failed.
+ */
+async function attemptAsync<T>(check: string, run: () => Promise<T>, failures: ConformanceFailure[]): Promise<T | undefined> {
+  try {
+    return await run();
+  } catch (error) {
+    failures.push({ check, message: `the adapter threw: ${String(error)}` });
+    return undefined;
+  }
+}
+
+/**
  * Runs the offline conformance checks every adapter must pass (ADR 0005 section 10). Returns the
  * failures instead of asserting, so the contract package needs no test runner. Checks that need
  * data later parts introduce (secret redaction in backup plans, the import allowlist, migration
@@ -194,12 +226,14 @@ async function checkCounts(adapter: GameAdapter, ctx: AdapterContext, server: Ad
  * @returns Every failed check; empty when the adapter conforms.
  */
 export async function runAdapterConformance(adapter: GameAdapter, ctx: AdapterContext, servers: readonly AdapterServer[]): Promise<ConformanceFailure[]> {
-  const descriptor = checkDescriptor(adapter);
-  const failures = [...descriptor.failures, ...checkConfigVersions(adapter)];
-  if (!descriptor.valid) return failures;
-  failures.push(...checkProbe(adapter));
+  const failures: ConformanceFailure[] = [];
+  const descriptor = attempt('descriptor', () => checkDescriptor(adapter), failures);
+  failures.push(...(descriptor?.failures ?? []), ...checkConfigVersions(adapter));
+  if (!descriptor?.valid) return failures;
+  failures.push(...(attempt('descriptor', () => checkProbe(adapter), failures) ?? []));
   for (const server of servers) {
-    failures.push(...checkServer(adapter, server), ...(await checkCounts(adapter, ctx, server)));
+    failures.push(...(attempt('capability-report', () => checkServer(adapter, server), failures) ?? []));
+    failures.push(...((await attemptAsync('player-count', () => checkCounts(adapter, ctx, server), failures)) ?? []));
   }
   return failures;
 }

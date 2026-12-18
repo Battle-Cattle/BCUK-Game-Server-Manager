@@ -3,6 +3,8 @@ import {
   AdapterDescriptorSchema,
   CAPABILITY_IDS,
   CONTRACT_VERSION,
+  CapabilityStateSchema,
+  LaunchDefinitionSchema,
   UNSUPPORTED,
   exceedsDeclaration,
   launchCapabilityProblems,
@@ -14,6 +16,7 @@ import {
   type CapabilityId,
   type CapabilityReport,
   type GameAdapter,
+  type LaunchDefinition,
 } from '@gsm/contract';
 import { createConfigSchemaRegistry, type ConfigSchemaRegistry } from '../db/config-schemas.ts';
 
@@ -139,7 +142,7 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
     list: () => [...adapters.values()].map((entry) => structuredClone(entry.descriptor)).sort((a, b) => a.adapterId.localeCompare(b.adapterId)),
     capabilities(adapterId, server) {
       const { adapter, descriptor } = lookup(adapterId);
-      const reported = fill(adapter.capabilities(server));
+      const reported = fill(adapter.capabilities(server), descriptor.capabilities);
       const exceeded = new Set(exceedsDeclaration(descriptor, reported));
       const report = {} as CapabilityReport;
       for (const id of CAPABILITY_IDS) {
@@ -171,10 +174,23 @@ const LAUNCH_BACKED: readonly CapabilityId[] = ['lifecycle.gracefulStop', 'playe
  * @returns The capabilities to lower, each with why.
  */
 function launchProblems(adapter: GameAdapter, server: AdapterServer, report: CapabilityReport): [CapabilityId, string][] {
+  const launch = buildChecked(adapter, server);
+  if (launch) return launchCapabilityProblems(adapter, report, launch);
+  return LAUNCH_BACKED.filter((id) => report[id].state === 'supported').map((id): [CapabilityId, string] => [id, 'the launch could not be built or is invalid']);
+}
+
+/**
+ * Builds a server's launch and validates it against its schema.
+ * @param adapter - The server's adapter.
+ * @param server - The server.
+ * @returns The launch, or undefined when it cannot be built or does not validate.
+ */
+function buildChecked(adapter: GameAdapter, server: AdapterServer): LaunchDefinition | undefined {
   try {
-    return launchCapabilityProblems(adapter, report, adapter.buildLaunch(server));
+    const launch: unknown = adapter.buildLaunch(server);
+    return Value.Check(LaunchDefinitionSchema, launch) ? launch : undefined;
   } catch {
-    return LAUNCH_BACKED.filter((id) => report[id].state === 'supported').map((id): [CapabilityId, string] => [id, 'the launch could not be built']);
+    return undefined;
   }
 }
 
@@ -188,12 +204,18 @@ function lowered(declared: AdapterDescriptor['capabilities'][CapabilityId]): Cap
 }
 
 /**
- * Fills the capabilities an adapter left out with `unsupported`.
+ * Fills the capabilities an adapter left out with `unsupported` and lowers a malformed state to
+ * the declared ceiling, so the report never carries a value outside the contract.
  * @param reported - What the adapter reported.
- * @returns A complete report.
+ * @param declared - What the descriptor declared.
+ * @returns A complete, well-formed report.
  */
-function fill(reported: Partial<CapabilityReport>): CapabilityReport {
+function fill(reported: Partial<CapabilityReport>, declared: AdapterDescriptor['capabilities']): CapabilityReport {
   const report = {} as CapabilityReport;
-  for (const id of CAPABILITY_IDS) report[id] = reported[id] ?? UNSUPPORTED;
+  for (const id of CAPABILITY_IDS) {
+    const state: unknown = reported[id];
+    if (state === undefined) report[id] = UNSUPPORTED;
+    else report[id] = Value.Check(CapabilityStateSchema, state) ? state : lowered(declared[id]);
+  }
   return report;
 }

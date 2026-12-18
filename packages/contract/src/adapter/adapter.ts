@@ -134,7 +134,7 @@ export interface GameAdapter {
 }
 
 /** What backs a capability: methods (any one), or a descriptor feature. `none` means the supervisor or an API route provides it. */
-type Backing = readonly ['none'] | readonly ['method-or-probe', keyof GameAdapter] | readonly ['method', ...(keyof GameAdapter)[]] | readonly ['commands'] | readonly ['config'];
+type Backing = readonly ['none'] | readonly ['method', ...(keyof GameAdapter)[]] | readonly ['commands'] | readonly ['config'];
 
 /** The capability-to-method map of ADR 0005 section 3; the registry and the conformance suite both read it. */
 export const CAPABILITY_BACKING: Readonly<Record<CapabilityId, Backing>> = {
@@ -148,7 +148,8 @@ export const CAPABILITY_BACKING: Readonly<Record<CapabilityId, Backing>> = {
   'update.manual': ['method', 'update'],
   'config.read': ['config'],
   'config.edit': ['config'],
-  'players.count': ['method-or-probe', 'getInformationalCount'],
+  // Backed per server by a method or a launch probe on a usable port (launchCapabilityProblems), not by the descriptor.
+  'players.count': ['none'],
   'players.list': ['method', 'getPlayerList'],
   'players.manage': ['commands'],
   worlds: ['method', 'listWorlds'],
@@ -169,7 +170,7 @@ type BackingKind = Backing[0];
  * Whether the adapter provides one kind of backing.
  * @param adapter - The adapter.
  * @param kind - The kind of backing.
- * @param methods - The methods that count for `method` and `method-or-probe`.
+ * @param methods - The methods that count for `method`.
  * @returns True when the backing is present.
  */
 function isBacked(adapter: GameAdapter, kind: BackingKind, methods: readonly (keyof GameAdapter)[]): boolean {
@@ -177,7 +178,6 @@ function isBacked(adapter: GameAdapter, kind: BackingKind, methods: readonly (ke
   const table: Record<BackingKind, boolean> = {
     none: true,
     method: hasMethod,
-    'method-or-probe': hasMethod || adapter.describe().probe.kind !== 'none',
     commands: adapter.describe().commands.length > 0,
     config: adapter.configVersions.length > 0,
   };
@@ -209,6 +209,21 @@ export function exceedsDeclaration(descriptor: AdapterDescriptor, report: Capabi
 }
 
 /**
+ * Whether a launch's probe resolves to a usable port: exactly one port of that name, TCP, on
+ * loopback, for management or query.
+ * @param launch - The launch definition.
+ * @returns What is wrong, or undefined when there is no probe or its port is usable.
+ */
+export function probePortProblem(launch: LaunchDefinition): string | undefined {
+  const { probe } = launch;
+  if (probe.kind === 'none') return undefined;
+  const matches = launch.ports.filter((candidate) => candidate.name === probe.port);
+  const [port] = matches;
+  const usable = matches.length === 1 && port !== undefined && port.protocol === 'tcp' && port.exposure === 'loopback' && (port.purpose === 'management' || port.purpose === 'query');
+  return usable ? undefined : 'the probe must name exactly one loopback TCP management or query port declared by the launch';
+}
+
+/**
  * Checks a server's report against the launch it would run (ADR 0005 sections 4 and 6): a
  * supported graceful stop needs a stop strategy other than `none`, a supported count needs a
  * method or a launch probe, and a supported inactivity shutdown needs its whole gate.
@@ -222,8 +237,8 @@ export function launchCapabilityProblems(adapter: GameAdapter, report: Capabilit
   if (report['lifecycle.gracefulStop'].state === 'supported' && launch.stop.kind === 'none') {
     problems.set('lifecycle.gracefulStop', 'a supported graceful stop needs a stop strategy other than none');
   }
-  const countBacked = typeof adapter.getInformationalCount === 'function' || launch.probe.kind !== 'none';
-  if (report['players.count'].state === 'supported' && !countBacked) problems.set('players.count', 'a supported count needs a method or a probe in the launch');
+  const countBacked = typeof adapter.getInformationalCount === 'function' || (launch.probe.kind !== 'none' && probePortProblem(launch) === undefined);
+  if (report['players.count'].state === 'supported' && !countBacked) problems.set('players.count', 'a supported count needs a method or a probe on a usable launch port');
   const effective = problems.has('players.count') ? { ...report, 'players.count': UNSUPPORTED } : report;
   const gate = report.inactivityShutdown.state === 'supported' ? inactivityGateProblem(effective, launch) : undefined;
   if (gate) problems.set('inactivityShutdown', gate);
@@ -241,5 +256,6 @@ export function launchCapabilityProblems(adapter: GameAdapter, report: Capabilit
 export function inactivityGateProblem(report: CapabilityReport, launch: LaunchDefinition): string | undefined {
   if (report['players.count'].state !== 'supported') return 'players.count must be supported for this server';
   if (launch.stop.kind === 'none') return 'the stop strategy must not be none';
-  return isInactivityGrade(launch.probe) ? undefined : 'the launch probe must be inactivity-grade';
+  if (!isInactivityGrade(launch.probe)) return 'the launch probe must be inactivity-grade';
+  return probePortProblem(launch);
 }

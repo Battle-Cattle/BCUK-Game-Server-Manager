@@ -18,6 +18,7 @@ export interface MockCountSource {
  * @returns The source; it starts `unavailable (not_ready)`.
  */
 export function createMockCountSource(maxAgeMs: number): MockCountSource {
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) throw new RangeError(`maxAgeMs must be a finite, non-negative number: ${String(maxAgeMs)}`);
   let now = 0;
   let sample: { count: number; at: number } | undefined;
   let failure: UnavailableReason | undefined = 'not_ready';

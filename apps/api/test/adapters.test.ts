@@ -65,10 +65,17 @@ describe('adapter registry', () => {
     expect(refusal(createMockAdapter({ probe: cached }))).toBe('capability_not_implemented');
   });
 
-  it('accepts a probe as backing for players.count, and refuses neither', () => {
-    expect(refusal(createMockAdapter({ omitInformationalCount: true }))).toBeUndefined();
+  it('admits a count-only adapter whose descriptor has no probe, and decides the count per server', () => {
     const neither = createMockAdapter({ omitInformationalCount: true, declared: { inactivityShutdown: 'unsupported' } });
-    expect(refusal({ ...neither, describe: () => ({ ...neither.describe(), probe: { kind: 'none' } }) })).toBe('capability_not_implemented');
+    const noDescriptorProbe: GameAdapter = { ...neither, describe: () => ({ ...neither.describe(), probe: { kind: 'none' } }) };
+    expect(refusal(noDescriptorProbe)).toBeUndefined();
+    expect(refusal(createMockAdapter({ omitInformationalCount: true }))).toBeUndefined();
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register(noDescriptorProbe);
+    expect(registry.capabilities('mock', server)['players.count']).toEqual({ state: 'supported' });
+    const noLaunchProbe = createAdapterRegistry({ allowTestAdapters: true });
+    noLaunchProbe.register({ ...noDescriptorProbe, buildLaunch: () => ({ ...neither.buildLaunch(server), probe: { kind: 'none' } }) });
+    expect(noLaunchProbe.capabilities('mock', server)['players.count'].state).toBe('unavailable');
   });
 
   it('refuses an adapter with no configuration schema versions', () => {
@@ -263,6 +270,15 @@ describe('conformance suite', () => {
   });
 });
 
+/**
+ * Runs the conformance suite and returns the checks that failed.
+ * @param adapter - The adapter.
+ * @returns The failed check names.
+ */
+async function failedChecks(adapter: GameAdapter): Promise<string[]> {
+  return (await runAdapterConformance(adapter, ctx, [server])).map((failure) => failure.check);
+}
+
 describe('capability hardening', () => {
   it('shares one frozen unsupported state', () => {
     const report = capabilityReport();
@@ -285,6 +301,57 @@ describe('capability hardening', () => {
     expect(closed['lifecycle.gracefulStop'].state).toBe('unavailable');
     expect(closed['players.count'].state).toBe('unavailable');
     expect(closed.inactivityShutdown.state).toBe('unavailable');
+  });
+
+  it('lowers a count and an inactivity shutdown whose probe names no usable launch port', () => {
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register(createMockAdapter({ omitInformationalCount: true, launch: { ports: [] } }));
+    const report = registry.capabilities('mock', server);
+    expect(report['players.count'].state).toBe('unavailable');
+    expect(report.inactivityShutdown.state).toBe('unavailable');
+    const withMethod = createAdapterRegistry({ allowTestAdapters: true });
+    withMethod.register(createMockAdapter({ launch: { ports: [] } }));
+    const kept = withMethod.capabilities('mock', server);
+    expect(kept['players.count']).toEqual({ state: 'supported' });
+    expect(kept.inactivityShutdown.state).toBe('unavailable');
+  });
+
+  it('fails closed on an invalid launch and on a malformed reported state', () => {
+    const base = createMockAdapter();
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register({ ...base, buildLaunch: () => ({ ...base.buildLaunch(server), executable: '/bin/sh' }) });
+    expect(registry.capabilities('mock', server).inactivityShutdown.state).toBe('unavailable');
+    const malformed = createAdapterRegistry({ allowTestAdapters: true });
+    malformed.register({ ...base, capabilities: () => ({ ...base.capabilities(server), 'console.read': 'supported' as never, 'console.send': null as never }) });
+    const report = malformed.capabilities('mock', server);
+    expect(report['console.read']).toEqual({ state: 'unavailable', reason: 'not_verified' });
+    expect(report['console.send']).toEqual({ state: 'unavailable', reason: 'not_verified' });
+  });
+
+  it('turns adapter callbacks that throw or reject into conformance failures', async () => {
+    const base = createMockAdapter();
+    const boom = (): never => {
+      throw new Error('boom');
+    };
+    expect(await failedChecks({ ...base, describe: boom })).toEqual(['descriptor']);
+    expect(await failedChecks({ ...base, capabilities: boom })).toEqual(['capability-report']);
+    expect(await failedChecks({ ...base, getInformationalCount: () => Promise.reject(new Error('boom')) })).toEqual(['player-count']);
+    let calls = 0;
+    const later: GameAdapter = {
+      ...base,
+      describe: () => {
+        calls += 1;
+        return calls > 1 ? boom() : base.describe();
+      },
+    };
+    expect(await failedChecks(later)).toContain('descriptor');
+  });
+
+  it('rejects an invalid mock count window', () => {
+    expect(() => createMockCountSource(Number.NaN)).toThrow(RangeError);
+    expect(() => createMockCountSource(-1)).toThrow(RangeError);
+    expect(() => createMockCountSource(Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => createMockCountSource(0)).not.toThrow();
   });
 
   it('rejects invalid mock count input', () => {
