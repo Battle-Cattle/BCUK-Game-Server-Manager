@@ -1,0 +1,194 @@
+import Type, { type Static, type TSchema } from 'typebox';
+import { CAPABILITY_IDS, type CapabilityId, type CapabilityReport, type CapabilityState } from './capabilities.ts';
+import type { InformationalCount } from './player-count.ts';
+import { ProbeDefinitionSchema, type LaunchDefinition } from './launch.ts';
+
+/** The adapter contract version. The API refuses an adapter whose major it does not know; minors are additive (ADR 0005 section 11). */
+export const CONTRACT_VERSION = { major: 1, minor: 0 } as const;
+
+/** A registered console command: an id and an argument-free label; free text is never an adapter's to send (ADR 0005 section 3). */
+export const RegisteredCommandSchema = Type.Object(
+  {
+    id: Type.String({ pattern: '^[a-z][a-z0-9._-]{0,63}$' }),
+    label: Type.String({ minLength: 1 }),
+    permission: Type.Union([Type.Literal('console'), Type.Literal('configure')]),
+  },
+  { additionalProperties: false },
+);
+
+/** An extension descriptor: a game-specific feature rendered generically, never per-game UI code (ADR 0005 section 4). */
+export const ExtensionDescriptorSchema = Type.Object(
+  {
+    id: Type.String({ pattern: '^[a-z][a-z0-9._-]{0,63}$' }),
+    label: Type.String({ minLength: 1 }),
+    permission: Type.Union([Type.Literal('view'), Type.Literal('console'), Type.Literal('operate'), Type.Literal('configure'), Type.Literal('administer')]),
+    kind: Type.Union([Type.Literal('form'), Type.Literal('action')]),
+  },
+  { additionalProperties: false },
+);
+
+const CapabilityDeclaration = Type.Union([
+  Type.Literal('supported'),
+  Type.Literal('unavailable'),
+  Type.Literal('unsupported'),
+]);
+
+/** The static description of an adapter: no I/O, data only (ADR 0005 section 3). */
+export const AdapterDescriptorSchema = Type.Object(
+  {
+    adapterId: Type.String({ pattern: '^[a-z][a-z0-9-]{0,63}$' }),
+    name: Type.String({ minLength: 1 }),
+    contractVersion: Type.Object({ major: Type.Integer({ minimum: 1 }), minor: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+    /** Allowed `edition` values, for example `java`. */
+    editions: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+    /** Allowed `implementation` values (distributions), for example `vanilla`. */
+    implementations: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+    /** The most the adapter ever offers; a server's own report may only lower a capability from here. */
+    capabilities: Type.Record(Type.Enum(CAPABILITY_IDS), CapabilityDeclaration),
+    /** Exact hosts the adapter may download from. */
+    downloadHosts: Type.Array(Type.String({ pattern: '^[a-z0-9.-]+$' })),
+    commands: Type.Array(RegisteredCommandSchema),
+    extensions: Type.Array(ExtensionDescriptorSchema),
+    /** The probe the adapter declares for inactivity-grade counts, or `none`. */
+    probe: ProbeDefinitionSchema,
+    /** True for the mock adapter; the production registry refuses it. */
+    testOnly: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export type AdapterDescriptor = Static<typeof AdapterDescriptorSchema>;
+
+/** One version of an adapter's configuration schema and the step that upgrades the version before it (ADR 0005 section 8). */
+export interface AdapterConfigVersion {
+  readonly version: number;
+  readonly schema: TSchema;
+  readonly upgrade?: (previous: unknown) => unknown;
+}
+
+/** The read-only view of a server record an adapter receives. */
+export interface AdapterServer {
+  readonly id: string;
+  readonly edition: string;
+  readonly implementation: string;
+  readonly installDir: string;
+  readonly gameData: unknown;
+}
+
+/** An ordered list of declared steps, run by the API's workflow framework (#35). */
+export interface Workflow {
+  readonly steps: readonly { readonly id: string; readonly kind: string }[];
+}
+
+/** What a backup copies and how consistent it is (ADR 0005 section 9). */
+export interface BackupPlan {
+  readonly level: 'consistent' | 'world-consistent' | 'unverified';
+  readonly mode: 'stopped' | 'live';
+  readonly include: readonly string[];
+  readonly exclude: readonly string[];
+  readonly release: { readonly actionId: string };
+}
+
+/**
+ * The narrow context an adapter method receives instead of ambient access. The file API and the
+ * download client arrive with #34 and #35; no channel can spawn a process, open a socket or run a shell.
+ */
+export interface AdapterContext {
+  readonly clock: { now(): Date };
+  readonly console: { sendRegistered(commandId: string, args: readonly string[]): Promise<void> };
+  readonly inactivity: { hold(reason: string, ttlMs: number): Promise<void> };
+  readonly backup: { armRelease(releaseActionId: string): Promise<void> };
+}
+
+/**
+ * One adapter per game and edition, loaded only by the API. Lifecycle (start, stop, restart) is
+ * the supervisor's and is not here. A method is present only for a capability the adapter backs;
+ * a capability is never reported `supported` without its method (ADR 0005 sections 3 and 4).
+ */
+export interface GameAdapter {
+  describe(): AdapterDescriptor;
+  /** Versioned configuration schemas, oldest first; the core never inspects the data beyond annotations. */
+  readonly configVersions: readonly AdapterConfigVersion[];
+  /**
+   * Per-server capability states; may only lower the descriptor's declaration.
+   * @param server - The server.
+   * @returns A state for every capability.
+   */
+  capabilities(server: AdapterServer): CapabilityReport;
+  /**
+   * Pure: builds the launch data from the server record and its configuration.
+   * @param server - The server.
+   * @returns The launch definition.
+   */
+  buildLaunch(server: AdapterServer): LaunchDefinition;
+  validateConfig?(config: unknown): unknown;
+  detect?(ctx: AdapterContext, path: string): Promise<{ readonly recognised: boolean }>;
+  install?(ctx: AdapterContext, server: AdapterServer): Promise<Workflow>;
+  checkUpdate?(ctx: AdapterContext, server: AdapterServer): Promise<{ readonly available: boolean }>;
+  update?(ctx: AdapterContext, server: AdapterServer): Promise<Workflow>;
+  getStatusDetail?(ctx: AdapterContext, server: AdapterServer): Promise<unknown>;
+  getPlayerList?(ctx: AdapterContext, server: AdapterServer): Promise<{ readonly names: readonly string[]; readonly complete: boolean }>;
+  getInformationalCount?(ctx: AdapterContext, server: AdapterServer): Promise<InformationalCount>;
+  getVersion?(ctx: AdapterContext, server: AdapterServer): Promise<string>;
+  listWorlds?(ctx: AdapterContext, server: AdapterServer): Promise<readonly string[]>;
+  prepareBackup?(ctx: AdapterContext, server: AdapterServer, mode: 'stopped' | 'live', releaseActionId: string): Promise<BackupPlan>;
+}
+
+/** What backs a capability: methods (any one), or a descriptor feature. `none` means the supervisor or an API route provides it. */
+type Backing = readonly ['none'] | readonly ['method', ...(keyof GameAdapter)[]] | readonly ['commands'] | readonly ['config'];
+
+/** The capability-to-method map of ADR 0005 section 3; the registry and the conformance suite both read it. */
+export const CAPABILITY_BACKING: Readonly<Record<CapabilityId, Backing>> = {
+  'console.read': ['none'],
+  'console.send': ['none'],
+  'lifecycle.gracefulStop': ['none'],
+  install: ['method', 'install'],
+  import: ['method', 'detect'],
+  'version.detect': ['method', 'getVersion'],
+  'update.check': ['method', 'checkUpdate'],
+  'update.manual': ['method', 'update'],
+  'config.read': ['config'],
+  'config.edit': ['config'],
+  'players.count': ['method', 'getInformationalCount'],
+  'players.list': ['method', 'getPlayerList'],
+  'players.manage': ['commands'],
+  worlds: ['method', 'listWorlds'],
+  plugins: ['none'],
+  mods: ['none'],
+  'backup.stopped': ['method', 'prepareBackup'],
+  'backup.live': ['method', 'prepareBackup'],
+  inactivityShutdown: ['none'],
+};
+
+/** Capabilities with no method in the first release: no adapter may declare them until a contract version adds one. */
+export const RESERVED_CAPABILITIES: readonly CapabilityId[] = ['plugins', 'mods'];
+
+/**
+ * Describes what a `supported` capability is missing, if anything.
+ * @param adapter - The adapter.
+ * @param capability - The capability it declares.
+ * @returns A description of the missing backing, or undefined when it is backed.
+ */
+export function missingBacking(adapter: GameAdapter, capability: CapabilityId): string | undefined {
+  if (RESERVED_CAPABILITIES.includes(capability)) return `"${capability}" is reserved and has no method in this contract version`;
+  const backing = CAPABILITY_BACKING[capability];
+  const [kind, ...methods] = backing;
+  if (kind === 'method') {
+    const present = methods.some((name) => typeof adapter[name] === 'function');
+    return present ? undefined : `"${capability}" needs ${methods.join(' or ')}`;
+  }
+  if (kind === 'commands') return adapter.describe().commands.length > 0 ? undefined : `"${capability}" needs registered commands`;
+  if (kind === 'config') return adapter.configVersions.length > 0 ? undefined : `"${capability}" needs configuration schemas`;
+  return undefined;
+}
+
+/**
+ * Limits a server's report to the descriptor's declaration: a capability the descriptor does not
+ * declare `supported` is never reported `supported`, and an `unsupported` one stays so.
+ * @param descriptor - The adapter's descriptor.
+ * @param report - The adapter's per-server report.
+ * @returns The ids whose reported state exceeds the declaration.
+ */
+export function exceedsDeclaration(descriptor: AdapterDescriptor, report: CapabilityReport): CapabilityId[] {
+  const rank = (state: CapabilityState['state']): number => (state === 'supported' ? 2 : state === 'unavailable' ? 1 : 0);
+  return CAPABILITY_IDS.filter((id) => rank(report[id].state) > rank(descriptor.capabilities[id]));
+}
