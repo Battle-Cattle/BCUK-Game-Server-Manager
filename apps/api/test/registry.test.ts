@@ -185,7 +185,7 @@ describe('updating and deleting', () => {
     expect(codeOf(() => updateServer(db, schemas, 'b', { installDir: join(dir, 'a') }))).toBe('directory_overlap');
     expect(getServer(db, schemas, 'b')?.ports).toEqual([{ name: 'game', port: 25566, protocol: 'tcp' }]);
     expect(codeOf(() => updateServer(db, schemas, 'zzz', { displayName: 'x' }))).toBe('not_found');
-    expect(codeOf(() => updateServer(db, schemas, 'a', { id: 'other' } as never))).toBe('invalid');
+    expect(codeOf(() => updateServer(db, schemas, 'a', Object.assign({ displayName: 'x' }, { id: 'other' })))).toBe('invalid');
   });
 
   it('deletes only with the id as confirmation and frees its ports', () => {
