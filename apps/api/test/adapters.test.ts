@@ -65,6 +65,38 @@ describe('adapter registry', () => {
     expect(refusal(createMockAdapter({ probe: cached }))).toBe('capability_not_implemented');
   });
 
+  it('accepts a probe as backing for players.count, and refuses neither', () => {
+    expect(refusal(createMockAdapter({ omitInformationalCount: true }))).toBeUndefined();
+    const neither = createMockAdapter({ omitInformationalCount: true, declared: { inactivityShutdown: 'unsupported' } });
+    expect(refusal({ ...neither, describe: () => ({ ...neither.describe(), probe: { kind: 'none' } }) })).toBe('capability_not_implemented');
+  });
+
+  it('refuses an adapter with no configuration schema versions', () => {
+    expect(refusal({ ...createMockAdapter(), configVersions: [] })).toBe('invalid_descriptor');
+  });
+
+  it('lowers inactivityShutdown per server when the count, the stop strategy or the launch fails the gate', () => {
+    const lowered = (options: Parameters<typeof createMockAdapter>[0]): string => {
+      const registry = createAdapterRegistry({ allowTestAdapters: true });
+      registry.register(createMockAdapter(options));
+      return registry.capabilities('mock', server).inactivityShutdown.state;
+    };
+    expect(lowered({})).toBe('supported');
+    expect(lowered({ serverStates: { 'players.count': { state: 'unavailable', reason: 'management_connection_down' } } })).toBe('unavailable');
+    expect(lowered({ launch: { stop: { kind: 'none' } } })).toBe('unavailable');
+    expect(lowered({ launch: { probe: { kind: 'none' } } })).toBe('unavailable');
+    expect(lowered({ failBuildLaunch: true })).toBe('unavailable');
+  });
+
+  it('keeps its own copy of the admitted descriptor', () => {
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register(createMockAdapter());
+    const listed = registry.list()[0];
+    if (listed) listed.capabilities.install = 'supported';
+    expect(registry.list()[0]?.capabilities.install).toBe('unsupported');
+    expect(registry.capabilities('mock', server).install).toEqual({ state: 'unsupported' });
+  });
+
   it('reports every capability explicitly and never above the declaration', () => {
     const registry = createAdapterRegistry({ allowTestAdapters: true });
     const liar = createMockAdapter({ serverStates: { install: { state: 'supported' } } });
@@ -169,6 +201,35 @@ describe('conformance suite', () => {
   it('returns the mock adapter\'s player list as partial', async () => {
     const adapter = createMockAdapter();
     expect(await adapter.getPlayerList?.(ctx, server)).toEqual({ names: [], complete: false });
+  });
+
+  it('flags a malformed or incomplete capability report without throwing', async () => {
+    const base = createMockAdapter();
+    const noReason = { ...base, capabilities: () => ({ ...base.capabilities(server), 'console.read': { state: 'unavailable' } }) as never };
+    expect(await failed(noReason)).toEqual(['capability-report']);
+    const missing = { ...base, capabilities: () => ({}) as never };
+    expect(await failed(missing)).toEqual(['capability-report']);
+  });
+
+  it('flags a supported inactivity shutdown without a supported count or a launch probe', async () => {
+    const countDown = createMockAdapter({ serverStates: { 'players.count': { state: 'unavailable', reason: 'management_connection_down' } } });
+    expect(await failed(countDown)).toContain('inactivity-gate');
+    expect(await failed(createMockAdapter({ launch: { probe: { kind: 'none' } } }))).toContain('inactivity-gate');
+  });
+
+  it('flags a probe that names a port the launch does not declare as loopback management or query', async () => {
+    const publicPort = { name: 'query', protocol: 'tcp', purpose: 'query', exposure: 'public', default: 25590 } as const;
+    expect(await failed(createMockAdapter({ launch: { ports: [publicPort] } }))).toContain('probe');
+    expect(await failed(createMockAdapter({ launch: { ports: [] } }))).toContain('probe');
+  });
+
+  it('accepts a bind argument such as --bind', async () => {
+    const port = { name: 'query', protocol: 'tcp', purpose: 'query', exposure: 'loopback', default: 25590, bindArgument: '--bind' } as const;
+    expect(await failed(createMockAdapter({ launch: { ports: [port] } }))).toEqual([]);
+  });
+
+  it('flags an adapter with no configuration versions', async () => {
+    expect(await failed({ ...createMockAdapter(), configVersions: [] })).toContain('config-versions');
   });
 
   it('flags a descriptor that does not validate', async () => {

@@ -22,6 +22,8 @@ export interface MockAdapterOptions {
   readonly probe?: ProbeDefinition;
   /** Makes `buildLaunch` throw, to simulate an adapter failure. */
   readonly failBuildLaunch?: boolean;
+  /** Leaves out `getInformationalCount`, so only the probe backs `players.count`. */
+  readonly omitInformationalCount?: boolean;
 }
 
 const DEFAULT_PROBE: ProbeDefinition = {
@@ -104,7 +106,7 @@ export function createMockAdapter(options: MockAdapterOptions = {}): GameAdapter
       if (options.failBuildLaunch) throw new Error('mock adapter: buildLaunch failed');
       return defaultLaunch(options.launch ?? {}, probe);
     },
-    getInformationalCount: () => Promise.resolve({ status: 'ok', count: 0, source: 'mock' }),
+    ...(options.omitInformationalCount ? {} : { getInformationalCount: () => Promise.resolve({ status: 'ok' as const, count: 0, source: 'mock' }) }),
     getPlayerList: () => Promise.resolve({ names: [], complete: false }),
   };
 }

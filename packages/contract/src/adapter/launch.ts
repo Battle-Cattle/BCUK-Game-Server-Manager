@@ -3,6 +3,8 @@ import Type, { type Static } from 'typebox';
 const Name = Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' });
 /** A path relative to the install root; canonicalised and checked by the holder, never a shell fragment. */
 const RelativePath = Type.String({ minLength: 1, pattern: '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\0]+$' });
+/** An argument name such as `--bind`; the closed set of arguments is the adapter's. */
+const ArgumentName = Type.String({ pattern: '^-{0,2}[A-Za-z][A-Za-z0-9_-]{0,31}$' });
 const NoNul = Type.String({ pattern: '^[^\\0]*$' });
 
 /** A port with its protocol, so conflicts are checked per protocol and bind address (ADR 0005 section 5). */
@@ -13,7 +15,7 @@ export const PortDefinitionSchema = Type.Object(
     purpose: Type.Union([Type.Literal('game'), Type.Literal('management'), Type.Literal('query'), Type.Literal('other')]),
     exposure: Type.Union([Type.Literal('public'), Type.Literal('loopback')]),
     default: Type.Integer({ minimum: 1, maximum: 65535 }),
-    bindArgument: Type.Optional(Name),
+    bindArgument: Type.Optional(ArgumentName),
   },
   { additionalProperties: false },
 );

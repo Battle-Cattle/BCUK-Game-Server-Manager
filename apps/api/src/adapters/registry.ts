@@ -5,6 +5,7 @@ import {
   CONTRACT_VERSION,
   UNSUPPORTED,
   exceedsDeclaration,
+  inactivityGateProblem,
   isInactivityGrade,
   missingBacking,
   requireCapability,
@@ -91,6 +92,7 @@ export interface AdapterRegistryOptions {
 function validate(adapter: GameAdapter, options: AdapterRegistryOptions): AdapterDescriptor {
   const descriptor = adapter.describe();
   if (!Value.Check(AdapterDescriptorSchema, descriptor)) throw new AdapterRegistryError('invalid_descriptor', 'the adapter descriptor does not match its schema');
+  if (adapter.configVersions.length === 0) throw new AdapterRegistryError('invalid_descriptor', `adapter "${descriptor.adapterId}" has no configuration schema versions`);
   if (descriptor.contractVersion.major !== CONTRACT_VERSION.major) {
     throw new AdapterRegistryError('unsupported_contract', `adapter "${descriptor.adapterId}" uses contract major ${String(descriptor.contractVersion.major)}, which this build does not know`);
   }
@@ -102,7 +104,8 @@ function validate(adapter: GameAdapter, options: AdapterRegistryOptions): Adapte
     const problem = id === 'inactivityShutdown' ? gateProblem(descriptor) : missingBacking(adapter, id);
     if (problem) throw new AdapterRegistryError('capability_not_implemented', `adapter "${descriptor.adapterId}" declares a capability it does not implement: ${problem}`);
   }
-  return descriptor;
+  // The registry keeps its own copy, so a caller holding the adapter's object cannot move the ceiling later.
+  return structuredClone(descriptor);
 }
 
 /**
@@ -133,7 +136,7 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
       adapters.set(descriptor.adapterId, { adapter, descriptor });
     },
     get: (adapterId) => lookup(adapterId).adapter,
-    list: () => [...adapters.values()].map((entry) => entry.descriptor).sort((a, b) => a.adapterId.localeCompare(b.adapterId)),
+    list: () => [...adapters.values()].map((entry) => structuredClone(entry.descriptor)).sort((a, b) => a.adapterId.localeCompare(b.adapterId)),
     capabilities(adapterId, server) {
       const { adapter, descriptor } = lookup(adapterId);
       const reported = fill(adapter.capabilities(server));
@@ -143,6 +146,7 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
         // A state above the declaration is lowered, never trusted.
         report[id] = exceeded.has(id) ? lowered(descriptor.capabilities[id]) : reported[id];
       }
+      if (report.inactivityShutdown.state === 'supported' && gateFails(adapter, server, report)) report.inactivityShutdown = { state: 'unavailable', reason: 'not_verified' };
       return report;
     },
     require(adapterId, server, capability) {
@@ -154,6 +158,21 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
       return createConfigSchemaRegistry(definitions);
     },
   };
+}
+
+/**
+ * Whether this server fails the inactivity gate; a launch that cannot be built fails it too.
+ * @param adapter - The server's adapter.
+ * @param server - The server.
+ * @param report - The report so far.
+ * @returns True when inactivity shutdown must not be offered.
+ */
+function gateFails(adapter: GameAdapter, server: AdapterServer, report: CapabilityReport): boolean {
+  try {
+    return inactivityGateProblem(report, adapter.buildLaunch(server)) !== undefined;
+  } catch {
+    return true;
+  }
 }
 
 /**

@@ -1,7 +1,7 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import { CAPABILITY_IDS, type CapabilityId, type CapabilityReport, type CapabilityState } from './capabilities.ts';
 import type { InformationalCount } from './player-count.ts';
-import { ProbeDefinitionSchema, type LaunchDefinition } from './launch.ts';
+import { ProbeDefinitionSchema, isInactivityGrade, type LaunchDefinition } from './launch.ts';
 
 /** The adapter contract version. The API refuses an adapter whose major it does not know; minors are additive (ADR 0005 section 11). */
 export const CONTRACT_VERSION = { major: 1, minor: 0 } as const;
@@ -134,7 +134,7 @@ export interface GameAdapter {
 }
 
 /** What backs a capability: methods (any one), or a descriptor feature. `none` means the supervisor or an API route provides it. */
-type Backing = readonly ['none'] | readonly ['method', ...(keyof GameAdapter)[]] | readonly ['commands'] | readonly ['config'];
+type Backing = readonly ['none'] | readonly ['method-or-probe', keyof GameAdapter] | readonly ['method', ...(keyof GameAdapter)[]] | readonly ['commands'] | readonly ['config'];
 
 /** The capability-to-method map of ADR 0005 section 3; the registry and the conformance suite both read it. */
 export const CAPABILITY_BACKING: Readonly<Record<CapabilityId, Backing>> = {
@@ -148,7 +148,7 @@ export const CAPABILITY_BACKING: Readonly<Record<CapabilityId, Backing>> = {
   'update.manual': ['method', 'update'],
   'config.read': ['config'],
   'config.edit': ['config'],
-  'players.count': ['method', 'getInformationalCount'],
+  'players.count': ['method-or-probe', 'getInformationalCount'],
   'players.list': ['method', 'getPlayerList'],
   'players.manage': ['commands'],
   worlds: ['method', 'listWorlds'],
@@ -172,6 +172,10 @@ export function missingBacking(adapter: GameAdapter, capability: CapabilityId): 
   if (RESERVED_CAPABILITIES.includes(capability)) return `"${capability}" is reserved and has no method in this contract version`;
   const backing = CAPABILITY_BACKING[capability];
   const [kind, ...methods] = backing;
+  if (kind === 'method-or-probe') {
+    const hasMethod = methods.some((name) => typeof adapter[name] === 'function');
+    return hasMethod || adapter.describe().probe.kind !== 'none' ? undefined : `"${capability}" needs a probe or ${methods.join(' or ')}`;
+  }
   if (kind === 'method') {
     const present = methods.some((name) => typeof adapter[name] === 'function');
     return present ? undefined : `"${capability}" needs ${methods.join(' or ')}`;
@@ -191,4 +195,18 @@ export function missingBacking(adapter: GameAdapter, capability: CapabilityId): 
 export function exceedsDeclaration(descriptor: AdapterDescriptor, report: CapabilityReport): CapabilityId[] {
   const rank = (state: CapabilityState['state']): number => (state === 'supported' ? 2 : state === 'unavailable' ? 1 : 0);
   return CAPABILITY_IDS.filter((id) => rank(report[id].state) > rank(descriptor.capabilities[id]));
+}
+
+/**
+ * The per-server prerequisites of `inactivityShutdown` (ADR 0005 section 6): the count is
+ * supported for this server, the stop strategy is not `none`, and the launch carries an
+ * inactivity-grade probe.
+ * @param report - The server's capability report.
+ * @param launch - The server's launch definition.
+ * @returns What is missing, or undefined when the gate holds.
+ */
+export function inactivityGateProblem(report: CapabilityReport, launch: LaunchDefinition): string | undefined {
+  if (report['players.count'].state !== 'supported') return 'players.count must be supported for this server';
+  if (launch.stop.kind === 'none') return 'the stop strategy must not be none';
+  return isInactivityGrade(launch.probe) ? undefined : 'the launch probe must be inactivity-grade';
 }

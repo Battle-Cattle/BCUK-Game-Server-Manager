@@ -3,11 +3,14 @@ import {
   AdapterDescriptorSchema,
   CAPABILITY_IDS,
   CONTRACT_VERSION,
+  CapabilityStateSchema,
   InformationalCountSchema,
   LaunchDefinitionSchema,
   PlayerCountResultSchema,
   exceedsDeclaration,
+  inactivityGateProblem,
   isInactivityGrade,
+  type LaunchDefinition,
   missingBacking,
   type AdapterContext,
   type AdapterServer,
@@ -56,30 +59,40 @@ function checkProbe(adapter: GameAdapter): ConformanceFailure[] {
 }
 
 /**
- * Per-server rules: reports are complete and within the declaration, launch data validates, and a
- * stop strategy of `none` never coexists with a supported inactivity shutdown.
+ * The probe a launch carries must name one of its own loopback management or query ports.
+ * @param launch - The launch definition.
+ * @returns The failures.
+ */
+function checkLaunchProbe(launch: LaunchDefinition): ConformanceFailure[] {
+  const { probe } = launch;
+  if (probe.kind === 'none') return [];
+  const port = launch.ports.find((candidate) => candidate.name === probe.port);
+  const ok = port !== undefined && port.exposure === 'loopback' && (port.purpose === 'management' || port.purpose === 'query');
+  return ok ? [] : [{ check: 'probe', message: 'a probe must name a loopback management or query port declared by the same launch' }];
+}
+
+/**
+ * Per-server rules: reports are well formed and within the declaration, launch data validates,
+ * and a supported inactivity shutdown meets its per-server gate.
  * @param adapter - The adapter.
  * @param server - A sample server.
  * @returns The failures.
  */
 function checkServer(adapter: GameAdapter, server: AdapterServer): ConformanceFailure[] {
-  const failures: ConformanceFailure[] = [];
   const report = adapter.capabilities(server);
-  const descriptor = adapter.describe();
-  for (const id of exceedsDeclaration(descriptor, report)) failures.push({ check: 'capability-report', message: `"${id}" is reported above its declaration` });
+  const malformed = CAPABILITY_IDS.filter((id) => !Value.Check(CapabilityStateSchema, report[id] as unknown));
+  if (malformed.length > 0) return [{ check: 'capability-report', message: `malformed or missing states for: ${malformed.join(', ')}` }];
+  const failures: ConformanceFailure[] = [];
+  for (const id of exceedsDeclaration(adapter.describe(), report)) failures.push({ check: 'capability-report', message: `"${id}" is reported above its declaration` });
   for (const id of CAPABILITY_IDS) {
-    if (report[id].state === 'supported') {
-      const problem = missingBacking(adapter, id);
-      if (problem && id !== 'inactivityShutdown') failures.push({ check: 'capability-backing', message: problem });
-    }
+    const problem = report[id].state === 'supported' && id !== 'inactivityShutdown' ? missingBacking(adapter, id) : undefined;
+    if (problem) failures.push({ check: 'capability-backing', message: problem });
   }
   const launch = adapter.buildLaunch(server);
-  if (!Value.Check(LaunchDefinitionSchema, launch)) {
-    failures.push({ check: 'launch', message: 'the launch definition does not match its schema' });
-  } else if (launch.stop.kind === 'none' && report.inactivityShutdown.state === 'supported') {
-    failures.push({ check: 'inactivity-gate', message: 'stop strategy none must not coexist with a supported inactivityShutdown' });
-  }
-  return failures;
+  if (!Value.Check(LaunchDefinitionSchema, launch)) return [...failures, { check: 'launch', message: 'the launch definition does not match its schema' }];
+  const gate = report.inactivityShutdown.state === 'supported' ? inactivityGateProblem(report, launch) : undefined;
+  if (gate) failures.push({ check: 'inactivity-gate', message: gate });
+  return [...failures, ...checkLaunchProbe(launch)];
 }
 
 /**
@@ -88,7 +101,7 @@ function checkServer(adapter: GameAdapter, server: AdapterServer): ConformanceFa
  * @returns The failures.
  */
 function checkConfigVersions(adapter: GameAdapter): ConformanceFailure[] {
-  const bad = adapter.configVersions.some((entry, index) => entry.version - 1 !== index || (entry.version > 1 && !entry.upgrade));
+  const bad = adapter.configVersions.length === 0 || adapter.configVersions.some((entry, index) => entry.version - 1 !== index || (entry.version > 1 && !entry.upgrade));
   return bad ? [{ check: 'config-versions', message: 'configuration versions must run 1, 2, 3 and each above 1 needs an upgrade step' }] : [];
 }
 
