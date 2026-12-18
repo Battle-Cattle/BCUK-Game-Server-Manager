@@ -1,5 +1,5 @@
 import Type, { type Static, type TSchema } from 'typebox';
-import { CAPABILITY_IDS, type CapabilityId, type CapabilityReport, type CapabilityState } from './capabilities.ts';
+import { CAPABILITY_IDS, UNSUPPORTED, type CapabilityId, type CapabilityReport, type CapabilityState } from './capabilities.ts';
 import type { InformationalCount } from './player-count.ts';
 import { ProbeDefinitionSchema, isInactivityGrade, type LaunchDefinition } from './launch.ts';
 
@@ -206,6 +206,28 @@ export function missingBacking(adapter: GameAdapter, capability: CapabilityId): 
 export function exceedsDeclaration(descriptor: AdapterDescriptor, report: CapabilityReport): CapabilityId[] {
   const rank = (state: CapabilityState['state']): number => (state === 'supported' ? 2 : state === 'unavailable' ? 1 : 0);
   return CAPABILITY_IDS.filter((id) => rank(report[id].state) > rank(descriptor.capabilities[id]));
+}
+
+/**
+ * Checks a server's report against the launch it would run (ADR 0005 sections 4 and 6): a
+ * supported graceful stop needs a stop strategy other than `none`, a supported count needs a
+ * method or a launch probe, and a supported inactivity shutdown needs its whole gate.
+ * @param adapter - The adapter.
+ * @param report - The server's capability report.
+ * @param launch - The server's launch definition.
+ * @returns The capabilities that must not be `supported`, each with why.
+ */
+export function launchCapabilityProblems(adapter: GameAdapter, report: CapabilityReport, launch: LaunchDefinition): Partial<Record<CapabilityId, string>> {
+  const problems: Partial<Record<CapabilityId, string>> = {};
+  if (report['lifecycle.gracefulStop'].state === 'supported' && launch.stop.kind === 'none') {
+    problems['lifecycle.gracefulStop'] = 'a supported graceful stop needs a stop strategy other than none';
+  }
+  const countBacked = typeof adapter.getInformationalCount === 'function' || launch.probe.kind !== 'none';
+  if (report['players.count'].state === 'supported' && !countBacked) problems['players.count'] = 'a supported count needs a method or a probe in the launch';
+  const effective = problems['players.count'] ? { ...report, 'players.count': UNSUPPORTED } : report;
+  const gate = report.inactivityShutdown.state === 'supported' ? inactivityGateProblem(effective, launch) : undefined;
+  if (gate) problems.inactivityShutdown = gate;
+  return problems;
 }
 
 /**

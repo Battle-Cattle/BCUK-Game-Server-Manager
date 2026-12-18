@@ -55,5 +55,7 @@ export type InformationalCount = Static<typeof InformationalCountSchema>;
  * @returns True only for a fresh `ok` result.
  */
 export function isFresh(result: PlayerCountResult, elapsedMs: number): boolean {
-  return result.status === 'ok' && elapsedMs >= 0 && elapsedMs < result.validForMs;
+  if (result.status !== 'ok') return false;
+  // The deadline is never later than `maxAgeMs - ageMs`, whatever `validForMs` claims, so a sample at or past its maximum age is never fresh.
+  return elapsedMs >= 0 && elapsedMs < Math.min(result.validForMs, result.maxAgeMs - result.ageMs);
 }

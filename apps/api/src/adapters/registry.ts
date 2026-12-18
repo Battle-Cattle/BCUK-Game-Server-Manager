@@ -5,7 +5,7 @@ import {
   CONTRACT_VERSION,
   UNSUPPORTED,
   exceedsDeclaration,
-  inactivityGateProblem,
+  launchCapabilityProblems,
   isInactivityGrade,
   missingBacking,
   requireCapability,
@@ -146,7 +146,7 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
         // A state above the declaration is lowered, never trusted.
         report[id] = exceeded.has(id) ? lowered(descriptor.capabilities[id]) : reported[id];
       }
-      if (report.inactivityShutdown.state === 'supported' && gateFails(adapter, server, report)) report.inactivityShutdown = { state: 'unavailable', reason: 'not_verified' };
+      for (const id of Object.keys(launchProblems(adapter, server, report)) as CapabilityId[]) report[id] = { state: 'unavailable', reason: 'not_verified' };
       return report;
     },
     require(adapterId, server, capability) {
@@ -161,17 +161,21 @@ export function createAdapterRegistry(options: AdapterRegistryOptions): AdapterR
 }
 
 /**
- * Whether this server fails the inactivity gate; a launch that cannot be built fails it too.
+ * The capabilities this server's launch does not back; a launch that cannot be built fails them all closed.
  * @param adapter - The server's adapter.
  * @param server - The server.
  * @param report - The report so far.
- * @returns True when inactivity shutdown must not be offered.
+ * @returns The capabilities to lower, each with why.
  */
-function gateFails(adapter: GameAdapter, server: AdapterServer, report: CapabilityReport): boolean {
+function launchProblems(adapter: GameAdapter, server: AdapterServer, report: CapabilityReport): Partial<Record<CapabilityId, string>> {
   try {
-    return inactivityGateProblem(report, adapter.buildLaunch(server)) !== undefined;
+    return launchCapabilityProblems(adapter, report, adapter.buildLaunch(server));
   } catch {
-    return true;
+    const problems: Partial<Record<CapabilityId, string>> = {};
+    for (const id of ['lifecycle.gracefulStop', 'players.count', 'inactivityShutdown'] as const) {
+      if (report[id].state === 'supported') problems[id] = 'the launch could not be built';
+    }
+    return problems;
   }
 }
 

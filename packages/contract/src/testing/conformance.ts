@@ -8,9 +8,12 @@ import {
   LaunchDefinitionSchema,
   PlayerCountResultSchema,
   exceedsDeclaration,
-  inactivityGateProblem,
+  launchCapabilityProblems,
   isInactivityGrade,
+  type CapabilityId,
+  type CapabilityReport,
   type LaunchDefinition,
+  type ProbeDefinition,
   missingBacking,
   type AdapterContext,
   type AdapterServer,
@@ -26,32 +29,39 @@ export interface ConformanceFailure {
 /**
  * Descriptor shape, contract major and capability backing.
  * @param adapter - The adapter.
- * @returns The failures.
+ * @returns The failures, and whether the descriptor is usable by the later checks.
  */
-function checkDescriptor(adapter: GameAdapter): ConformanceFailure[] {
-  const descriptor = adapter.describe();
-  if (!Value.Check(AdapterDescriptorSchema, descriptor)) return [{ check: 'descriptor', message: 'the descriptor does not match its schema' }];
+function checkDescriptor(adapter: GameAdapter): { failures: ConformanceFailure[]; valid: boolean } {
+  const descriptor: unknown = adapter.describe();
+  if (!Value.Check(AdapterDescriptorSchema, descriptor)) return { failures: [{ check: 'descriptor', message: 'the descriptor does not match its schema' }], valid: false };
   const failures: ConformanceFailure[] = [];
   if (descriptor.contractVersion.major !== CONTRACT_VERSION.major) failures.push({ check: 'contract-version', message: 'unknown contract major version' });
   for (const id of CAPABILITY_IDS) {
     const problem = descriptor.capabilities[id] === 'unsupported' ? undefined : missingBacking(adapter, id);
     if (problem && id !== 'inactivityShutdown') failures.push({ check: 'capability-backing', message: problem });
   }
-  return failures;
+  return { failures, valid: true };
+}
+
+/**
+ * Whether a probe's cache allowance is allowed: a non-zero one names the test that verified it.
+ * @param probe - A descriptor or launch probe.
+ * @returns True when allowed.
+ */
+function allowanceVerified(probe: ProbeDefinition): boolean {
+  return probe.kind === 'none' || probe.cacheAllowanceMs === 0 || probe.verifiedBy !== undefined;
 }
 
 /**
  * Probe rules: a non-zero cache allowance names the test that verified it, and `inactivityShutdown`
  * is declared only with an inactivity-grade probe.
- * @param adapter - The adapter.
+ * @param adapter - The adapter, with a valid descriptor.
  * @returns The failures.
  */
 function checkProbe(adapter: GameAdapter): ConformanceFailure[] {
   const { probe, capabilities } = adapter.describe();
   const failures: ConformanceFailure[] = [];
-  if (probe.kind !== 'none' && probe.cacheAllowanceMs > 0 && probe.verifiedBy === undefined) {
-    failures.push({ check: 'probe', message: 'a non-zero cacheAllowanceMs must name the test that verified it (verifiedBy)' });
-  }
+  if (!allowanceVerified(probe)) failures.push({ check: 'probe', message: 'a non-zero cacheAllowanceMs must name the test that verified it (verifiedBy)' });
   if (capabilities.inactivityShutdown !== 'unsupported' && !isInactivityGrade(probe)) {
     failures.push({ check: 'inactivity-gate', message: 'inactivityShutdown needs a probe that produces inactivity-grade counts' });
   }
@@ -59,40 +69,85 @@ function checkProbe(adapter: GameAdapter): ConformanceFailure[] {
 }
 
 /**
- * The probe a launch carries must name one of its own loopback management or query ports.
+ * The probe a launch carries must name one of its own loopback TCP management or query ports, with
+ * a verified cache allowance; port names must be unique.
  * @param launch - The launch definition.
  * @returns The failures.
  */
 function checkLaunchProbe(launch: LaunchDefinition): ConformanceFailure[] {
+  const failures: ConformanceFailure[] = [];
+  const names = launch.ports.map((candidate) => candidate.name);
+  if (new Set(names).size !== names.length) failures.push({ check: 'launch', message: 'port names must be unique within a launch' });
   const { probe } = launch;
-  if (probe.kind === 'none') return [];
+  if (probe.kind === 'none') return failures;
   const port = launch.ports.find((candidate) => candidate.name === probe.port);
-  const ok = port !== undefined && port.exposure === 'loopback' && (port.purpose === 'management' || port.purpose === 'query');
-  return ok ? [] : [{ check: 'probe', message: 'a probe must name a loopback management or query port declared by the same launch' }];
+  const ok = port !== undefined && port.protocol === 'tcp' && port.exposure === 'loopback' && (port.purpose === 'management' || port.purpose === 'query');
+  if (!ok) failures.push({ check: 'probe', message: 'a probe must name a loopback TCP management or query port declared by the same launch' });
+  if (!allowanceVerified(probe)) failures.push({ check: 'probe', message: 'a launch probe with a non-zero cacheAllowanceMs must name the test that verified it (verifiedBy)' });
+  return failures;
+}
+
+/**
+ * Whether a value has the shape of a capability report: an object with a valid state per capability.
+ * @param report - What `capabilities()` returned.
+ * @returns The capabilities with no valid state; every one when the report is not an object.
+ */
+function malformedStates(report: unknown): readonly string[] {
+  if (typeof report !== 'object' || report === null) return CAPABILITY_IDS;
+  const states = report as Record<string, unknown>;
+  return CAPABILITY_IDS.filter((id) => !Value.Check(CapabilityStateSchema, states[id]));
+}
+
+/**
+ * Per-server rules that need the launch: a supported graceful stop, count or inactivity shutdown
+ * must be backed by it.
+ * @param adapter - The adapter.
+ * @param report - The server's valid report.
+ * @param launch - The server's valid launch.
+ * @returns The failures.
+ */
+function checkLaunchBacking(adapter: GameAdapter, report: CapabilityReport, launch: LaunchDefinition): ConformanceFailure[] {
+  const problems = launchCapabilityProblems(adapter, report, launch);
+  return (Object.keys(problems) as CapabilityId[]).map((id) => ({ check: id === 'inactivityShutdown' ? 'inactivity-gate' : 'capability-report', message: `${id}: ${problems[id] ?? ''}` }));
+}
+
+/**
+ * Builds a sample launch.
+ * @param adapter - The adapter.
+ * @param server - A sample server.
+ * @returns The launch, or a failure when it throws or does not match its schema.
+ */
+function sampleLaunch(adapter: GameAdapter, server: AdapterServer): { launch: LaunchDefinition } | { failure: ConformanceFailure } {
+  try {
+    const launch: unknown = adapter.buildLaunch(server);
+    if (Value.Check(LaunchDefinitionSchema, launch)) return { launch };
+    return { failure: { check: 'launch', message: 'the launch definition does not match its schema' } };
+  } catch {
+    return { failure: { check: 'launch', message: 'buildLaunch threw for a sample server' } };
+  }
 }
 
 /**
  * Per-server rules: reports are well formed and within the declaration, launch data validates,
- * and a supported inactivity shutdown meets its per-server gate.
- * @param adapter - The adapter.
+ * and what the report claims is backed by the launch.
+ * @param adapter - The adapter, with a valid descriptor.
  * @param server - A sample server.
  * @returns The failures.
  */
 function checkServer(adapter: GameAdapter, server: AdapterServer): ConformanceFailure[] {
-  const report = adapter.capabilities(server);
-  const malformed = CAPABILITY_IDS.filter((id) => !Value.Check(CapabilityStateSchema, report[id] as unknown));
+  const report: unknown = adapter.capabilities(server);
+  const malformed = malformedStates(report);
   if (malformed.length > 0) return [{ check: 'capability-report', message: `malformed or missing states for: ${malformed.join(', ')}` }];
+  const valid = report as CapabilityReport;
   const failures: ConformanceFailure[] = [];
-  for (const id of exceedsDeclaration(adapter.describe(), report)) failures.push({ check: 'capability-report', message: `"${id}" is reported above its declaration` });
+  for (const id of exceedsDeclaration(adapter.describe(), valid)) failures.push({ check: 'capability-report', message: `"${id}" is reported above its declaration` });
   for (const id of CAPABILITY_IDS) {
-    const problem = report[id].state === 'supported' && id !== 'inactivityShutdown' ? missingBacking(adapter, id) : undefined;
+    const problem = valid[id].state === 'supported' && id !== 'inactivityShutdown' ? missingBacking(adapter, id) : undefined;
     if (problem) failures.push({ check: 'capability-backing', message: problem });
   }
-  const launch = adapter.buildLaunch(server);
-  if (!Value.Check(LaunchDefinitionSchema, launch)) return [...failures, { check: 'launch', message: 'the launch definition does not match its schema' }];
-  const gate = report.inactivityShutdown.state === 'supported' ? inactivityGateProblem(report, launch) : undefined;
-  if (gate) failures.push({ check: 'inactivity-gate', message: gate });
-  return [...failures, ...checkLaunchProbe(launch)];
+  const sample = sampleLaunch(adapter, server);
+  if ('failure' in sample) return [...failures, sample.failure];
+  return [...failures, ...checkLaunchBacking(adapter, valid, sample.launch), ...checkLaunchProbe(sample.launch)];
 }
 
 /**
@@ -132,7 +187,10 @@ async function checkCounts(adapter: GameAdapter, ctx: AdapterContext, server: Ad
  * @returns Every failed check; empty when the adapter conforms.
  */
 export async function runAdapterConformance(adapter: GameAdapter, ctx: AdapterContext, servers: readonly AdapterServer[]): Promise<ConformanceFailure[]> {
-  const failures = [...checkDescriptor(adapter), ...checkProbe(adapter), ...checkConfigVersions(adapter)];
+  const descriptor = checkDescriptor(adapter);
+  const failures = [...descriptor.failures, ...checkConfigVersions(adapter)];
+  if (!descriptor.valid) return failures;
+  failures.push(...checkProbe(adapter));
   for (const server of servers) {
     failures.push(...checkServer(adapter, server), ...(await checkCounts(adapter, ctx, server)));
   }

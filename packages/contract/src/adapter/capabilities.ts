@@ -50,8 +50,8 @@ export type CapabilityState = Static<typeof CapabilityStateSchema>;
 /** Every capability with an explicit state; an absent capability is never inferred (spec 8). */
 export type CapabilityReport = Record<CapabilityId, CapabilityState>;
 
-/** The state of a capability the adapter never offers. */
-export const UNSUPPORTED: CapabilityState = { state: 'unsupported' };
+/** The state of a capability the adapter never offers. Frozen because every default entry shares it. */
+export const UNSUPPORTED: CapabilityState = Object.freeze({ state: 'unsupported' as const });
 
 /** The stable codes a refused capability call carries (ADR 0005 section 4). */
 export type CapabilityErrorCode = 'capability_unavailable' | 'capability_unsupported';

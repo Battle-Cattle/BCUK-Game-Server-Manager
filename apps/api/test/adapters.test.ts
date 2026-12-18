@@ -236,4 +236,68 @@ describe('conformance suite', () => {
     const base = createMockAdapter();
     expect(await failed({ ...base, describe: () => ({ ...base.describe(), adapterId: '' }) })).toEqual(['descriptor']);
   });
+
+  it('flags a null report, a throwing buildLaunch and a descriptor without a probe, without throwing', async () => {
+    const base = createMockAdapter();
+    expect(await failed({ ...base, capabilities: () => null as never })).toEqual(['capability-report']);
+    expect(await failed(createMockAdapter({ failBuildLaunch: true }))).toEqual(['launch']);
+    const noProbe = { ...base, describe: () => ({ ...base.describe(), probe: undefined }) as never };
+    expect(await failed(noProbe)).toEqual(['descriptor']);
+  });
+
+  it('flags a supported graceful stop with stop strategy none, and a supported count with no backing', async () => {
+    expect(await failed(createMockAdapter({ launch: { stop: { kind: 'none' } }, declared: { inactivityShutdown: 'unsupported' } }))).toEqual(['capability-report']);
+    const noBacking = createMockAdapter({ omitInformationalCount: true, launch: { probe: { kind: 'none' } }, declared: { inactivityShutdown: 'unsupported' } });
+    expect(await failed(noBacking)).toContain('capability-report');
+  });
+
+  it('flags a UDP probe port, duplicate port names and an unverified launch probe allowance', async () => {
+    const udp = { name: 'query', protocol: 'udp', purpose: 'query', exposure: 'loopback', default: 25590 } as const;
+    expect(await failed(createMockAdapter({ launch: { ports: [udp] } }))).toContain('probe');
+    const tcp = { ...udp, protocol: 'tcp' } as const;
+    expect(await failed(createMockAdapter({ launch: { ports: [tcp, { ...tcp, default: 25591 }] } }))).toContain('launch');
+    const probe = { kind: 'http-json', port: 'query', request: '/p', extractor: 'number-field', requestTimeoutMs: 1, maxAgeMs: 1, cacheAllowanceMs: 500 } as const;
+    const base = createMockAdapter();
+    const launchOnly: GameAdapter = { ...base, buildLaunch: () => ({ ...base.buildLaunch(server), probe }) };
+    expect(await failed(launchOnly)).toContain('probe');
+  });
+});
+
+describe('capability hardening', () => {
+  it('shares one frozen unsupported state', () => {
+    const report = capabilityReport();
+    expect(Object.isFrozen(report.install)).toBe(true);
+    expect(() => { (report.install as { state: string }).state = 'supported'; }).toThrow(TypeError);
+  });
+
+  it('lowers a graceful stop and a count the launch does not back, and fails closed when the launch cannot be built', () => {
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register(createMockAdapter({ launch: { stop: { kind: 'none' } } }));
+    const lowered = registry.capabilities('mock', server);
+    expect(lowered['lifecycle.gracefulStop']).toEqual({ state: 'unavailable', reason: 'not_verified' });
+    expect(lowered.inactivityShutdown).toEqual({ state: 'unavailable', reason: 'not_verified' });
+    const noBacking = createAdapterRegistry({ allowTestAdapters: true });
+    noBacking.register(createMockAdapter({ omitInformationalCount: true, launch: { probe: { kind: 'none' } } }));
+    expect(noBacking.capabilities('mock', server)['players.count']).toEqual({ state: 'unavailable', reason: 'not_verified' });
+    const broken = createAdapterRegistry({ allowTestAdapters: true });
+    broken.register(createMockAdapter({ failBuildLaunch: true }));
+    const closed = broken.capabilities('mock', server);
+    expect(closed['lifecycle.gracefulStop'].state).toBe('unavailable');
+    expect(closed['players.count'].state).toBe('unavailable');
+    expect(closed.inactivityShutdown.state).toBe('unavailable');
+  });
+
+  it('rejects invalid mock count input', () => {
+    const source = createMockCountSource(1000);
+    expect(() => { source.setCount(-1); }).toThrow(RangeError);
+    expect(() => { source.setCount(1.5); }).toThrow(RangeError);
+    expect(() => { source.advance(-1); }).toThrow(RangeError);
+    expect(() => { source.advance(Number.NaN); }).toThrow(RangeError);
+  });
+
+  it('never treats a sample at or past its maximum age as fresh', () => {
+    expect(isFresh({ status: 'ok', count: 0, ageMs: 900, maxAgeMs: 1000, validForMs: 5000, source: 'x' } as never, 99)).toBe(true);
+    expect(isFresh({ status: 'ok', count: 0, ageMs: 900, maxAgeMs: 1000, validForMs: 5000, source: 'x' } as never, 100)).toBe(false);
+    expect(isFresh({ status: 'ok', count: 0, ageMs: 1000, maxAgeMs: 1000, validForMs: 5000, source: 'x' } as never, 0)).toBe(false);
+  });
 });

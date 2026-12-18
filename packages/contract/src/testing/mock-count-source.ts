@@ -24,6 +24,7 @@ export function createMockCountSource(maxAgeMs: number): MockCountSource {
   let failingSince = 0;
   return {
     setCount(count) {
+      if (!Number.isInteger(count) || count < 0) throw new RangeError(`count must be a non-negative integer: ${String(count)}`);
       sample = { count, at: now };
       failure = undefined;
     },
@@ -32,6 +33,7 @@ export function createMockCountSource(maxAgeMs: number): MockCountSource {
       failingSince = now;
     },
     advance(ms: number) {
+      if (!Number.isFinite(ms) || ms < 0) throw new RangeError('the monotonic clock cannot move backwards');
       now += ms;
     },
     read() {
