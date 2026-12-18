@@ -160,6 +160,17 @@ describe('conformance suite', () => {
     expect(await failed(bad)).toContain('player-count');
   });
 
+  it('flags inactivityShutdown declared with a probe that is not inactivity-grade', async () => {
+    const base = createMockAdapter();
+    const bad: GameAdapter = { ...base, describe: () => ({ ...base.describe(), probe: { kind: 'none' } }) };
+    expect(await failed(bad)).toContain('inactivity-gate');
+  });
+
+  it('returns the mock adapter\'s player list as partial', async () => {
+    const adapter = createMockAdapter();
+    expect(await adapter.getPlayerList?.(ctx, server)).toEqual({ names: [], complete: false });
+  });
+
   it('flags a descriptor that does not validate', async () => {
     const base = createMockAdapter();
     expect(await failed({ ...base, describe: () => ({ ...base.describe(), adapterId: '' }) })).toEqual(['descriptor']);
