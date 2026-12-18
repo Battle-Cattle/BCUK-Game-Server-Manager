@@ -7,7 +7,7 @@ import { createConfigSchemaRegistry, type ConfigSchemaRegistry } from '../src/db
 import type { Db } from '../src/db/database.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
-import { canonicalPath, pathsOverlap } from '../src/registry/paths.ts';
+import { canonicalPath, danglingAlias, pathsOverlap } from '../src/registry/paths.ts';
 import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer } from '../src/registry/registry.ts';
 import { RegistryError, type NewServer } from '../src/registry/types.ts';
 
@@ -182,6 +182,22 @@ describe('metadata versioning', () => {
     expect(listed[1]?.configError).toBeUndefined();
   });
 
+  it('ignores undefined entries in an update instead of wiping stored fields', () => {
+    createServer(db, schemas, input('a', 25565));
+    const updated = updateServer(db, schemas, 'a', { ports: undefined, installDir: undefined, displayName: 'Kept' });
+    expect(updated).toMatchObject({ displayName: 'Kept', installDir: join(dir, 'a') });
+    expect(updated.ports).toEqual([{ name: 'game', port: 25565, protocol: 'tcp' }]);
+  });
+
+  it('repairs an unreadable game block only by a replacement, never one newer than this build', () => {
+    createServer(db, schemas, input('a', 25565));
+    db.prepare('UPDATE servers SET game_data = ? WHERE id = ?').run('{"motd":5}', 'a');
+    expect(codeOf(() => updateServer(db, schemas, 'a', { displayName: 'x' }))).toBe('invalid');
+    expect(updateServer(db, schemas, 'a', { gameData: { motd: 'fixed', slots: 1 } }).gameData).toEqual({ motd: 'fixed', slots: 1 });
+    db.prepare('UPDATE servers SET game_schema_version = 9 WHERE id = ?').run('a');
+    expect(codeOf(() => updateServer(db, schemas, 'a', { gameData: { motd: 'x', slots: 1 } }))).toBe('invalid');
+  });
+
   it('keeps an explicit null game block on update', () => {
     createServer(db, schemas, input('n', 25570, { game: 'nullable', gameData: { a: 'x' } }));
     expect(updateServer(db, schemas, 'n', { gameData: null }).gameData).toBeNull();
@@ -250,6 +266,19 @@ describe('path canonicalisation', () => {
     mkdirSync(real);
     symlinkSync(real, join(dir, 'later'));
     expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(real, 'instance') })))).toBe('directory_overlap');
+  });
+
+  it('keeps a stored directory claimed when a symlink on its way later dangles', () => {
+    createServer(db, schemas, input('a', 25565, { installDir: join(dir, 'link', 'instance') }));
+    symlinkSync(join(dir, 'future'), join(dir, 'link'));
+    expect(codeOf(() => createServer(db, schemas, input('b', 25566, { installDir: join(dir, 'future', 'instance') })))).toBe('directory_overlap');
+    expect(() => createServer(db, schemas, input('c', 25567, { installDir: join(dir, 'unrelated') }))).not.toThrow();
+    expect(danglingAlias(join(dir, 'plain', 'dir'))).toBeUndefined();
+    expect(danglingAlias('/')).toBeUndefined();
+  });
+
+  it('keeps a literal backslash in a missing directory name', () => {
+    expect(canonicalPath(join(dir, '\\inst'))).toBe(join(dir, '\\inst'));
   });
 
   it('refuses relative paths, traversal and NUL, and compares paths by segment', () => {

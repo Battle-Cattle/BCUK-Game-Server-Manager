@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /**
  * Whether anything (a symlink included) is at the path, without following links.
@@ -34,7 +34,7 @@ export function canonicalPath(path: string): string | undefined {
       if (exists(existing)) return undefined; // a dangling symlink (or unreadable entry) cannot be resolved
       const parent = dirname(existing);
       if (parent === existing) return target;
-      missing.push(existing.slice(parent.length).replace(/^[\\/]+/, ''));
+      missing.push(basename(existing));
       existing = parent;
     }
   }
@@ -52,4 +52,24 @@ export function pathsOverlap(a: string, b: string): boolean {
     return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
   };
   return inside(a, b) || inside(b, a);
+}
+
+/**
+ * For a stored path that no longer resolves because a symlink on the way dangles, the path it would
+ * have once the link's target exists (one step), so an overlap through the link is still seen.
+ * @param path - A canonical path as stored.
+ * @returns The path through the first symlink found on the way, or `undefined` when there is none.
+ */
+export function danglingAlias(path: string): string | undefined {
+  let ancestor = path;
+  for (;;) {
+    try {
+      return join(resolve(dirname(ancestor), readlinkSync(ancestor)), relative(ancestor, path));
+    } catch {
+      // not a symlink (or absent): look one level up
+    }
+    const parent = dirname(ancestor);
+    if (parent === ancestor) return undefined;
+    ancestor = parent;
+  }
 }

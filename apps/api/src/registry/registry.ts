@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
 import type { Db } from '../db/database.ts';
 import { ConfigSchemaError, type ConfigSchemaRegistry } from '../db/config-schemas.ts';
-import { canonicalPath, pathsOverlap } from './paths.ts';
+import { canonicalPath, danglingAlias, pathsOverlap } from './paths.ts';
 import {
   DESIRED_STATES,
   NewServerSchema,
@@ -87,6 +87,19 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
 }
 
 /**
+ * The paths a stored directory may now refer to: where it resolves today, or, when a symlink on its
+ * way dangles, its own name and the path through that link.
+ * @param dir - A stored directory.
+ * @returns The paths to compare a candidate against.
+ */
+function storedPaths(dir: string): string[] {
+  const resolved = canonicalPath(dir);
+  if (resolved !== undefined) return [resolved];
+  const alias = danglingAlias(dir);
+  return alias === undefined ? [dir] : [dir, alias];
+}
+
+/**
  * Refuses a server whose install or data directory is, or lies inside or around, another server's.
  * @param db - The open database.
  * @param server - The server being stored.
@@ -94,7 +107,7 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
 function checkDirectories(db: Db, server: Resolved): void {
   const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(server.id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
   // Stored paths are canonicalised again: a symlink created since may now alias them.
-  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].map((dir) => canonicalPath(dir) ?? dir));
+  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].flatMap(storedPaths));
   for (const mine of [server.installDir, server.dataDir]) {
     for (const other of theirs) {
       if (pathsOverlap(mine, other)) {
@@ -256,11 +269,17 @@ export function listServers(db: Db, schemas: ConfigSchemaRegistry): ServerRecord
  */
 export function updateServer(db: Db, schemas: ConfigSchemaRegistry, id: string, update: ServerUpdate): ServerRecord {
   if (!Value.Check(ServerUpdateSchema, update)) throw new RegistryError('invalid', 'update fields do not match the registry schema');
+  const changes = Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)) as ServerUpdate;
   return db.transaction(() => {
-    const current = getServer(db, schemas, id);
-    if (!current) throw new RegistryError('not_found', `server "${id}" does not exist`);
+    const row = findRow(db, id);
+    if (!row) throw new RegistryError('not_found', `server "${id}" does not exist`);
+    // Read tolerantly so a corrupt game block can be repaired by supplying a replacement.
+    const current = toRecord(schemas, row, true);
+    if (current.configError !== undefined && (current.configError === 'newer_than_known' || changes.gameData === undefined)) {
+      throw new RegistryError('invalid', 'the stored game block cannot be read; only a replacement game block can update this server, and not one newer than this build knows');
+    }
     // Directories already default to the install dir when stored, so an update only replaces what it names.
-    const merged: NewServer = { ...current, ports: [...current.ports], ...update, gameData: update.gameData === undefined ? current.gameData : update.gameData };
+    const merged: NewServer = { ...current, ports: [...current.ports], ...changes, gameData: changes.gameData === undefined ? current.gameData : changes.gameData };
     const server = resolve(merged, schemas);
     checkDirectories(db, server);
     checkPorts(db, server);
