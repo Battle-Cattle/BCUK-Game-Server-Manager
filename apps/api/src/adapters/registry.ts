@@ -88,6 +88,21 @@ export interface AdapterRegistryOptions {
 }
 
 /**
+ * Refuses an adapter whose configuration versions cannot build a schema registry on their own,
+ * so one faulty chain cannot make the combined registry fail for every other game.
+ * @param adapter - The adapter.
+ * @param adapterId - Its id, for the message.
+ */
+function assertUsableConfigVersions(adapter: GameAdapter, adapterId: string): void {
+  try {
+    createConfigSchemaRegistry({ [adapterId]: adapter.configVersions });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    throw new AdapterRegistryError('invalid_descriptor', `adapter "${adapterId}" has unusable configuration schema versions: ${reason}`);
+  }
+}
+
+/**
  * Checks everything the registry can know about an adapter from its descriptor.
  * @param adapter - The adapter.
  * @param options - The registry's composition.
@@ -97,6 +112,7 @@ function validate(adapter: GameAdapter, options: AdapterRegistryOptions): Adapte
   const descriptor = adapter.describe();
   if (!Value.Check(AdapterDescriptorSchema, descriptor)) throw new AdapterRegistryError('invalid_descriptor', 'the adapter descriptor does not match its schema');
   if (adapter.configVersions.length === 0) throw new AdapterRegistryError('invalid_descriptor', `adapter "${descriptor.adapterId}" has no configuration schema versions`);
+  assertUsableConfigVersions(adapter, descriptor.adapterId);
   if (descriptor.contractVersion.major !== CONTRACT_VERSION.major) {
     throw new AdapterRegistryError('unsupported_contract', `adapter "${descriptor.adapterId}" uses contract major ${String(descriptor.contractVersion.major)}, which this build does not know`);
   }

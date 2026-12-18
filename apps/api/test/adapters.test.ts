@@ -83,6 +83,17 @@ describe('adapter registry', () => {
     expect(refusal({ ...createMockAdapter(), configVersions: [] })).toBe('invalid_descriptor');
   });
 
+  it('refuses an adapter whose configuration versions have a gap or no upgrade step, so the combined build still works', () => {
+    const base = createMockAdapter();
+    const first = base.configVersions[0];
+    if (!first) throw new Error('the mock adapter has no configuration versions');
+    expect(refusal({ ...base, configVersions: [{ ...first, version: 2 }] })).toBe('invalid_descriptor');
+    expect(refusal({ ...base, configVersions: [first, { ...first, version: 2, upgrade: undefined }] })).toBe('invalid_descriptor');
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register(base);
+    expect(() => registry.configSchemas()).not.toThrow();
+  });
+
   it('lowers inactivityShutdown per server when the count, the stop strategy or the launch fails the gate', () => {
     const lowered = (options: Parameters<typeof createMockAdapter>[0]): string => {
       const registry = createAdapterRegistry({ allowTestAdapters: true });
