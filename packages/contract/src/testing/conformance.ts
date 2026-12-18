@@ -88,7 +88,7 @@ function checkServer(adapter: GameAdapter, server: AdapterServer): ConformanceFa
  * @returns The failures.
  */
 function checkConfigVersions(adapter: GameAdapter): ConformanceFailure[] {
-  const bad = adapter.configVersions.some((entry, index) => entry.version !== index + 1 || (entry.version > 1 && !entry.upgrade));
+  const bad = adapter.configVersions.some((entry, index) => entry.version - 1 !== index || (entry.version > 1 && !entry.upgrade));
   return bad ? [{ check: 'config-versions', message: 'configuration versions must run 1, 2, 3 and each above 1 needs an upgrade step' }] : [];
 }
 
