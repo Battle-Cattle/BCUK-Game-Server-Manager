@@ -1,0 +1,304 @@
+import Value from 'typebox/value';
+import type { Db } from '../db/database.ts';
+import type { ConfigSchemaRegistry } from '../db/config-schemas.ts';
+import { canonicalPath, pathsOverlap } from './paths.ts';
+import {
+  DESIRED_STATES,
+  NewServerSchema,
+  OBSERVED_STATES,
+  RegistryError,
+  ServerUpdateSchema,
+  type DesiredState,
+  type NewServer,
+  type ObservedState,
+  type ServerPort,
+  type ServerRecord,
+  type ServerUpdate,
+} from './types.ts';
+
+interface ServerRow {
+  id: string;
+  display_name: string;
+  game: string;
+  edition: string;
+  implementation: string;
+  install_dir: string;
+  data_dir: string;
+  working_dir: string;
+  launch: string;
+  runtime_requirements: string;
+  resource_limits: string;
+  install_source: 'manager' | 'imported';
+  desired_state: DesiredState;
+  observed_state: ObservedState;
+  game_schema_version: number;
+  game_data: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** The stored shape of a server before the fields the caller may leave out are filled in. */
+type Resolved = Omit<ServerRecord, 'desiredState' | 'observedState' | 'createdAt' | 'updatedAt'>;
+
+/**
+ * Canonicalises one path field or refuses the request.
+ * @param field - The field name, for the message.
+ * @param path - The path as supplied.
+ * @returns The canonical path.
+ */
+function mustCanonicalise(field: string, path: string): string {
+  const canonical = canonicalPath(path);
+  if (canonical === undefined) throw new RegistryError('invalid', `${field} must be an absolute path with no ".." segment`);
+  return canonical;
+}
+
+/**
+ * Fills defaults (the data and working directories default to the install directory),
+ * canonicalises every path and validates the game block against the adapter's newest schema.
+ * @param input - A validated new server, or the merge of a stored one with an update.
+ * @param schemas - The adapters' versioned schemas.
+ * @returns The record fields to store.
+ */
+function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
+  const installDir = mustCanonicalise('installDir', input.installDir);
+  const game = schemas.upgrade(input.game, { version: schemas.currentVersion(input.game), data: input.gameData });
+  return {
+    id: input.id,
+    displayName: input.displayName,
+    game: input.game,
+    edition: input.edition,
+    implementation: input.implementation,
+    installDir,
+    dataDir: input.dataDir === undefined ? installDir : mustCanonicalise('dataDir', input.dataDir),
+    workingDir: input.workingDir === undefined ? installDir : mustCanonicalise('workingDir', input.workingDir),
+    launch: input.launch,
+    runtimeRequirements: input.runtimeRequirements ?? {},
+    resourceLimits: input.resourceLimits ?? {},
+    ports: input.ports,
+    installSource: input.installSource,
+    gameSchemaVersion: game.version,
+    gameData: game.data,
+  };
+}
+
+/**
+ * Refuses a server whose install or data directory is, or lies inside or around, another server's.
+ * @param db - The open database.
+ * @param server - The server being stored.
+ */
+function checkDirectories(db: Db, server: Resolved): void {
+  const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(server.id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
+  for (const mine of [server.installDir, server.dataDir]) {
+    for (const other of others) {
+      if (pathsOverlap(mine, other.install_dir) || pathsOverlap(mine, other.data_dir)) {
+        throw new RegistryError('directory_overlap', 'an install or data directory overlaps another server');
+      }
+    }
+  }
+}
+
+/**
+ * Refuses duplicate port names within a server and any protocol and port another server holds.
+ * @param db - The open database.
+ * @param server - The server being stored.
+ */
+function checkPorts(db: Db, server: Resolved): void {
+  if (new Set(server.ports.map((port) => port.name)).size !== server.ports.length) throw new RegistryError('invalid', 'port names must be unique within a server');
+  const taken = db.prepare('SELECT 1 FROM server_ports WHERE protocol = ? AND port = ? AND server_id <> ?');
+  for (const { protocol, port } of server.ports) {
+    if (taken.get(protocol, port, server.id)) throw new RegistryError('port_conflict', `${protocol} port ${String(port)} is already claimed by another server`);
+  }
+}
+
+/**
+ * Replaces a server's port rows.
+ * @param db - The open database.
+ * @param id - The server.
+ * @param ports - Its ports.
+ */
+function writePorts(db: Db, id: string, ports: readonly ServerPort[]): void {
+  db.prepare('DELETE FROM server_ports WHERE server_id = ?').run(id);
+  const insert = db.prepare('INSERT INTO server_ports (server_id, name, port, protocol) VALUES (?, ?, ?, ?)');
+  for (const { name, port, protocol } of ports) insert.run(id, name, port, protocol);
+}
+
+/**
+ * Converts a stored row and its port rows to a record, bringing the game block to the adapter's
+ * newest schema version in memory (nothing is written).
+ * @param db - The open database.
+ * @param schemas - The adapters' versioned schemas.
+ * @param row - The server row.
+ * @returns The record.
+ */
+function toRecord(db: Db, schemas: ConfigSchemaRegistry, row: ServerRow): ServerRecord {
+  const ports = db.prepare('SELECT name, port, protocol FROM server_ports WHERE server_id = ? ORDER BY name').all(row.id) as unknown as ServerPort[];
+  const game = schemas.upgrade(row.game, { version: row.game_schema_version, data: JSON.parse(row.game_data) as unknown });
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    game: row.game,
+    edition: row.edition,
+    implementation: row.implementation,
+    installDir: row.install_dir,
+    dataDir: row.data_dir,
+    workingDir: row.working_dir,
+    launch: JSON.parse(row.launch) as ServerRecord['launch'],
+    runtimeRequirements: JSON.parse(row.runtime_requirements) as ServerRecord['runtimeRequirements'],
+    resourceLimits: JSON.parse(row.resource_limits) as ServerRecord['resourceLimits'],
+    ports: ports.map(({ name, port, protocol }) => ({ name, port, protocol })),
+    installSource: row.install_source,
+    desiredState: row.desired_state,
+    observedState: row.observed_state,
+    gameSchemaVersion: game.version,
+    gameData: game.data,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Reads one server row.
+ * @param db - The open database.
+ * @param id - The server id.
+ * @returns The row, or `undefined`.
+ */
+function findRow(db: Db, id: string): ServerRow | undefined {
+  return db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as ServerRow | undefined;
+}
+
+/**
+ * Registers a server. Duplicate ids, overlapping directories and port conflicts are refused; a new
+ * server is desired `stopped` and observed `unknown`.
+ * @param db - The open database.
+ * @param schemas - The adapters' versioned schemas.
+ * @param input - The server to register.
+ * @returns The stored record.
+ * @throws {RegistryError} When the input is invalid or conflicts with another server.
+ */
+export function createServer(db: Db, schemas: ConfigSchemaRegistry, input: NewServer): ServerRecord {
+  if (!Value.Check(NewServerSchema, input)) throw new RegistryError('invalid', 'server fields do not match the registry schema');
+  const server = resolve(input, schemas);
+  const now = new Date().toISOString();
+  return db.transaction(() => {
+    if (findRow(db, server.id)) throw new RegistryError('duplicate_id', `server "${server.id}" already exists`);
+    checkDirectories(db, server);
+    checkPorts(db, server);
+    db.prepare(
+      `INSERT INTO servers (id, display_name, game, edition, implementation, install_dir, data_dir, working_dir, launch,
+         runtime_requirements, resource_limits, install_source, game_schema_version, game_data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      server.id, server.displayName, server.game, server.edition, server.implementation, server.installDir, server.dataDir,
+      server.workingDir, JSON.stringify(server.launch), JSON.stringify(server.runtimeRequirements), JSON.stringify(server.resourceLimits),
+      server.installSource, server.gameSchemaVersion, JSON.stringify(server.gameData), now, now,
+    );
+    writePorts(db, server.id, server.ports);
+    return toRecord(db, schemas, findRow(db, server.id) as ServerRow);
+  });
+}
+
+/**
+ * Reads one server.
+ * @param db - The open database.
+ * @param schemas - The adapters' versioned schemas.
+ * @param id - The server id.
+ * @returns The record, or `undefined` when there is none.
+ */
+export function getServer(db: Db, schemas: ConfigSchemaRegistry, id: string): ServerRecord | undefined {
+  const row = findRow(db, id);
+  return row ? toRecord(db, schemas, row) : undefined;
+}
+
+/**
+ * Lists every server in a stable order.
+ * @param db - The open database.
+ * @param schemas - The adapters' versioned schemas.
+ * @returns The records.
+ */
+export function listServers(db: Db, schemas: ConfigSchemaRegistry): ServerRecord[] {
+  const rows = db.prepare('SELECT * FROM servers ORDER BY id').all() as unknown as ServerRow[];
+  return rows.map((row) => toRecord(db, schemas, row));
+}
+
+/**
+ * Changes a server's editable fields, re-checking directories and ports against the others. The
+ * id, game and install source are fixed, and the lifecycle states have their own functions.
+ * @param db - The open database.
+ * @param schemas - The adapters' versioned schemas.
+ * @param id - The server.
+ * @param update - The fields to change.
+ * @returns The stored record.
+ * @throws {RegistryError} When the server is missing, the update is invalid or it conflicts.
+ */
+export function updateServer(db: Db, schemas: ConfigSchemaRegistry, id: string, update: ServerUpdate): ServerRecord {
+  if (!Value.Check(ServerUpdateSchema, update)) throw new RegistryError('invalid', 'update fields do not match the registry schema');
+  return db.transaction(() => {
+    const current = getServer(db, schemas, id);
+    if (!current) throw new RegistryError('not_found', `server "${id}" does not exist`);
+    // Directories already default to the install dir when stored, so an update only replaces what it names.
+    const merged: NewServer = { ...current, ports: [...current.ports], ...update, gameData: update.gameData ?? current.gameData };
+    const server = resolve(merged, schemas);
+    checkDirectories(db, server);
+    checkPorts(db, server);
+    db.prepare(
+      `UPDATE servers SET display_name = ?, edition = ?, implementation = ?, install_dir = ?, data_dir = ?, working_dir = ?,
+         launch = ?, runtime_requirements = ?, resource_limits = ?, game_schema_version = ?, game_data = ?, updated_at = ? WHERE id = ?`,
+    ).run(
+      server.displayName, server.edition, server.implementation, server.installDir, server.dataDir, server.workingDir,
+      JSON.stringify(server.launch), JSON.stringify(server.runtimeRequirements), JSON.stringify(server.resourceLimits),
+      server.gameSchemaVersion, JSON.stringify(server.gameData), new Date().toISOString(), id,
+    );
+    writePorts(db, id, server.ports);
+    return toRecord(db, schemas, findRow(db, id) as ServerRow);
+  });
+}
+
+/**
+ * Sets one lifecycle column, leaving the other untouched.
+ * @param db - The open database.
+ * @param column - The column to set.
+ * @param id - The server.
+ * @param value - The state, already checked.
+ */
+function setState(db: Db, column: 'desired_state' | 'observed_state', id: string, value: string): void {
+  const result = db.prepare(`UPDATE servers SET ${column} = ?, updated_at = ? WHERE id = ?`).run(value, new Date().toISOString(), id);
+  if (result.changes === 0) throw new RegistryError('not_found', `server "${id}" does not exist`);
+}
+
+/**
+ * Records what the manager wants the supervisor to keep true. It says nothing about what is happening.
+ * @param db - The open database.
+ * @param id - The server.
+ * @param state - The desired state.
+ * @throws {RegistryError} When the server is missing or the state is unknown.
+ */
+export function setDesiredState(db: Db, id: string, state: DesiredState): void {
+  if (!DESIRED_STATES.includes(state)) throw new RegistryError('invalid', 'unknown desired state');
+  setState(db, 'desired_state', id, state);
+}
+
+/**
+ * Records what the supervisor last reported. A start request never sets this to `running`.
+ * @param db - The open database.
+ * @param id - The server.
+ * @param state - The observed state.
+ * @throws {RegistryError} When the server is missing or the state is unknown.
+ */
+export function setObservedState(db: Db, id: string, state: ObservedState): void {
+  if (!OBSERVED_STATES.includes(state)) throw new RegistryError('invalid', 'unknown observed state');
+  setState(db, 'observed_state', id, state);
+}
+
+/**
+ * Deletes a server's registry record and ports. Game files are never touched here: removing them
+ * is a separate, explicit operation.
+ * @param db - The open database.
+ * @param id - The server.
+ * @param confirm - Must equal the server id, so a delete is always a deliberate act.
+ * @throws {RegistryError} When the confirmation does not match or the server is missing.
+ */
+export function deleteServer(db: Db, id: string, confirm: string): void {
+  if (confirm !== id) throw new RegistryError('confirmation_required', 'deleting a server needs its id as confirmation');
+  const result = db.prepare('DELETE FROM servers WHERE id = ?').run(id);
+  if (result.changes === 0) throw new RegistryError('not_found', `server "${id}" does not exist`);
+}
