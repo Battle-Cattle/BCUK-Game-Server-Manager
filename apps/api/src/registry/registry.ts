@@ -132,7 +132,7 @@ function writePorts(db: Db, id: string, ports: readonly ServerPort[]): void {
  */
 function toRecord(db: Db, schemas: ConfigSchemaRegistry, row: ServerRow): ServerRecord {
   const ports = db.prepare('SELECT name, port, protocol FROM server_ports WHERE server_id = ? ORDER BY name').all(row.id) as unknown as ServerPort[];
-  const game = schemas.upgrade(row.game, { version: row.game_schema_version, data: JSON.parse(row.game_data) as unknown });
+  const game = schemas.upgrade(row.game, { version: row.game_schema_version, data: JSON.parse(row.game_data) });
   return {
     id: row.id,
     displayName: row.display_name,
