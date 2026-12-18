@@ -1,0 +1,102 @@
+import Type, { type Static } from 'typebox';
+
+const Name = Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' });
+/** A path relative to the install root; canonicalised and checked by the holder, never a shell fragment. */
+const RelativePath = Type.String({ minLength: 1, pattern: '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\0]+$' });
+/** An argument name such as `--bind`; the closed set of arguments is the adapter's. */
+const ArgumentName = Type.String({ pattern: '^-{0,2}[A-Za-z][A-Za-z0-9_-]{0,31}$' });
+const NoNul = Type.String({ pattern: '^[^\\0]*$' });
+
+/** A port with its protocol, so conflicts are checked per protocol and bind address (ADR 0005 section 5). */
+export const PortDefinitionSchema = Type.Object(
+  {
+    name: Name,
+    protocol: Type.Union([Type.Literal('tcp'), Type.Literal('udp')]),
+    purpose: Type.Union([Type.Literal('game'), Type.Literal('management'), Type.Literal('query'), Type.Literal('other')]),
+    exposure: Type.Union([Type.Literal('public'), Type.Literal('loopback')]),
+    default: Type.Integer({ minimum: 1, maximum: 65535 }),
+    bindArgument: Type.Optional(ArgumentName),
+  },
+  { additionalProperties: false },
+);
+export type PortDefinition = Static<typeof PortDefinitionSchema>;
+
+/** Readiness signals, closed set v1. A game matching neither in time is `failed`, not `running`. */
+export const ReadinessSignalSchema = Type.Union([
+  Type.Object({ kind: Type.Literal('log-line'), pattern: Type.String({ minLength: 1 }), anchored: Type.Boolean() }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('port-listening'), port: Name }, { additionalProperties: false }),
+]);
+
+/** Stop strategies, closed set. `none` means no graceful stop is known (ADR 0002 section 8). */
+export const StopStrategySchema = Type.Union([
+  Type.Object({ kind: Type.Literal('stdin-command'), command: Type.String({ minLength: 1 }), timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
+  Type.Object(
+    { kind: Type.Literal('signal'), signal: Type.Union([Type.Literal('SIGTERM'), Type.Literal('SIGINT')]), timeoutMs: Type.Integer({ minimum: 1 }) },
+    { additionalProperties: false },
+  ),
+  Type.Object({ kind: Type.Literal('none') }, { additionalProperties: false }),
+]);
+export type StopStrategy = Static<typeof StopStrategySchema>;
+
+/** Pre-start actions, closed set v1 (ADR 0005 section 5). */
+export const PreStartActionSchema = Type.Union([
+  Type.Object({ kind: Type.Literal('none') }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('copy-staged-files'), from: RelativePath, to: RelativePath }, { additionalProperties: false }),
+]);
+
+/** Probe kinds, closed set v1. The status ping is deliberately not one (ADR 0005 section 5). */
+export const ProbeDefinitionSchema = Type.Union([
+  Type.Object({ kind: Type.Literal('none') }, { additionalProperties: false }),
+  Type.Object(
+    {
+      kind: Type.Union([Type.Literal('jsonrpc-websocket'), Type.Literal('http-json')]),
+      port: Name,
+      request: Type.String({ minLength: 1 }),
+      extractor: Type.Union([Type.Literal('number-field'), Type.Literal('array-length')]),
+      requestTimeoutMs: Type.Integer({ minimum: 1 }),
+      maxAgeMs: Type.Integer({ minimum: 1 }),
+      /** The cache a source may add to a sample's age; 0 or a bypass request is what makes a count inactivity-grade. */
+      cacheAllowanceMs: Type.Integer({ minimum: 0 }),
+      /** Names the test that verified a non-zero allowance or the bypass; required when either is used. */
+      verifiedBy: Type.Optional(Type.String({ minLength: 1 })),
+      cacheBypassRequest: Type.Optional(Type.String({ minLength: 1 })),
+      secretId: Type.Optional(Name),
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type ProbeDefinition = Static<typeof ProbeDefinitionSchema>;
+
+/** What the supervisor is given to run a game: validated data from closed sets, never a command line (ADR 0005 section 5). */
+export const LaunchDefinitionSchema = Type.Object(
+  {
+    executable: Type.String({ minLength: 1, pattern: '^[^\\0/]+$' }),
+    arguments: Type.Array(NoNul),
+    workingDirectory: RelativePath,
+    environment: Type.Record(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }), NoNul),
+    limits: Type.Object(
+      { memoryMb: Type.Optional(Type.Integer({ minimum: 1 })), tasks: Type.Optional(Type.Integer({ minimum: 1 })), cpuWeight: Type.Optional(Type.Integer({ minimum: 1 })) },
+      { additionalProperties: false },
+    ),
+    ports: Type.Array(PortDefinitionSchema),
+    readiness: ReadinessSignalSchema,
+    stop: StopStrategySchema,
+    expectedRestartExitCodes: Type.Array(Type.Integer({ minimum: 1, maximum: 255 }), { maxItems: 8 }),
+    preStart: PreStartActionSchema,
+    probe: ProbeDefinitionSchema,
+  },
+  { additionalProperties: false },
+);
+export type LaunchDefinition = Static<typeof LaunchDefinitionSchema>;
+
+/**
+ * Whether a probe produces inactivity-grade counts: it must be a real probe whose sample cannot
+ * be an unbounded-age cache (a zero allowance, or a verified bypass request for the recheck).
+ * @param probe - The probe definition.
+ * @returns True when the count may feed the inactivity countdown.
+ */
+export function isInactivityGrade(probe: ProbeDefinition): boolean {
+  if (probe.kind === 'none') return false;
+  if (probe.cacheAllowanceMs === 0) return true;
+  return probe.verifiedBy !== undefined && probe.cacheBypassRequest !== undefined;
+}

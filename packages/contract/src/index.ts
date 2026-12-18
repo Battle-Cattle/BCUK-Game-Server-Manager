@@ -3,3 +3,8 @@
  * refuses a client whose major version it does not know. Changes within a major are additive.
  */
 export const PROTOCOL_VERSION = { major: 1, minor: 0 } as const;
+
+export * from './adapter/adapter.ts';
+export * from './adapter/capabilities.ts';
+export * from './adapter/launch.ts';
+export * from './adapter/player-count.ts';
