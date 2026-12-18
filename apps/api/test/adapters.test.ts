@@ -1,7 +1,7 @@
 import { CapabilityError, capabilityReport, isFresh, type AdapterContext, type AdapterServer, type GameAdapter, type PlayerCountResult } from '@gsm/contract';
 import { createMockAdapter, createMockCountSource, runAdapterConformance } from '@gsm/contract/testing';
 import { describe, expect, it } from 'vitest';
-import { createAdapterRegistry, type AdapterRegistryError } from '../src/adapters/registry.ts';
+import { AdapterRegistryError, createAdapterRegistry } from '../src/adapters/registry.ts';
 
 const server: AdapterServer = { id: 's1', edition: 'mock', implementation: 'scripted', installDir: '/srv/s1', gameData: { motd: 'hi' } };
 const ctx: AdapterContext = {
@@ -22,7 +22,8 @@ function refusal(adapter: GameAdapter, allowTestAdapters = true): string | undef
     createAdapterRegistry({ allowTestAdapters }).register(adapter);
     return undefined;
   } catch (error) {
-    return (error as AdapterRegistryError).code;
+    if (error instanceof AdapterRegistryError) return error.code;
+    throw error;
   }
 }
 
@@ -357,6 +358,22 @@ describe('capability hardening', () => {
     expect(await failedChecks(lateDescribe)).toEqual(['descriptor']);
     const badCount = { ...base, describe: boom, getInformationalCount: () => Promise.resolve({ status: 'ok', count: -1, source: 'x' } as never) };
     expect(await failedChecks(badCount)).toEqual(['descriptor', 'player-count']);
+  });
+
+  it('lowers every capability when the adapter returns no report, and rejects a readiness port the launch does not declare', async () => {
+    const base = createMockAdapter();
+    const registry = createAdapterRegistry({ allowTestAdapters: true });
+    registry.register({ ...base, capabilities: () => null as never });
+    const report = registry.capabilities('mock', server);
+    expect(report['console.read']).toEqual({ state: 'unavailable', reason: 'not_verified' });
+    expect(report.install).toEqual({ state: 'unsupported' });
+    const readiness = { kind: 'port-listening', port: 'missing' } as const;
+    expect(await failedChecks(createMockAdapter({ launch: { readiness } }))).toEqual(['launch']);
+    const declared = { kind: 'port-listening', port: 'query' } as const;
+    expect(await failedChecks(createMockAdapter({ launch: { readiness: declared } }))).toEqual([]);
+    const closed = createAdapterRegistry({ allowTestAdapters: true });
+    closed.register(createMockAdapter({ launch: { readiness } }));
+    expect(closed.capabilities('mock', server)['lifecycle.gracefulStop'].state).toBe('unavailable');
   });
 
   it('rejects an invalid mock count window', () => {

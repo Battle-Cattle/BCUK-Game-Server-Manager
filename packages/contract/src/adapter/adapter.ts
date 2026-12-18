@@ -208,6 +208,18 @@ export function exceedsDeclaration(descriptor: AdapterDescriptor, report: Capabi
   return CAPABILITY_IDS.filter((id) => rank(report[id].state) > rank(descriptor.capabilities[id]));
 }
 
+/**
+ * Whether a `port-listening` readiness names a port the launch declares.
+ * @param launch - The launch definition.
+ * @returns What is wrong, or undefined when readiness needs no port or its port is declared.
+ */
+export function readinessPortProblem(launch: LaunchDefinition): string | undefined {
+  const { readiness } = launch;
+  if (readiness.kind !== 'port-listening') return undefined;
+  const declared = launch.ports.some((candidate) => candidate.name === readiness.port);
+  return declared ? undefined : 'a port-listening readiness must name a port declared by the launch';
+}
+
 /** The port purposes a probe may use: the supervisor reaches them on loopback only. */
 const PROBE_PURPOSES: readonly string[] = ['management', 'query'];
 

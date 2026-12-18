@@ -10,6 +10,7 @@ import {
   exceedsDeclaration,
   launchCapabilityProblems,
   probePortProblem,
+  readinessPortProblem,
   isInactivityGrade,
   type CapabilityReport,
   type LaunchDefinition,
@@ -78,6 +79,8 @@ function checkLaunchProbe(launch: LaunchDefinition): ConformanceFailure[] {
   const failures: ConformanceFailure[] = [];
   const names = launch.ports.map((candidate) => candidate.name);
   if (new Set(names).size !== names.length) failures.push({ check: 'launch', message: 'port names must be unique within a launch' });
+  const readinessProblem = readinessPortProblem(launch);
+  if (readinessProblem) failures.push({ check: 'launch', message: readinessProblem });
   const { probe } = launch;
   if (probe.kind === 'none') return failures;
   const portProblem = probePortProblem(launch);

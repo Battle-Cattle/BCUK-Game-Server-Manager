@@ -8,6 +8,7 @@ import {
   UNSUPPORTED,
   exceedsDeclaration,
   launchCapabilityProblems,
+  readinessPortProblem,
   isInactivityGrade,
   missingBacking,
   requireCapability,
@@ -188,7 +189,7 @@ function launchProblems(adapter: GameAdapter, server: AdapterServer, report: Cap
 function buildChecked(adapter: GameAdapter, server: AdapterServer): LaunchDefinition | undefined {
   try {
     const launch: unknown = adapter.buildLaunch(server);
-    return Value.Check(LaunchDefinitionSchema, launch) ? launch : undefined;
+    return Value.Check(LaunchDefinitionSchema, launch) && readinessPortProblem(launch) === undefined ? launch : undefined;
   } catch {
     return undefined;
   }
@@ -206,14 +207,15 @@ function lowered(declared: AdapterDescriptor['capabilities'][CapabilityId]): Cap
 /**
  * Fills the capabilities an adapter left out with `unsupported` and lowers a malformed state to
  * the declared ceiling, so the report never carries a value outside the contract.
- * @param reported - What the adapter reported.
+ * @param reported - What the adapter returned; a value that is not an object lowers every entry.
  * @param declared - What the descriptor declared.
  * @returns A complete, well-formed report.
  */
-function fill(reported: Partial<CapabilityReport>, declared: AdapterDescriptor['capabilities']): CapabilityReport {
+function fill(reported: unknown, declared: AdapterDescriptor['capabilities']): CapabilityReport {
   const report = {} as CapabilityReport;
+  const container = typeof reported === 'object' && reported !== null ? reported : undefined;
   for (const id of CAPABILITY_IDS) {
-    const state: unknown = reported[id];
+    const state: unknown = container ? Reflect.get(container, id) : null;
     if (state === undefined) report[id] = UNSUPPORTED;
     else report[id] = Value.Check(CapabilityStateSchema, state) ? state : lowered(declared[id]);
   }
