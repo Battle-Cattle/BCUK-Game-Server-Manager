@@ -1,4 +1,4 @@
-import { CONTRACT_VERSION, CapabilityError, capabilityReport, isFresh, type AdapterContext, type AdapterServer, type GameAdapter } from '@gsm/contract';
+import { CapabilityError, capabilityReport, isFresh, type AdapterContext, type AdapterServer, type GameAdapter } from '@gsm/contract';
 import { createMockAdapter, createMockCountSource, runAdapterConformance } from '@gsm/contract/testing';
 import { describe, expect, it } from 'vitest';
 import { createAdapterRegistry, type AdapterRegistryError } from '../src/adapters/registry.ts';
@@ -49,7 +49,7 @@ describe('adapter registry', () => {
   it('rejects an unknown contract major and a malformed descriptor', () => {
     const base = createMockAdapter();
     const withDescriptor = (change: object): GameAdapter => ({ ...base, describe: () => ({ ...base.describe(), ...change }) });
-    expect(refusal(withDescriptor({ contractVersion: { major: CONTRACT_VERSION.major + 1, minor: 0 } }))).toBe('unsupported_contract');
+    expect(refusal(withDescriptor({ contractVersion: { major: 2, minor: 0 } }))).toBe('unsupported_contract');
     expect(refusal(withDescriptor({ adapterId: 'Bad Id' }))).toBe('invalid_descriptor');
   });
 

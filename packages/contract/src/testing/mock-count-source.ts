@@ -31,7 +31,7 @@ export function createMockCountSource(maxAgeMs: number): MockCountSource {
       failure = reason;
       failingSince = now;
     },
-    advance(ms) {
+    advance(ms: number) {
       now += ms;
     },
     read() {
