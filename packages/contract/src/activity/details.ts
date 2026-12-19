@@ -19,6 +19,12 @@ const NO_LONG_RUN = '(?!.*[A-Za-z0-9]{24})';
 /** A short name: a permission, config field or key id. No spaces, so prose does not fit, and nothing credential-shaped. */
 const Ident = Type.String({ pattern: `^${NO_VENDOR_TOKEN}${NO_LONG_RUN}[A-Za-z][A-Za-z0-9._:-]{0,63}$` });
 /**
+ * A configuration field name taken from an adapter's own configuration schema. These can be long
+ * camel-case names (`allowNetherPortalsCreation`), so the run rule does not apply; the vendor-prefix
+ * rule does. A recorder takes the name from the schema, never from a request.
+ */
+const ConfigField = Type.String({ pattern: `^${NO_VENDOR_TOKEN}[A-Za-z][A-Za-z0-9._-]{0,63}$` });
+/**
  * An id from a registry the manager itself defines (an adapter or a launch definition). It has exactly
  * the shape the registry accepts (`AdapterDescriptorSchema`, launch definitions), so every registered id
  * can be recorded, including long runs of letters and digits or a prefix such as `xoxb-`. It is never
@@ -57,7 +63,7 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     { reason: Type.Enum(['stop_timeout', 'user_requested']), graceSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 86_400 })) },
     { additionalProperties: false },
   ),
-  'server.config_changed': Type.Object({ fields: Type.Array(Ident, { minItems: 1, maxItems: 32 }) }, { additionalProperties: false }),
+  'server.config_changed': Type.Object({ fields: Type.Array(ConfigField, { minItems: 1, maxItems: 32 }) }, { additionalProperties: false }),
   'server.install_failed': Type.Object(
     {
       stage: Type.Enum(['download', 'verify', 'extract', 'configure']),

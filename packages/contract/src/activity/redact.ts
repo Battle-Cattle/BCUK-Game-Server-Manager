@@ -55,6 +55,7 @@ function redactValue(value: unknown, depth: number): unknown {
 function redactObject(record: Record<string, unknown>, depth: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record).slice(0, MAX_DETAILS_ENTRIES)) {
+    if (value === undefined) continue; // JSON has no undefined: an absent optional field stays absent, so what is stored still matches its schema
     out[key] = SECRET_KEY.test(key) ? REDACTED : redactValue(value, depth + 1);
   }
   return out;

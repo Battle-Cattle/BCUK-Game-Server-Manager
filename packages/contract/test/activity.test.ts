@@ -132,6 +132,23 @@ describe('per-event-type details schemas', () => {
     expect(isValidActivityEvent(created('Upper'))).toBe(false);
   });
 
+  it('accepts a long configuration field name from a schema but still refuses a vendor prefix', () => {
+    const changed = (fields: string[]) => ({ ...event, type: 'server.config_changed', details: { fields } });
+    expect(isValidActivityEvent(changed(['allowNetherPortalsCreation', 'max_players']))).toBe(true);
+    expect(isValidActivityEvent(changed(['ghp_short']))).toBe(false);
+    expect(isValidActivityEvent(changed(['has space']))).toBe(false);
+  });
+
+  it('keeps an accepted event valid after it is written: an undefined optional field is dropped, not redacted', () => {
+    const start: ActivityEvent = { ...event, type: 'server.start', details: { reason: undefined, applyUpdate: true } };
+    expect(isValidActivityEvent(start)).toBe(true);
+    appendAuditLine(dir, start);
+    const stored = JSON.parse(readFileSync(join(dir, spoolFileName(start.occurredAt)), 'utf8')) as ActivityEvent;
+    expect(stored.details).toEqual({ applyUpdate: true });
+    expect(isValidActivityEvent(stored)).toBe(true);
+    expect(redactDetails({ a: undefined, b: 1 })).toEqual({ b: 1 });
+  });
+
   it('treats missing details as empty, refusing a type that requires a field', () => {
     expect(isValidActivityEvent({ ...event, type: 'auth.sign_out', details: undefined })).toBe(true);
     expect(isValidActivityEvent({ ...event, type: 'server.deleted', details: undefined })).toBe(false);
