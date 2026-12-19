@@ -93,15 +93,16 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
  * @param db - The open database.
  * @param id - The server being checked, whose own row is skipped.
  * @param mine - The canonical install and data directories to test.
- * @param skipDrifted - Ignore a peer directory that no longer resolves to its stored path. Use-time
- * verification sets it: such a peer is refused at its own verification, and its drift must not block a healthy server.
+ * @param skipDrifted - Compare each peer directory by where it resolves now, and ignore one that no longer
+ * resolves at all. Use-time verification sets it: a peer repointed elsewhere cannot block a healthy server, one
+ * repointed into this server's directories still overlaps, and an unresolvable one is refused at its own verification.
  * @returns True when one overlaps another server's.
  */
 function overlapsOthers(db: Db, id: string, mine: readonly string[], skipDrifted = false): boolean {
   const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
   const stored = others.flatMap((other) => [other.install_dir, other.data_dir]);
   const theirs = skipDrifted
-    ? stored.filter((dir) => canonicalDirectory(dir) === dir)
+    ? stored.flatMap((dir) => canonicalDirectory(dir) ?? [])
     : stored.map((dir) => canonicalDirectory(dir) ?? dir);
   return mine.some((dir) => theirs.some((other) => pathsOverlap(dir, other)));
 }

@@ -345,12 +345,25 @@ describe('verifyServerDirectories (#98)', () => {
     expect(codeOf(() => verifyServerDirectories(db, schemas, 'a'))).toBe('directory_changed');
   });
 
-  it('is not blocked by a peer whose own directory was repointed, which that peer fails on its own', () => {
+  it('is not blocked by a peer repointed elsewhere or removed, which fails on its own', () => {
+    createServer(db, schemas, input('a', 25565));
+    createServer(db, schemas, input('b', 25566));
+    createServer(db, schemas, input('c', 25567));
+    mkdirSync(join(dir, 'elsewhere'));
+    rmSync(join(dir, 'b'), { recursive: true });
+    symlinkSync(join(dir, 'elsewhere'), join(dir, 'b'));
+    rmSync(join(dir, 'c'), { recursive: true });
+    expect(verifyServerDirectories(db, schemas, 'a').id).toBe('a');
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'b'))).toBe('directory_changed');
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'c'))).toBe('directory_changed');
+  });
+
+  it('refuses a server whose directory a peer was repointed into', () => {
     createServer(db, schemas, input('a', 25565));
     createServer(db, schemas, input('b', 25566));
     rmSync(join(dir, 'b'), { recursive: true });
     symlinkSync(join(dir, 'a'), join(dir, 'b'));
-    expect(verifyServerDirectories(db, schemas, 'a').id).toBe('a');
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'a'))).toBe('directory_changed');
     expect(codeOf(() => verifyServerDirectories(db, schemas, 'b'))).toBe('directory_changed');
   });
 });
