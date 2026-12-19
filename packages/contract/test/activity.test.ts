@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ACTIVITY_DETAILS_SCHEMAS, ACTIVITY_EVENT_TYPES, ActivityEventSchema, REDACTED, isValidActivityEvent, redactDetails, type ActivityEvent } from '../src/index.ts';
+import { ACTIVITY_DETAILS_SCHEMAS, ACTIVITY_EVENT_TYPES, ActivityEventSchema, MAX_DETAILS_ENTRIES, REDACTED, isValidActivityEvent, redactDetails, type ActivityEvent } from '../src/index.ts';
 import { appendAuditLine, spoolFileName } from '../src/activity/spool.ts';
 
 let dir: string;
@@ -70,9 +70,9 @@ describe('per-event-type details schemas', () => {
     'server.created': { adapter: 'minecraft-java', launchDefinitionId: 'vanilla' },
     'server.imported': { adapter: 'minecraft-java' },
     'server.deleted': { filesDeleted: false },
-    'server.start': { reason: 'user' },
+    'server.start': { reason: 'user', applyUpdate: true },
     'server.stop': { reason: 'inactivity', graceful: true },
-    'server.restart': {},
+    'server.restart': { applyUpdate: false },
     'server.crash': { exitCode: 137, signal: 'SIGKILL' },
     'server.forced_termination': { reason: 'stop_timeout', graceSeconds: 30 },
     'server.config_changed': { fields: ['max_players'] },
@@ -110,6 +110,11 @@ describe('per-event-type details schemas', () => {
       'a b',
       'sk-live/abc',
       'x'.repeat(65),
+      'sk_live_short',
+      'ghp_short',
+      'AKIAABCDEFGH',
+      'eyJshort',
+      'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
     ]) {
       expect(isValidActivityEvent({ ...event, type: 'auth.service_key_used', details: { keyId: bad } })).toBe(false);
     }
@@ -120,6 +125,14 @@ describe('per-event-type details schemas', () => {
   it('treats missing details as empty, refusing a type that requires a field', () => {
     expect(isValidActivityEvent({ ...event, type: 'auth.sign_out', details: undefined })).toBe(true);
     expect(isValidActivityEvent({ ...event, type: 'server.deleted', details: undefined })).toBe(false);
+  });
+});
+
+describe('details bounds', () => {
+  it('bounds a list by the number of entries redaction keeps, so what is validated is what is stored', () => {
+    const grant = (count: number) => ({ ...event, type: 'auth.grant_changed', details: { subjectId: '123456789012345678', change: 'granted', permissions: Array.from({ length: count }, (_, i) => `perm_${String(i)}`) } });
+    expect(isValidActivityEvent(grant(MAX_DETAILS_ENTRIES))).toBe(true);
+    expect(isValidActivityEvent(grant(MAX_DETAILS_ENTRIES + 1))).toBe(false);
   });
 });
 

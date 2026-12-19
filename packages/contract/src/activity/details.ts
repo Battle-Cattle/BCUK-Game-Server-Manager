@@ -1,5 +1,6 @@
 import Type, { type TSchema } from 'typebox';
 import Value from 'typebox/value';
+import { MAX_DETAILS_ENTRIES } from './redact.ts';
 import { ActivityEventSchema, type ActivityEvent, type ActivityEventType } from './events.ts';
 
 /**
@@ -11,8 +12,14 @@ import { ActivityEventSchema, type ActivityEvent, type ActivityEventType } from 
  * ADR 0002). `redactDetails` stays as the second line of defence.
  */
 
-/** A short name from a registry: an adapter, launch definition, permission, config field or key id. No spaces, so prose and most credentials do not fit. */
-const Ident = Type.String({ pattern: '^[A-Za-z][A-Za-z0-9._:-]{0,63}$' });
+/**
+ * Text that has the shape of a credential and so is never an identifier: a vendor prefix (Stripe,
+ * GitHub, Slack, AWS, a JWT) or an unbroken run of 24 or more letters and digits. Real names are
+ * short and carry separators (`svc-1`, `server:start`); a token does not.
+ */
+const CREDENTIAL_SHAPE = '(?!.*(?:(?:sk|pk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{8}|eyJ))(?!.*[A-Za-z0-9]{24})';
+/** A short name from a registry: an adapter, launch definition, permission, config field or key id. No spaces, so prose does not fit, and nothing credential-shaped. */
+const Ident = Type.String({ pattern: `^${CREDENTIAL_SHAPE}[A-Za-z][A-Za-z0-9._:-]{0,63}$` });
 /** A Discord id (a decimal snowflake). */
 const DiscordId = Type.String({ pattern: '^[0-9]{5,32}$' });
 const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
@@ -29,9 +36,10 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   'server.created': Created,
   'server.imported': Created,
   'server.deleted': Type.Object({ filesDeleted: Type.Boolean() }, { additionalProperties: false }),
-  'server.start': Type.Object({ reason: Type.Optional(LifecycleReason) }, { additionalProperties: false }),
+  // `applyUpdate` is the explicit intent to apply staged files at this start, which ADR 0002 requires the audit to show.
+  'server.start': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   'server.stop': Type.Object({ reason: Type.Optional(LifecycleReason), graceful: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
-  'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason) }, { additionalProperties: false }),
+  'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   'server.crash': Type.Object(
     {
       exitCode: Type.Optional(Type.Integer({ minimum: -255, maximum: 255 })),
@@ -64,7 +72,7 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     {
       subjectId: DiscordId,
       change: Type.Enum(['granted', 'revoked', 'changed']),
-      permissions: Type.Array(Ident, { maxItems: 64 }),
+      permissions: Type.Array(Ident, { maxItems: MAX_DETAILS_ENTRIES }),
     },
     { additionalProperties: false },
   ),

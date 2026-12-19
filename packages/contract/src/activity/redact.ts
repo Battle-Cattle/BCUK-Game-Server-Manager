@@ -15,7 +15,8 @@ const SECRET_TEXT = /\b(?:bearer\s+[A-Za-z0-9._~+/=-]+|basic\s+[A-Za-z0-9._~+/=-
 
 const MAX_DEPTH = 6;
 const MAX_STRING = 1000;
-const MAX_ENTRIES = 50;
+/** The most array items or object entries kept; `details` schemas bound their lists by this so what is validated is what is stored. */
+export const MAX_DETAILS_ENTRIES = 50;
 
 /**
  * Redacts one string: credential-looking text is replaced and long text is cut.
@@ -41,7 +42,7 @@ function redactValue(value: unknown, depth: number): unknown {
   if (typeof value !== 'object') return REDACTED; // a function, symbol, bigint or undefined has no honest JSON form
   if (depth >= MAX_DEPTH) return TRUNCATED;
   return Array.isArray(value)
-    ? (value as unknown[]).slice(0, MAX_ENTRIES).map((item) => redactValue(item, depth + 1))
+    ? (value as unknown[]).slice(0, MAX_DETAILS_ENTRIES).map((item) => redactValue(item, depth + 1))
     : redactObject(value as Record<string, unknown>, depth);
 }
 
@@ -53,7 +54,7 @@ function redactValue(value: unknown, depth: number): unknown {
  */
 function redactObject(record: Record<string, unknown>, depth: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record).slice(0, MAX_ENTRIES)) {
+  for (const [key, value] of Object.entries(record).slice(0, MAX_DETAILS_ENTRIES)) {
     out[key] = SECRET_KEY.test(key) ? REDACTED : redactValue(value, depth + 1);
   }
   return out;

@@ -185,7 +185,7 @@ describe('reconcileSupervisorAudit', () => {
   it('re-reads a file rewritten in place after its first bytes, keeping the same size', () => {
     const audit = join(dir, 'audit');
     const file = join(audit, '2026-12.jsonl');
-    appendAuditLine(audit, { ...supervisorEvent(1), details: { fields: Array.from({ length: 12 }, (_, i) => `field_${String(i)}_${'x'.repeat(40)}`) }, type: 'server.config_changed' });
+    appendAuditLine(audit, { ...supervisorEvent(1), details: { fields: Array.from({ length: 12 }, (_, i) => `field_${String(i)}_${'ab_'.repeat(13)}`) }, type: 'server.config_changed' });
     appendAuditLine(audit, supervisorEvent(2));
     reconcileSupervisorAudit(db, audit);
     const original = readFileSync(file);
