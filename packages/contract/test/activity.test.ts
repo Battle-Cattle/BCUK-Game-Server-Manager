@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Value from 'typebox/value';
@@ -31,9 +31,10 @@ describe('redactDetails', () => {
     expect(out).toEqual({ Password: REDACTED, nested: { 'x-Auth-Token': REDACTED, keep: 1, list: [{ apiKey: REDACTED, ok: true }] }, keyId: 'svc-1' });
   });
 
-  it('replaces credential-looking text under an innocent key', () => {
-    const out = redactDetails({ note: 'sent Authorization: Bearer abcdef123456 to host' });
+  it('replaces credential-looking text under an innocent key, short or long', () => {
+    const out = redactDetails({ note: 'sent Authorization: Bearer abcdef123456 to host', other: 'Authorization: Basic dTpw' });
     expect(JSON.stringify(out)).not.toContain('abcdef123456');
+    expect(JSON.stringify(out)).not.toContain('dTpw');
   });
 
   it('cuts long strings and deep nesting and never mutates the input', () => {
@@ -68,5 +69,24 @@ describe('appendAuditLine', () => {
     expect(lines).toHaveLength(2);
     expect(lines.join('')).not.toContain('abc123');
     expect(statSync(file).mode & 0o007).toBe(0);
+  });
+
+  it('completes a short write and fails when the file takes no more', () => {
+    const shortWrite = (fd: number, bytes: Uint8Array): number => writeSync(fd, bytes.subarray(0, 7));
+    appendAuditLine(dir, event, shortWrite);
+    const file = join(dir, spoolFileName(event.occurredAt));
+    expect(JSON.parse(readFileSync(file, 'utf8')) as ActivityEvent).toMatchObject({ id: event.id });
+    expect(() => {
+      appendAuditLine(dir, { ...event, id: '33333333-3333-4333-8333-333333333333' }, () => 0);
+    }).toThrow(/whole record/);
+  });
+
+  it('puts a newline between an unfinished tail and the next event', () => {
+    const file = join(dir, spoolFileName(event.occurredAt));
+    appendFileSync(file, '{"id":');
+    appendAuditLine(dir, event);
+    const lines = readFileSync(file, 'utf8').split('\n');
+    expect(lines[0]).toBe('{"id":');
+    expect(JSON.parse(lines[1] ?? '') as ActivityEvent).toMatchObject({ id: event.id });
   });
 });

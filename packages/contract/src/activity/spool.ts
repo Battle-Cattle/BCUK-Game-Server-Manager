@@ -1,7 +1,10 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactDetails } from './redact.ts';
 import type { ActivityEvent } from './events.ts';
+
+/** The write call, replaceable so a test can make it write short. */
+type WriteFn = (fd: number, bytes: Uint8Array) => number;
 
 /**
  * The monthly file an event belongs to, `YYYY-MM.jsonl` (ADR 0002 section 6).
@@ -13,19 +16,52 @@ export function spoolFileName(occurredAt: string): string {
 }
 
 /**
+ * Whether the file ends in the middle of a line, as a crash during an earlier append leaves it.
+ * @param fd - The open file.
+ * @returns True when the last byte is not a newline.
+ */
+function hasUnfinishedTail(fd: number): boolean {
+  const size = fstatSync(fd).size;
+  if (size === 0) return false;
+  const last = Buffer.alloc(1);
+  readSync(fd, last, 0, 1, size - 1);
+  return last[0] !== 0x0a;
+}
+
+/**
+ * Writes all of the bytes, continuing after a short write and failing when no progress is made.
+ * @param fd - The open file.
+ * @param bytes - What to write.
+ * @param write - The write call.
+ * @throws {Error} When the file accepts no more bytes before the record is complete.
+ */
+function writeAll(fd: number, bytes: Buffer, write: WriteFn): void {
+  let done = 0;
+  while (done < bytes.length) {
+    const wrote = write(fd, bytes.subarray(done));
+    if (wrote <= 0) throw new Error('audit file did not accept the whole record');
+    done += wrote;
+  }
+}
+
+/**
  * Appends one event to the supervisor's append-only JSONL audit directory, so a supervisor event
- * is kept even when the API is down; the API reconciles the files when it returns (#21). The line
- * is written with one `write` in append mode and flushed, so a crash leaves at worst a final line
- * without its newline, which the reader skips. `details` is redacted here too.
+ * is kept even when the API is down; the API reconciles the files when it returns (#21). One
+ * supervisor process writes this directory, synchronously. The record goes in append mode and is
+ * flushed; if an earlier crash left a final line without its newline, a newline is written first so
+ * the new event is never joined to it (the reader rejects the broken line and keeps the new one).
+ * A short write is completed or reported as an error, never acknowledged. `details` is redacted here too.
  * @param dir - The audit directory (created owner-only when absent).
  * @param event - The event; its `source` should be `supervisor`.
+ * @param write - The write call; tests replace it to simulate short writes.
  */
-export function appendAuditLine(dir: string, event: ActivityEvent): void {
+export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteFn = (fd, bytes) => writeSync(fd, bytes)): void {
   mkdirSync(dir, { recursive: true, mode: 0o750 });
   const safe: ActivityEvent = event.details === undefined ? event : { ...event, details: redactDetails(event.details) };
-  const fd = openSync(join(dir, spoolFileName(event.occurredAt)), 'a', 0o640);
+  const fd = openSync(join(dir, spoolFileName(event.occurredAt)), 'a+', 0o640);
   try {
-    writeSync(fd, `${JSON.stringify(safe)}\n`);
+    const line = Buffer.from(`${JSON.stringify(safe)}\n`);
+    writeAll(fd, hasUnfinishedTail(fd) ? Buffer.concat([Buffer.from('\n'), line]) : line, write);
     fsyncSync(fd);
   } finally {
     closeSync(fd);

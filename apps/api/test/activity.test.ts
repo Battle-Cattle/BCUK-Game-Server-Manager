@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendAuditLine } from '@gsm/contract/runtime';
@@ -131,6 +131,28 @@ describe('reconcileSupervisorAudit', () => {
     symlinkSync(join(dir, 'outside.jsonl'), join(audit, '2027-01.jsonl'));
     expect(reconcileSupervisorAudit(db, audit).ingested).toBe(0);
     expect(reconcileSupervisorAudit(db, join(dir, 'none'))).toEqual({ ingested: 0, duplicates: 0, rejected: 0 });
+  });
+
+  it('re-reads a file replaced by one of the same size and counts blank lines as rejected', () => {
+    const audit = join(dir, 'audit');
+    const file = join(audit, '2026-12.jsonl');
+    appendAuditLine(audit, supervisorEvent(1));
+    reconcileSupervisorAudit(db, audit);
+    const replacement = `${JSON.stringify(supervisorEvent(2))}\n`;
+    expect(replacement.length).toBe(readFileSync(file, 'utf8').length);
+    writeFileSync(file, replacement);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 1 });
+    appendFileSync(file, '\n   \n');
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 0, duplicates: 0, rejected: 2 });
+    expect(listEvents(db)).toHaveLength(2);
+  });
+
+  it('keeps the event appended after a crash-truncated line', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    appendFileSync(join(audit, '2026-12.jsonl'), '{"id":');
+    appendAuditLine(audit, supervisorEvent(2));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 2, duplicates: 0, rejected: 1 });
   });
 
   it('redacts secrets in supervisor lines written by a careless writer', () => {

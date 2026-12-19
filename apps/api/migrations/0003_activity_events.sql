@@ -27,8 +27,14 @@ BEGIN SELECT RAISE(ABORT, 'activity_events is append-only'); END;
 CREATE TRIGGER activity_events_no_delete BEFORE DELETE ON activity_events
 BEGIN SELECT RAISE(ABORT, 'activity_events is append-only'); END;
 
--- How far each supervisor audit file has been ingested, so reconciliation reads only new lines.
+-- How far each supervisor audit file has been ingested, so reconciliation reads only new lines, and
+-- which file that was: its inode and a hash of its first `head_len` bytes. A file that is replaced
+-- (even by one of equal size) fails that check and is read again from the start; event ids
+-- de-duplicate the replay.
 CREATE TABLE activity_ingest (
   file TEXT PRIMARY KEY,
-  byte_offset INTEGER NOT NULL CHECK (byte_offset >= 0)
+  byte_offset INTEGER NOT NULL CHECK (byte_offset >= 0),
+  inode TEXT NOT NULL,
+  head_len INTEGER NOT NULL CHECK (head_len >= 0),
+  head_hash TEXT NOT NULL
 ) STRICT;

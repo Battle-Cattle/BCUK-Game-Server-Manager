@@ -55,11 +55,11 @@ The append-only activity and audit log (spec 11 and 18; ADR 0003 section 11). On
 
 ### `activity_ingest` (0003)
 
-How many bytes of each supervisor audit file have been ingested, so reconciliation reads only new complete lines.
+How many bytes of each supervisor audit file have been ingested, plus the file's inode and a hash of its first 256 bytes. A file that fails that check (replaced, even by one of equal size) is read again from the start and the event ids de-duplicate it.
 
 ## Supervisor events while the API is down
 
-The supervisor writes each event with `appendAuditLine` (`@gsm/contract/runtime`) to `audit/YYYY-MM.jsonl` in its own directory (ADR 0002 D3): one `O_APPEND` write, flushed, redacted. The API calls `reconcileSupervisorAudit(db, dir)` at start and on a timer: it reads only regular files named `YYYY-MM.jsonl`, ingests complete lines in one transaction per file, forces `source` to `supervisor`, skips invalid lines (counted, never echoed), leaves a half-written last line for the next pass and de-duplicates by event id, so a replay, a truncated or a replaced file stores nothing twice. Wiring it to the configured directory and a timer is part of #22.
+The supervisor writes each event with `appendAuditLine` (`@gsm/contract/runtime`) to `audit/YYYY-MM.jsonl` in its own directory (ADR 0002 D3): one `O_APPEND` record, completed after a short write or reported as an error, flushed, redacted; an unfinished last line left by a crash is closed with a newline first so the next event is never joined to it. The API calls `reconcileSupervisorAudit(db, dir)` at start and on a timer: it reads only regular files named `YYYY-MM.jsonl`, ingests complete lines in one transaction per file, forces `source` to `supervisor`, skips invalid and blank lines (counted, never echoed), leaves a half-written last line for the next pass and de-duplicates by event id, so a replay, a truncated or a replaced file stores nothing twice. Wiring it to the configured directory and a timer is part of #22.
 
 ## Versioned configuration
 
