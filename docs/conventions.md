@@ -40,6 +40,8 @@ Strict type-checked `typescript-eslint`, `no-floating-promises`, `no-misused-pro
 
 `npm run check` runs everything CI does: `typecheck`, `lint`, `boundaries`, `circular` (madge), `knip` (unused code) and `test`. CI (`.github/workflows/ci.yml`) is Ubuntu only, runs build first, adds coverage, and starts each compiled release artifact to prove it runs standalone. Qlty and CodeRabbit review pull requests (see `CLAUDE.md`).
 
+**Coverage floor:** at least 80% for a PR's new and changed lines and for the project overall (decided 2026-12-19). It is a minimum, not a goal of 100%; test behaviour that matters rather than lines for their own sake. Exemptions are named in the PR description. Qlty reports the figures.
+
 ## Release artifacts
 
 `npm run release:supervisor` and `npm run release:api` (after `npm ci` and `npm run build`) stage `release/<app>/`: the app's `dist/`, the compiled contract package and that app's production dependencies, copied from the locked install (`npm ls` over `node_modules`), so the artifact carries exactly the versions `package-lock.json` pins, resolves nothing afresh and runs no install script. Nothing is built on the host (ADR 0001 D3). CI starts a copy of each artifact outside the checkout. How an artifact reaches the host is #26 and #69.

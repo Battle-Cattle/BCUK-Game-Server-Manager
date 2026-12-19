@@ -83,7 +83,7 @@ Qlty's findings (code smells such as complexity, too many returns and duplicatio
 - **Same PR** when the fix stays within what the PR changes (code it adds or rewrites).
 - **Follow-up PR** when the fix means restructuring existing code beyond the PR's change. Leave the finding on the PR, say in the PR description which follow-up fixes it, and open that follow-up. If unsure which applies, ask the owner.
 - A "High total complexity" row does not name the file: ask the owner which file it is instead of guessing. Split along the code's own seams and leave headroom under the threshold.
-- Uncovered new lines get tests in the same PR.
+- Uncovered new lines get tests in the same PR. **Coverage floor (decided 2026-12-19):** a PR's new and changed lines need at least **80%** coverage, and the project overall must stay at or above 80%. 80% is a minimum, not a target: don't add low-value tests to chase 100%, but don't merge below the floor. An exemption (generated code, a process entry point proven by CI's standalone start) is named in the PR description.
 - After pushing a fix, check that Qlty's next analysis no longer lists the finding.
 
 ### CodeRabbit
