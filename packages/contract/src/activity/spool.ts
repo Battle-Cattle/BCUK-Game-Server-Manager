@@ -64,52 +64,21 @@ const unflushed = new Set<string>();
 const flushed = new Set<string>();
 
 /**
- * The directories a recursive create of `dir` would make, innermost first.
- * @param dir - The directory about to be created.
- * @returns Those that do not exist yet.
- */
-function missingDirectories(dir: string): string[] {
-  const missing: string[] = [];
-  let current = dir;
-  while (!existsSync(current)) {
-    missing.push(current);
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  return missing;
-}
-
-/**
- * Notes the paths whose parent-directory entry this append must flush: every directory it creates,
- * and the audit directory, its ancestors and the file when this process has not flushed them. Existence
- * alone is no proof: an earlier call, or an earlier process that crashed or failed, may have created a
- * path and not flushed it, and a restart forgets which.
+ * Notes the paths whose parent-directory entry this append must flush: the audit directory and the
+ * monthly file whenever this process has not flushed them. Existence alone is no proof: an earlier
+ * call, or an earlier process that crashed or failed, may have created the path without flushing it,
+ * and a restart forgets which.
  * @param dir - The audit directory.
  * @param file - The monthly file.
  */
 function markUnflushed(dir: string, file: string): void {
-  for (const path of missingDirectories(dir)) unflushed.add(path);
-  if (!flushed.has(dir)) {
-    for (let up = dirname(dir); dirname(up) !== up; up = dirname(up)) unflushed.add(up);
-    unflushed.add(dir);
-  }
-  if (!flushed.has(file)) unflushed.add(file);
+  for (const path of [dir, file]) if (!flushed.has(path)) unflushed.add(path);
 }
 
-/**
- * Flushes the parent directory of each marked path. A failure leaves the path marked and is reported,
- * except for a high ancestor this process may not read: that one is skipped, as it cannot be ours.
- * @param dir - The audit directory; it and what is below it must flush.
- */
-function flushMarked(dir: string): void {
+/** Flushes the parent directory of each marked path; a failure is reported and leaves the path marked. */
+function flushMarked(): void {
   for (const path of unflushed) {
-    try {
-      syncDirectory(dirname(path));
-    } catch (error) {
-      const ours = path === dir || path.startsWith(`${dir}/`) || dirname(dir) === path;
-      if (ours || (error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
-    }
+    syncDirectory(dirname(path));
     unflushed.delete(path);
     flushed.add(path);
   }
@@ -122,16 +91,16 @@ function flushMarked(dir: string): void {
  * flushed; if an earlier crash left a final line without its newline, a newline is written first so
  * the new event is never joined to it (the reader rejects the broken line and keeps the new one).
  * A short write is completed or reported as an error, never acknowledged. When this call creates the
- * monthly file or any directory, those entries are flushed too (and again on a retry or after a restart,
+ * monthly file or the directory, those entries are flushed too (and again on a retry or after a restart,
  * since a path that exists is no proof an earlier flush finished), so an acknowledged first record
  * survives a power cut. `details` is redacted here too.
- * @param dir - The audit directory (created owner-only when absent).
+ * @param dir - The audit directory (created owner-only when absent; its parent must already exist, as the deployment provides it, so no ancestor of unknown durability is ever created here).
  * @param event - The event; its `source` should be `supervisor`.
  * @param write - The write call; tests replace it to simulate short writes.
  */
 export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteFn = (fd, bytes) => writeSync(fd, bytes)): void {
   markUnflushed(dir, join(dir, spoolFileName(event.occurredAt)));
-  mkdirSync(dir, { recursive: true, mode: 0o750 });
+  if (!existsSync(dir)) mkdirSync(dir, { mode: 0o750 });
   const safe: ActivityEvent = event.details === undefined ? event : { ...event, details: redactDetails(event.details) };
   const file = join(dir, spoolFileName(event.occurredAt));
   const fd = openSync(file, 'a+', 0o640);
@@ -142,5 +111,5 @@ export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteF
   } finally {
     closeSync(fd);
   }
-  flushMarked(dir);
+  flushMarked();
 }

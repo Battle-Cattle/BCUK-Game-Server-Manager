@@ -96,13 +96,16 @@ describe('appendAuditLine', () => {
     expect(JSON.parse(lines[1] ?? '') as ActivityEvent).toMatchObject({ id: event.id });
   });
 
-  it('creates nested directories and keeps flushing after a failed first append', () => {
-    const nested = join(dir, 'a', 'b', 'audit');
+  it('keeps flushing after a failed first append and needs the parent directory to exist', () => {
+    const audit = join(dir, 'audit');
     expect(() => {
-      appendAuditLine(nested, event, () => 0);
+      appendAuditLine(audit, event, () => 0);
     }).toThrow(/whole record/);
-    appendAuditLine(nested, event);
-    const file = join(nested, spoolFileName(event.occurredAt));
+    appendAuditLine(audit, event);
+    const file = join(audit, spoolFileName(event.occurredAt));
     expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(() => {
+      appendAuditLine(join(dir, 'missing', 'audit'), event);
+    }).toThrow(/ENOENT/);
   });
 });
