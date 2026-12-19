@@ -1,6 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { redactDetails } from './redact.ts';
+import { isValidActivityEvent } from './details.ts';
 import type { ActivityEvent } from './events.ts';
 
 /** The write call, replaceable so a test can make it write short. */
@@ -67,12 +68,15 @@ function syncDirectory(dir: string): void {
  * following a symlink, as the reader skips one. The directory entries of the file and of the audit
  * directory are flushed on every append, not only when this call created them: a path that exists is no
  * proof an earlier flush finished, and the file or directory may have been deleted and recreated, so an
- * acknowledged record survives a power cut. `details` is redacted here too.
+ * acknowledged record survives a power cut. An event whose `details` do not match its type's closed
+ * schema is refused before anything is written, and `details` is redacted here too.
  * @param dir - The audit directory (created owner-only when absent; its parent must already exist, as the deployment provides it, so no ancestor of unknown durability is ever created here).
  * @param event - The event; its `source` should be `supervisor`.
  * @param write - The write call; tests replace it to simulate short writes.
+ * @throws {Error} When the event does not match its schema; the message never includes its values.
  */
 export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteFn = (fd, bytes) => writeSync(fd, bytes)): void {
+  if (!isValidActivityEvent(event)) throw new Error('event does not match the activity schema');
   if (!existsSync(dir)) mkdirSync(dir, { mode: 0o750 });
   const safe: ActivityEvent = event.details === undefined ? event : { ...event, details: redactDetails(event.details) };
   const file = join(dir, spoolFileName(event.occurredAt));

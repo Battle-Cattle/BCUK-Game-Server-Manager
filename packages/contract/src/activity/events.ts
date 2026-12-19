@@ -61,7 +61,7 @@ export type ActivityActor = Static<typeof ActivityActorSchema>;
 
 /**
  * An event as a recorder submits it. `id` is the idempotency key (a UUID the recorder makes), so
- * the same event ingested twice is stored once. `details` is free-form JSON and is redacted before
+ * the same event ingested twice is stored once. `details` must match its type's closed schema (`details.ts`) and is redacted before
  * it is stored; it must carry no secret (spec 18).
  */
 export const ActivityEventSchema = Type.Object(

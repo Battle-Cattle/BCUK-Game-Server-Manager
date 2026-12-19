@@ -1,0 +1,90 @@
+import Type, { type TSchema } from 'typebox';
+import Value from 'typebox/value';
+import { ActivityEventSchema, type ActivityEvent, type ActivityEventType } from './events.ts';
+
+/**
+ * Closed `details` schemas, one per event type (spec 18, #105). The activity log is append-only, so
+ * a secret that reaches it cannot be removed. Each type therefore names its fields and their types,
+ * refuses any other field, and uses a fixed set of values or a narrow identifier pattern wherever a
+ * field could otherwise hold free text. A recorder builds `details` from these fixed fields, never
+ * from a raw request, command line or console text (console input is recorded as its size only,
+ * ADR 0002). `redactDetails` stays as the second line of defence.
+ */
+
+/** A short name from a registry: an adapter, launch definition, permission, config field or key id. No spaces, so prose and most credentials do not fit. */
+const Ident = Type.String({ pattern: '^[A-Za-z][A-Za-z0-9._:-]{0,63}$' });
+/** A Discord id (a decimal snowflake). */
+const DiscordId = Type.String({ pattern: '^[0-9]{5,32}$' });
+const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
+
+const Empty = Type.Object({}, { additionalProperties: false });
+
+/** Why a server was started, stopped or restarted. */
+const LifecycleReason = Type.Enum(['user', 'schedule', 'inactivity', 'update', 'backup', 'boot', 'crash_recovery']);
+
+const Created = Type.Object({ adapter: Ident, launchDefinitionId: Type.Optional(Ident) }, { additionalProperties: false });
+
+/** What each event type may carry. The keys are checked against the type catalogue at compile time. */
+export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchema>> = {
+  'server.created': Created,
+  'server.imported': Created,
+  'server.deleted': Type.Object({ filesDeleted: Type.Boolean() }, { additionalProperties: false }),
+  'server.start': Type.Object({ reason: Type.Optional(LifecycleReason) }, { additionalProperties: false }),
+  'server.stop': Type.Object({ reason: Type.Optional(LifecycleReason), graceful: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
+  'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason) }, { additionalProperties: false }),
+  'server.crash': Type.Object(
+    {
+      exitCode: Type.Optional(Type.Integer({ minimum: -255, maximum: 255 })),
+      signal: Type.Optional(Type.String({ pattern: '^SIG[A-Z0-9]{1,12}$' })),
+      restartScheduled: Type.Optional(Type.Boolean()),
+    },
+    { additionalProperties: false },
+  ),
+  'server.forced_termination': Type.Object(
+    { reason: Type.Enum(['stop_timeout', 'user_requested']), graceSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 86_400 })) },
+    { additionalProperties: false },
+  ),
+  'server.config_changed': Type.Object({ fields: Type.Array(Ident, { minItems: 1, maxItems: 32 }) }, { additionalProperties: false }),
+  'server.install_failed': Type.Object(
+    {
+      stage: Type.Enum(['download', 'verify', 'extract', 'configure']),
+      cause: Type.Enum(['network', 'checksum', 'disk_space', 'permission', 'unsupported', 'unknown']),
+    },
+    { additionalProperties: false },
+  ),
+  'auth.sign_in': Type.Object({ method: Type.Enum(['discord']) }, { additionalProperties: false }),
+  'auth.sign_in_failed': Type.Object(
+    { reason: Type.Enum(['denied', 'state_mismatch', 'provider_error', 'not_mapped', 'expired']) },
+    { additionalProperties: false },
+  ),
+  'auth.sign_out': Empty,
+  'auth.session_ended': Type.Object({ reason: Type.Enum(['expired', 'revoked', 'idle', 'signed_out']) }, { additionalProperties: false }),
+  'auth.permission_denied': Type.Object({ permission: Ident }, { additionalProperties: false }),
+  'auth.grant_changed': Type.Object(
+    {
+      subjectId: DiscordId,
+      change: Type.Enum(['granted', 'revoked', 'changed']),
+      permissions: Type.Array(Ident, { maxItems: 64 }),
+    },
+    { additionalProperties: false },
+  ),
+  'auth.mapping_changed': Type.Object(
+    { change: Type.Enum(['added', 'removed', 'changed']), discordId: DiscordId, mappedCount: Type.Optional(Count) },
+    { additionalProperties: false },
+  ),
+  'auth.service_key_used': Type.Object({ keyId: Ident }, { additionalProperties: false }),
+  'auth.service_key_rotated': Type.Object({ keyId: Ident, previousKeyId: Type.Optional(Ident) }, { additionalProperties: false }),
+  'auth.recovery_issued': Type.Object({ expiresAt: Type.Optional(Type.String({ format: 'date-time', maxLength: 40 })) }, { additionalProperties: false }),
+  'auth.recovery_redeemed': Empty,
+};
+
+/**
+ * Whether an event matches the envelope schema and its type's own `details` schema. Missing
+ * `details` count as an empty object, so a type with a required field refuses an event without any.
+ * @param value - The candidate event.
+ * @returns True when it may be stored or spooled.
+ */
+export function isValidActivityEvent(value: unknown): value is ActivityEvent {
+  if (!Value.Check(ActivityEventSchema, value)) return false;
+  return Value.Check(ACTIVITY_DETAILS_SCHEMAS[value.type], value.details ?? {});
+}

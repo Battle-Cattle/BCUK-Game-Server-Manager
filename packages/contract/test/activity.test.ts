@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ActivityEventSchema, REDACTED, redactDetails, type ActivityEvent } from '../src/index.ts';
+import { ACTIVITY_DETAILS_SCHEMAS, ACTIVITY_EVENT_TYPES, ActivityEventSchema, REDACTED, isValidActivityEvent, redactDetails, type ActivityEvent } from '../src/index.ts';
 import { appendAuditLine, spoolFileName } from '../src/activity/spool.ts';
 
 let dir: string;
@@ -22,7 +22,7 @@ const event: ActivityEvent = {
   serverId: 'alpha',
   actor: { type: 'system', id: 'supervisor' },
   outcome: 'failure',
-  details: { exitCode: 1, token: 'abc123' },
+  details: { exitCode: 1, restartScheduled: true },
 };
 
 describe('redactDetails', () => {
@@ -65,15 +65,79 @@ describe('ActivityEventSchema', () => {
   });
 });
 
+describe('per-event-type details schemas', () => {
+  const valid = {
+    'server.created': { adapter: 'minecraft-java', launchDefinitionId: 'vanilla' },
+    'server.imported': { adapter: 'minecraft-java' },
+    'server.deleted': { filesDeleted: false },
+    'server.start': { reason: 'user' },
+    'server.stop': { reason: 'inactivity', graceful: true },
+    'server.restart': {},
+    'server.crash': { exitCode: 137, signal: 'SIGKILL' },
+    'server.forced_termination': { reason: 'stop_timeout', graceSeconds: 30 },
+    'server.config_changed': { fields: ['max_players'] },
+    'server.install_failed': { stage: 'download', cause: 'network' },
+    'auth.sign_in': { method: 'discord' },
+    'auth.sign_in_failed': { reason: 'denied' },
+    'auth.sign_out': {},
+    'auth.session_ended': { reason: 'expired' },
+    'auth.permission_denied': { permission: 'server:start' },
+    'auth.grant_changed': { subjectId: '123456789012345678', change: 'granted', permissions: ['server:start'] },
+    'auth.mapping_changed': { change: 'added', discordId: '123456789012345678' },
+    'auth.service_key_used': { keyId: 'svc-1' },
+    'auth.service_key_rotated': { keyId: 'svc-2', previousKeyId: 'svc-1' },
+    'auth.recovery_issued': { expiresAt: '2026-12-19T10:00:00.000Z' },
+    'auth.recovery_redeemed': {},
+  } as const;
+
+  it('has a schema and a valid example for every event type', () => {
+    expect(Object.keys(valid).sort()).toEqual([...ACTIVITY_EVENT_TYPES].sort());
+    expect(Object.keys(ACTIVITY_DETAILS_SCHEMAS).sort()).toEqual([...ACTIVITY_EVENT_TYPES].sort());
+  });
+
+  it.each(Object.entries(valid))('%s accepts its own fields and refuses an extra or mistyped one', (type, details) => {
+    const candidate = { ...event, type };
+    expect(isValidActivityEvent({ ...candidate, details })).toBe(true);
+    expect(isValidActivityEvent({ ...candidate, details: { ...details, note: 'extra' } })).toBe(false);
+    for (const key of Object.keys(details)) {
+      expect(isValidActivityEvent({ ...candidate, details: { ...details, [key]: { nested: 1 } } })).toBe(false);
+    }
+  });
+
+  it('refuses a credential-shaped value in a text field', () => {
+    for (const bad of [
+      'Bearer abcdefgh12345678',
+      'a b',
+      'sk-live/abc',
+      'x'.repeat(65),
+    ]) {
+      expect(isValidActivityEvent({ ...event, type: 'auth.service_key_used', details: { keyId: bad } })).toBe(false);
+    }
+    expect(isValidActivityEvent({ ...event, type: 'server.created', details: { adapter: 'minecraft-java', launchDefinitionId: 'a token here' } })).toBe(false);
+    expect(isValidActivityEvent({ ...event, type: 'auth.sign_in_failed', details: { reason: 'Bearer abcdefgh12345678' } })).toBe(false);
+  });
+
+  it('treats missing details as empty, refusing a type that requires a field', () => {
+    expect(isValidActivityEvent({ ...event, type: 'auth.sign_out', details: undefined })).toBe(true);
+    expect(isValidActivityEvent({ ...event, type: 'server.deleted', details: undefined })).toBe(false);
+  });
+});
+
 describe('appendAuditLine', () => {
-  it('appends redacted lines to the monthly file, owner and group only', () => {
+  it('refuses an event outside its schema before writing anything', () => {
+    expect(() => {
+      appendAuditLine(dir, { ...event, details: { exitCode: 1, token: 'abc123' } });
+    }).toThrow(/activity schema/);
+    expect(() => readFileSync(join(dir, spoolFileName(event.occurredAt)))).toThrow(/ENOENT/);
+  });
+
+  it('appends lines to the monthly file, owner and group only', () => {
     appendAuditLine(dir, event);
     appendAuditLine(dir, { ...event, id: '22222222-2222-4222-8222-222222222222' });
     const file = join(dir, spoolFileName(event.occurredAt));
     expect(spoolFileName(event.occurredAt)).toBe('2026-12.jsonl');
     const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
     expect(lines).toHaveLength(2);
-    expect(lines.join('')).not.toContain('abc123');
     expect(statSync(file).mode & 0o007).toBe(0);
   });
 
