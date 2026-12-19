@@ -12,14 +12,18 @@ import { ActivityEventSchema, type ActivityEvent, type ActivityEventType } from 
  * ADR 0002). `redactDetails` stays as the second line of defence.
  */
 
+/** A vendor token prefix (Stripe, GitHub, Slack, AWS, JWT): never part of an identifier of any kind. */
+const NO_VENDOR_TOKEN = '(?!.*(?:(?:sk|pk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{8}|eyJ))';
+/** An unbroken run of 24 or more letters and digits, which real names with separators do not have but a token does. */
+const NO_LONG_RUN = '(?!.*[A-Za-z0-9]{24})';
+/** A short name: a permission, config field or key id. No spaces, so prose does not fit, and nothing credential-shaped. */
+const Ident = Type.String({ pattern: `^${NO_VENDOR_TOKEN}${NO_LONG_RUN}[A-Za-z][A-Za-z0-9._:-]{0,63}$` });
 /**
- * Text that has the shape of a credential and so is never an identifier: a vendor prefix (Stripe,
- * GitHub, Slack, AWS, a JWT) or an unbroken run of 24 or more letters and digits. Real names are
- * short and carry separators (`svc-1`, `server:start`); a token does not.
+ * An id from a registry the manager itself defines (an adapter or a launch definition, with the same
+ * shape as `AdapterDescriptorSchema` allows). These may legitimately be long runs of lowercase letters
+ * and digits, so only the vendor-prefix rule applies.
  */
-const CREDENTIAL_SHAPE = '(?!.*(?:(?:sk|pk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{8}|eyJ))(?!.*[A-Za-z0-9]{24})';
-/** A short name from a registry: an adapter, launch definition, permission, config field or key id. No spaces, so prose does not fit, and nothing credential-shaped. */
-const Ident = Type.String({ pattern: `^${CREDENTIAL_SHAPE}[A-Za-z][A-Za-z0-9._:-]{0,63}$` });
+const RegistryId = Type.String({ pattern: `^${NO_VENDOR_TOKEN}[a-z][a-z0-9._-]{0,63}$` });
 /** A Discord id (a decimal snowflake). */
 const DiscordId = Type.String({ pattern: '^[0-9]{5,32}$' });
 const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
@@ -29,7 +33,7 @@ const Empty = Type.Object({}, { additionalProperties: false });
 /** Why a server was started, stopped or restarted. */
 const LifecycleReason = Type.Enum(['user', 'schedule', 'inactivity', 'update', 'backup', 'boot', 'crash_recovery']);
 
-const Created = Type.Object({ adapter: Ident, launchDefinitionId: Type.Optional(Ident) }, { additionalProperties: false });
+const Created = Type.Object({ adapter: RegistryId, launchDefinitionId: Type.Optional(RegistryId) }, { additionalProperties: false });
 
 /** What each event type may carry. The keys are checked against the type catalogue at compile time. */
 export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchema>> = {

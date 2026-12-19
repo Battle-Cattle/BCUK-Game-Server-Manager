@@ -112,6 +112,7 @@ describe('per-event-type details schemas', () => {
       'x'.repeat(65),
       'sk_live_short',
       'ghp_short',
+      'xoxb-short',
       'AKIAABCDEFGH',
       'eyJshort',
       'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
@@ -120,6 +121,14 @@ describe('per-event-type details schemas', () => {
     }
     expect(isValidActivityEvent({ ...event, type: 'server.created', details: { adapter: 'minecraft-java', launchDefinitionId: 'a token here' } })).toBe(false);
     expect(isValidActivityEvent({ ...event, type: 'auth.sign_in_failed', details: { reason: 'Bearer abcdefgh12345678' } })).toBe(false);
+  });
+
+  it('accepts a long registry id for an adapter but still refuses a vendor prefix there', () => {
+    const created = (adapter: string) => ({ ...event, type: 'server.created', details: { adapter, launchDefinitionId: 'minecraftjavaedition2024x' } });
+    expect(isValidActivityEvent(created('minecraftjavaedition2024x'))).toBe(true);
+    expect(isValidActivityEvent(created('a'.repeat(64)))).toBe(true);
+    expect(isValidActivityEvent(created('sk_live_short'))).toBe(false);
+    expect(isValidActivityEvent(created('Upper'))).toBe(false);
   });
 
   it('treats missing details as empty, refusing a type that requires a field', () => {
