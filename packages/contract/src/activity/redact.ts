@@ -5,7 +5,7 @@ export const REDACTED = '[redacted]';
 export const TRUNCATED = '[truncated]';
 
 /** Key names that hold secrets, matched anywhere in the name and ignoring case (`apiKey`, `x-auth-token`). */
-const SECRET_KEY = /secret|token|password|passwd|passphrase|authorization|cookie|credential|api[-_]?key|private[-_]?key|session[-_]?id|(?:recovery|auth|oauth|login|verification|access|reset|invite|otp|csrf|pkce)[-_ ]?code|\bcode\b|\bkey\b/i;
+const SECRET_KEY = /secret|token|password|passwd|passphrase|authorization|cookie|credential|api[-_]?key|private[-_]?key|session[-_]?id|(?:recovery|auth|oauth|login|verification|access|reset|invite|otp|csrf|pkce)[-_ ]?code|verifier|\bcode\b|\bkey\b/i;
 
 /**
  * Text that looks like a credential whatever key holds it: a bearer value of any length, or a basic

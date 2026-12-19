@@ -57,6 +57,50 @@ function syncDirectory(dir: string): void {
   }
 }
 
+/** Paths whose entry in their parent directory may not be flushed yet; kept until a flush succeeds. */
+const unflushed = new Set<string>();
+
+/** Paths this process has already flushed (or has seen flushed), so a later append need not repeat it. */
+const flushed = new Set<string>();
+
+/**
+ * The directories a recursive create of `dir` would make, innermost first.
+ * @param dir - The directory about to be created.
+ * @returns Those that do not exist yet.
+ */
+function missingDirectories(dir: string): string[] {
+  const missing: string[] = [];
+  let current = dir;
+  while (!existsSync(current)) {
+    missing.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return missing;
+}
+
+/**
+ * Notes the paths whose parent-directory entry this append must flush: every directory it creates, and
+ * the directory and file when this process has not flushed them. Existence alone is no proof: an
+ * earlier call may have created a path and then failed before the flush, and a restart forgets that.
+ * @param dir - The audit directory.
+ * @param file - The monthly file.
+ */
+function markUnflushed(dir: string, file: string): void {
+  for (const path of missingDirectories(dir)) unflushed.add(path);
+  for (const path of [dir, file]) if (!flushed.has(path)) unflushed.add(path);
+}
+
+/** Flushes the parent directory of each marked path, keeping any whose flush fails marked. */
+function flushMarked(): void {
+  for (const path of unflushed) {
+    syncDirectory(dirname(path));
+    unflushed.delete(path);
+    flushed.add(path);
+  }
+}
+
 /**
  * Appends one event to the supervisor's append-only JSONL audit directory, so a supervisor event
  * is kept even when the API is down; the API reconciles the files when it returns (#21). One
@@ -64,18 +108,18 @@ function syncDirectory(dir: string): void {
  * flushed; if an earlier crash left a final line without its newline, a newline is written first so
  * the new event is never joined to it (the reader rejects the broken line and keeps the new one).
  * A short write is completed or reported as an error, never acknowledged. When this call creates the
- * monthly file (or the directory), the directory entry is flushed too, so an acknowledged first record
- * of a month survives a power cut. `details` is redacted here too.
+ * monthly file or any directory, those entries are flushed too (and again on a retry or after a restart,
+ * since a path that exists is no proof an earlier flush finished), so an acknowledged first record
+ * survives a power cut. `details` is redacted here too.
  * @param dir - The audit directory (created owner-only when absent).
  * @param event - The event; its `source` should be `supervisor`.
  * @param write - The write call; tests replace it to simulate short writes.
  */
 export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteFn = (fd, bytes) => writeSync(fd, bytes)): void {
-  const dirExisted = existsSync(dir);
+  markUnflushed(dir, join(dir, spoolFileName(event.occurredAt)));
   mkdirSync(dir, { recursive: true, mode: 0o750 });
   const safe: ActivityEvent = event.details === undefined ? event : { ...event, details: redactDetails(event.details) };
   const file = join(dir, spoolFileName(event.occurredAt));
-  const fileExisted = existsSync(file);
   const fd = openSync(file, 'a+', 0o640);
   try {
     const line = Buffer.from(`${JSON.stringify(safe)}\n`);
@@ -84,6 +128,5 @@ export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteF
   } finally {
     closeSync(fd);
   }
-  if (!fileExisted) syncDirectory(dir);
-  if (!dirExisted) syncDirectory(dirname(dir));
+  flushMarked();
 }

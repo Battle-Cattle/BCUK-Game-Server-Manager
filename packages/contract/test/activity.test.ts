@@ -39,8 +39,8 @@ describe('redactDetails', () => {
   });
 
   it('redacts compound code names but keeps exit codes and key ids', () => {
-    const out = redactDetails({ recovery_code: 'a-b-c', recoveryCode: 'd', authCode: 'e', exitCode: 137, keyId: 'svc-1' });
-    expect(out).toEqual({ recovery_code: REDACTED, recoveryCode: REDACTED, authCode: REDACTED, exitCode: 137, keyId: 'svc-1' });
+    const out = redactDetails({ recovery_code: 'a-b-c', recoveryCode: 'd', authCode: 'e', code_verifier: 'f', codeVerifier: 'g', exitCode: 137, keyId: 'svc-1' });
+    expect(out).toEqual({ recovery_code: REDACTED, recoveryCode: REDACTED, authCode: REDACTED, code_verifier: REDACTED, codeVerifier: REDACTED, exitCode: 137, keyId: 'svc-1' });
   });
 
   it('cuts long strings and deep nesting and never mutates the input', () => {
@@ -94,5 +94,15 @@ describe('appendAuditLine', () => {
     const lines = readFileSync(file, 'utf8').split('\n');
     expect(lines[0]).toBe('{"id":');
     expect(JSON.parse(lines[1] ?? '') as ActivityEvent).toMatchObject({ id: event.id });
+  });
+
+  it('creates nested directories and keeps flushing after a failed first append', () => {
+    const nested = join(dir, 'a', 'b', 'audit');
+    expect(() => {
+      appendAuditLine(nested, event, () => 0);
+    }).toThrow(/whole record/);
+    appendAuditLine(nested, event);
+    const file = join(nested, spoolFileName(event.occurredAt));
+    expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(1);
   });
 });
