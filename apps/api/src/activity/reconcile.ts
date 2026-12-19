@@ -25,7 +25,7 @@ export interface ReconcileResult {
  * @returns The bytes and where they start, or undefined when the file is not a regular file.
  */
 function readFrom(path: string, offset: number): { bytes: Buffer; start: number } | undefined {
-  if (!lstatSync(path).isFile()) return undefined;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) return undefined; // missing, a symlink or not a regular file
   const fd = openSync(path, 'r');
   try {
     const size = fstatSync(fd).size;
@@ -64,12 +64,7 @@ function parseLine(line: string): ActivityEvent | undefined {
  */
 function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
   const saved = db.prepare('SELECT byte_offset FROM activity_ingest WHERE file = ?').get(file) as { byte_offset: number } | undefined;
-  let read: ReturnType<typeof readFrom>;
-  try {
-    read = readFrom(join(dir, file), saved?.byte_offset ?? 0);
-  } catch {
-    read = undefined; // the file vanished between listing and reading
-  }
+  const read = readFrom(join(dir, file), saved?.byte_offset ?? 0);
   if (read === undefined) return { ingested: 0, duplicates: 0, rejected: 0 };
   const lastNewline: number = read.bytes.lastIndexOf(0x0a);
   const consumed: number = lastNewline + 1; // bytes up to and including the last newline
