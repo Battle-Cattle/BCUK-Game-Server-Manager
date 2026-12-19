@@ -53,7 +53,8 @@ function hashBytes(bytes: Buffer): string {
  * @returns True when the saved offset can be trusted.
  */
 function sameFile(saved: Checkpoint | undefined, inode: string, all: Buffer): boolean {
-  return saved !== undefined && saved.inode === inode && all.length >= saved.offset && hashBytes(all.subarray(0, saved.offset)) === saved.prefixHash;
+  if (saved?.inode !== inode || all.length < saved.offset) return false;
+  return hashBytes(all.subarray(0, saved.offset)) === saved.prefixHash;
 }
 
 /**

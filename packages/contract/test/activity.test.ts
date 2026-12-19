@@ -32,9 +32,10 @@ describe('redactDetails', () => {
   });
 
   it('replaces credential-looking text under an innocent key, short or long', () => {
-    const out = redactDetails({ note: 'sent Authorization: Bearer abcdef123456 to host', other: 'Authorization: Basic dTpw' });
+    const out = redactDetails({ note: 'sent Authorization: Bearer abcdef123456 to host', other: 'Authorization: Basic dTpw', short: 'Bearer abc', prose: 'a basic one' });
     expect(JSON.stringify(out)).not.toContain('abcdef123456');
     expect(JSON.stringify(out)).not.toContain('dTpw');
+    expect(out).toMatchObject({ short: REDACTED, prose: 'a basic one' });
   });
 
   it('cuts long strings and deep nesting and never mutates the input', () => {

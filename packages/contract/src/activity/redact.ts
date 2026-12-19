@@ -7,8 +7,11 @@ export const TRUNCATED = '[truncated]';
 /** Key names that hold secrets, matched anywhere in the name and ignoring case (`apiKey`, `x-auth-token`). */
 const SECRET_KEY = /secret|token|password|passwd|passphrase|authorization|cookie|credential|api[-_]?key|private[-_]?key|session[-_]?id|\bcode\b|\bkey\b/i;
 
-/** Text that looks like a credential whatever key holds it: a bearer or basic header value. */
-const SECRET_TEXT = /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
+/**
+ * Text that looks like a credential whatever key holds it: a bearer value of any length, or a basic
+ * value of four or more characters (base64 of `u:p` is four, and a shorter word after "basic" is prose).
+ */
+const SECRET_TEXT = /\b(?:bearer\s+[A-Za-z0-9._~+/=-]+|basic\s+[A-Za-z0-9._~+/=-]{4,})/gi;
 
 const MAX_DEPTH = 6;
 const MAX_STRING = 1000;
