@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendAuditLine } from '@gsm/contract/runtime';
@@ -131,6 +132,20 @@ describe('reconcileSupervisorAudit', () => {
     symlinkSync(join(dir, 'outside.jsonl'), join(audit, '2027-01.jsonl'));
     expect(reconcileSupervisorAudit(db, audit).ingested).toBe(0);
     expect(reconcileSupervisorAudit(db, join(dir, 'none'))).toEqual({ ingested: 0, duplicates: 0, rejected: 0 });
+  });
+
+  it('skips a socket named like an audit file and still reads the later files', async () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    const server = createServer();
+    await new Promise<void>((resolve) => {
+      server.listen(join(audit, '2026-11.jsonl'), resolve);
+    });
+    try {
+      expect(reconcileSupervisorAudit(db, audit).ingested).toBe(1);
+    } finally {
+      server.close();
+    }
   });
 
   it('re-reads a file replaced by one of the same size and counts blank lines as rejected', () => {

@@ -66,7 +66,7 @@ function openPlainFile(path: string): number | undefined {
   try {
     return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if (isErrno(error, ['ENOENT', 'ELOOP'])) return undefined; // vanished since it was listed, or a symlink
+    if (isErrno(error, ['ENOENT', 'ELOOP', 'ENXIO'])) return undefined; // vanished since it was listed, a symlink, or a socket
     throw error;
   }
 }

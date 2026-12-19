@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Value from 'typebox/value';
@@ -107,5 +107,18 @@ describe('appendAuditLine', () => {
     expect(() => {
       appendAuditLine(join(dir, 'missing', 'audit'), event);
     }).toThrow(/ENOENT/);
+  });
+
+  it('refuses a symlinked monthly file and flushes again after the directory is recreated', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, event);
+    rmSync(audit, { recursive: true });
+    appendAuditLine(audit, event);
+    const file = join(audit, spoolFileName(event.occurredAt));
+    rmSync(file);
+    symlinkSync(join(dir, 'elsewhere.jsonl'), file);
+    expect(() => {
+      appendAuditLine(audit, event);
+    }).toThrow(/ELOOP/);
   });
 });
