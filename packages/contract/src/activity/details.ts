@@ -19,11 +19,12 @@ const NO_LONG_RUN = '(?!.*[A-Za-z0-9]{24})';
 /** A short name: a permission, config field or key id. No spaces, so prose does not fit, and nothing credential-shaped. */
 const Ident = Type.String({ pattern: `^${NO_VENDOR_TOKEN}${NO_LONG_RUN}[A-Za-z][A-Za-z0-9._:-]{0,63}$` });
 /**
- * An id from a registry the manager itself defines (an adapter or a launch definition, with the same
- * shape as `AdapterDescriptorSchema` allows). These may legitimately be long runs of lowercase letters
- * and digits, so only the vendor-prefix rule applies.
+ * An id from a registry the manager itself defines (an adapter or a launch definition). It has exactly
+ * the shape the registry accepts (`AdapterDescriptorSchema`, launch definitions), so every registered id
+ * can be recorded, including long runs of letters and digits or a prefix such as `xoxb-`. It is never
+ * request data: a recorder takes it from the registry, so no credential-shape rule applies here.
  */
-const RegistryId = Type.String({ pattern: `^${NO_VENDOR_TOKEN}[a-z][a-z0-9._-]{0,63}$` });
+const RegistryId = Type.String({ pattern: '^[a-z][a-z0-9._-]{0,63}$' });
 /** A Discord id (a decimal snowflake). */
 const DiscordId = Type.String({ pattern: '^[0-9]{5,32}$' });
 const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
