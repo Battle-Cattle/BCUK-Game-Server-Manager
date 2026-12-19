@@ -147,6 +147,18 @@ describe('reconcileSupervisorAudit', () => {
     expect(listEvents(db)).toHaveLength(2);
   });
 
+  it('re-reads a file rewritten in place after its first bytes, keeping the same size', () => {
+    const audit = join(dir, 'audit');
+    const file = join(audit, '2026-12.jsonl');
+    appendAuditLine(audit, supervisorEvent(1));
+    appendAuditLine(audit, { ...supervisorEvent(2), details: { padding: 'x'.repeat(300) } });
+    reconcileSupervisorAudit(db, audit);
+    const [first, second] = readFileSync(file, 'utf8').split('\n');
+    const changed = (second ?? '').replace('000000000002', '000000000003');
+    writeFileSync(file, `${first ?? ''}\n${changed}\n`); // same size, same first 256 bytes
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 1, duplicates: 1 });
+  });
+
   it('keeps the event appended after a crash-truncated line', () => {
     const audit = join(dir, 'audit');
     appendAuditLine(audit, supervisorEvent(1));

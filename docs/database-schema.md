@@ -55,7 +55,7 @@ The append-only activity and audit log (spec 11 and 18; ADR 0003 section 11). On
 
 ### `activity_ingest` (0003)
 
-How many bytes of each supervisor audit file have been ingested, plus the file's inode and a hash of its first 256 bytes. A file that fails that check (replaced, even by one of equal size) is read again from the start and the event ids de-duplicate it.
+How many bytes of each supervisor audit file have been ingested, plus the file's inode and a SHA-256 of every byte ingested so far. A file that fails that check (replaced or rewritten in place, even at equal size) is read again from the start and the event ids de-duplicate it.
 
 ## Supervisor events while the API is down
 

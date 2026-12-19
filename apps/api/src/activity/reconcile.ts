@@ -19,56 +19,45 @@ export interface ReconcileResult {
   readonly rejected: number;
 }
 
-/** How much of a file's start identifies it: a replacement changes these bytes (an event id leads each line). */
-const HEAD_BYTES = 256;
-
 /** What was recorded about a file when it was last ingested. */
 interface Checkpoint {
   readonly offset: number;
   readonly inode: string;
-  readonly headLen: number;
-  readonly headHash: string;
+  /** SHA-256 of the first `offset` bytes. */
+  readonly prefixHash: string;
 }
 
-/** The unread part of a file and the identity to record once it has been ingested. */
+/** A file's bytes and where this pass starts reading them. */
 interface Chunk {
-  readonly bytes: Buffer;
+  readonly all: Buffer;
   readonly start: number;
   readonly inode: string;
-  /** The file's first bytes, from which the next checkpoint's fingerprint is taken. */
-  readonly head: Buffer;
 }
 
 /**
- * Hashes the start of a file.
- * @param head - The bytes.
+ * Hashes bytes.
+ * @param bytes - The bytes.
  * @returns A SHA-256 hex digest.
  */
-function hashHead(head: Buffer): string {
-  return createHash('sha256').update(head).digest('hex');
+function hashBytes(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /**
- * Whether the file is still the one the checkpoint described: same inode, at least as long, and the
- * same first bytes. Anything else means it was replaced, so it is read again from the start.
+ * Whether the file is still the one the checkpoint described: same inode, at least as long, and
+ * every byte already ingested unchanged. Anything else (a replacement, or a rewrite in place) means
+ * it is read again from the start. Audit files are monthly and small, so the whole file is hashed.
  * @param saved - The checkpoint, if any.
  * @param inode - The file's inode now.
- * @param size - The file's size now.
- * @param head - The file's first bytes now.
+ * @param all - The file's bytes now.
  * @returns True when the saved offset can be trusted.
  */
-function sameFile(saved: Checkpoint | undefined, inode: string, size: number, head: Buffer): boolean {
-  return (
-    saved !== undefined &&
-    saved.inode === inode &&
-    size >= saved.offset &&
-    head.length >= saved.headLen &&
-    hashHead(head.subarray(0, saved.headLen)) === saved.headHash
-  );
+function sameFile(saved: Checkpoint | undefined, inode: string, all: Buffer): boolean {
+  return saved !== undefined && saved.inode === inode && all.length >= saved.offset && hashBytes(all.subarray(0, saved.offset)) === saved.prefixHash;
 }
 
 /**
- * Reads the unread bytes of one regular file. A missing file, a symlink or a non-file is refused.
+ * Reads one regular file and decides where to start. A missing file, a symlink or a non-file is refused.
  * @param path - The file.
  * @param saved - The checkpoint from the last pass, if any.
  * @returns The chunk, or undefined when the file is not a regular file.
@@ -78,13 +67,10 @@ function readFrom(path: string, saved: Checkpoint | undefined): Chunk | undefine
   const fd = openSync(path, 'r');
   try {
     const { size, ino } = fstatSync(fd);
+    const all = Buffer.alloc(size);
+    readSync(fd, all, 0, size, 0);
     const inode = String(ino);
-    const head = Buffer.alloc(Math.min(size, HEAD_BYTES));
-    readSync(fd, head, 0, head.length, 0);
-    const start = sameFile(saved, inode, size, head) ? (saved?.offset ?? 0) : 0;
-    const bytes = Buffer.alloc(size - start);
-    readSync(fd, bytes, 0, bytes.length, start);
-    return { bytes, start, inode, head };
+    return { all, start: sameFile(saved, inode, all) ? (saved?.offset ?? 0) : 0, inode };
   } finally {
     closeSync(fd);
   }
@@ -124,10 +110,10 @@ function splitLines(text: string): string[] {
  * @returns The checkpoint, or undefined for a file not seen before.
  */
 function loadCheckpoint(db: Db, file: string): Checkpoint | undefined {
-  const row = db.prepare('SELECT byte_offset, inode, head_len, head_hash FROM activity_ingest WHERE file = ?').get(file) as
-    | { byte_offset: number; inode: string; head_len: number; head_hash: string }
+  const row = db.prepare('SELECT byte_offset, inode, prefix_hash FROM activity_ingest WHERE file = ?').get(file) as
+    | { byte_offset: number; inode: string; prefix_hash: string }
     | undefined;
-  return row === undefined ? undefined : { offset: row.byte_offset, inode: row.inode, headLen: row.head_len, headHash: row.head_hash };
+  return row === undefined ? undefined : { offset: row.byte_offset, inode: row.inode, prefixHash: row.prefix_hash };
 }
 
 /**
@@ -142,23 +128,22 @@ function loadCheckpoint(db: Db, file: string): Checkpoint | undefined {
 function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
   const chunk = readFrom(join(dir, file), loadCheckpoint(db, file));
   if (chunk === undefined) return { ingested: 0, duplicates: 0, rejected: 0 };
-  const consumed: number = chunk.bytes.lastIndexOf(0x0a) + 1; // bytes up to and including the last newline
+  const unread = chunk.all.subarray(chunk.start);
+  const consumed: number = unread.lastIndexOf(0x0a) + 1; // bytes up to and including the last newline
   const start: number = chunk.start;
   const nextOffset: number = start + consumed;
-  const headLen = Math.min(nextOffset, HEAD_BYTES);
   const counts = { ingested: 0, duplicates: 0, rejected: 0 };
   db.transaction(() => {
-    for (const line of splitLines(chunk.bytes.subarray(0, consumed).toString('utf8'))) {
+    for (const line of splitLines(unread.subarray(0, consumed).toString('utf8'))) {
       const event = parseLine(line);
       if (event === undefined) counts.rejected += 1;
       else if (storeEvent(db, event)) counts.ingested += 1;
       else counts.duplicates += 1;
     }
     db.prepare(
-      `INSERT INTO activity_ingest (file, byte_offset, inode, head_len, head_hash) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode,
-         head_len = excluded.head_len, head_hash = excluded.head_hash`,
-    ).run(file, nextOffset, chunk.inode, headLen, hashHead(chunk.head.subarray(0, headLen)));
+      `INSERT INTO activity_ingest (file, byte_offset, inode, prefix_hash) VALUES (?, ?, ?, ?)
+       ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode, prefix_hash = excluded.prefix_hash`,
+    ).run(file, nextOffset, chunk.inode, hashBytes(chunk.all.subarray(0, nextOffset)));
   });
   return counts;
 }
