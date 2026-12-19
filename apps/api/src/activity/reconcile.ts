@@ -130,7 +130,8 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
   const chunk = readFrom(join(dir, file), loadCheckpoint(db, file));
   if (chunk === undefined) return { ingested: 0, duplicates: 0, rejected: 0 };
   const unread = chunk.all.subarray(chunk.start);
-  const consumed: number = unread.lastIndexOf(0x0a) + 1; // bytes up to and including the last newline
+  const lastNewline: number = unread.lastIndexOf(0x0a);
+  const consumed: number = lastNewline + 1; // bytes up to and including the last newline
   const start: number = chunk.start;
   const nextOffset: number = start + consumed;
   const counts = { ingested: 0, duplicates: 0, rejected: 0 };

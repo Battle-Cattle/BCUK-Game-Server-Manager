@@ -150,12 +150,14 @@ describe('reconcileSupervisorAudit', () => {
   it('re-reads a file rewritten in place after its first bytes, keeping the same size', () => {
     const audit = join(dir, 'audit');
     const file = join(audit, '2026-12.jsonl');
-    appendAuditLine(audit, supervisorEvent(1));
-    appendAuditLine(audit, { ...supervisorEvent(2), details: { padding: 'x'.repeat(300) } });
+    appendAuditLine(audit, { ...supervisorEvent(1), details: { padding: 'x'.repeat(300) } });
+    appendAuditLine(audit, supervisorEvent(2));
     reconcileSupervisorAudit(db, audit);
-    const [first, second] = readFileSync(file, 'utf8').split('\n');
-    const changed = (second ?? '').replace('000000000002', '000000000003');
-    writeFileSync(file, `${first ?? ''}\n${changed}\n`); // same size, same first 256 bytes
+    const original = readFileSync(file);
+    const changed = Buffer.from(original.toString('utf8').replace('000000000002', '000000000003'));
+    expect(changed).toHaveLength(original.length);
+    expect(changed.subarray(0, 256).equals(original.subarray(0, 256))).toBe(true); // only a later byte differs
+    writeFileSync(file, changed);
     expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 1, duplicates: 1 });
   });
 
