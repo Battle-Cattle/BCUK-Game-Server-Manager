@@ -8,3 +8,5 @@ export * from './adapter/adapter.ts';
 export * from './adapter/capabilities.ts';
 export * from './adapter/launch.ts';
 export * from './adapter/player-count.ts';
+export * from './activity/events.ts';
+export * from './activity/redact.ts';
