@@ -40,8 +40,8 @@ function supervisorEvent(n: number, type: ActivityEvent['type'] = 'server.start'
 
 describe('recordEvent and listEvents', () => {
   it('records the actor, server, outcome and request id, newest first', () => {
-    recordEvent(db, { type: 'server.created', serverId: 'alpha', actor: { type: 'user', id: '123', via: 'browser' }, outcome: 'success', requestId: 'req-1' });
-    recordEvent(db, { type: 'auth.permission_denied', actor: { type: 'service', id: 'key-1', via: 'bot' }, outcome: 'denied' });
+    recordEvent(db, { type: 'server.created', serverId: 'alpha', actor: { type: 'user', id: '123', via: 'browser' }, outcome: 'success', requestId: 'req-1', details: { adapter: 'minecraft-java' } });
+    recordEvent(db, { type: 'auth.permission_denied', actor: { type: 'service', id: 'key-1', via: 'bot' }, outcome: 'denied', details: { permission: 'server:start' } });
     const [latest, first] = listEvents(db);
     expect(latest?.type).toBe('auth.permission_denied');
     expect(latest?.actor).toEqual({ type: 'service', id: 'key-1', via: 'bot' });
@@ -64,12 +64,20 @@ describe('recordEvent and listEvents', () => {
     expect(listEvents(db, { beforeSeq: newest?.seq ?? 0 })).toHaveLength(2);
   });
 
-  it('stores no secret from details', () => {
-    recordEvent(db, { type: 'auth.sign_in_failed', actor: { type: 'user' }, outcome: 'failure', details: { code: 'oauth-code', password: 'hunter2', reason: 'Bearer abcdefgh12345678' } });
-    const stored = JSON.stringify(listEvents(db));
-    expect(stored).not.toContain('oauth-code');
-    expect(stored).not.toContain('hunter2');
-    expect(stored).not.toContain('abcdefgh12345678');
+  it('refuses details outside the type\'s closed schema and stores nothing', () => {
+    const bad = { type: 'auth.sign_in_failed', actor: { type: 'user' }, outcome: 'failure' } as const;
+    for (const details of [
+      { code: 'oauth-code', password: 'hunter2', reason: 'Bearer abcdefgh12345678' },
+      { reason: 'Bearer abcdefgh12345678' },
+      { reason: 'denied', note: 'extra' },
+      { reason: 42 },
+    ]) {
+      expect(() => recordEvent(db, { ...bad, details })).toThrow(ActivityError);
+    }
+    expect(() => recordEvent(db, bad)).toThrow(ActivityError); // a required field is missing
+    expect(listEvents(db)).toHaveLength(0);
+    recordEvent(db, { ...bad, details: { reason: 'denied' } });
+    expect(listEvents(db)[0]?.details).toEqual({ reason: 'denied' });
   });
 
   it('refuses an invalid event without echoing it', () => {
@@ -177,7 +185,7 @@ describe('reconcileSupervisorAudit', () => {
   it('re-reads a file rewritten in place after its first bytes, keeping the same size', () => {
     const audit = join(dir, 'audit');
     const file = join(audit, '2026-12.jsonl');
-    appendAuditLine(audit, { ...supervisorEvent(1), details: { padding: 'x'.repeat(300) } });
+    appendAuditLine(audit, { ...supervisorEvent(1), details: { fields: Array.from({ length: 12 }, (_, i) => `field_${String(i)}_${'ab_'.repeat(13)}`) }, type: 'server.config_changed' });
     appendAuditLine(audit, supervisorEvent(2));
     reconcileSupervisorAudit(db, audit);
     const original = readFileSync(file);
@@ -205,10 +213,10 @@ describe('reconcileSupervisorAudit', () => {
     expect(() => reconcileSupervisorAudit(db, join(dir, 'not-a-directory'))).toThrow(/ENOTDIR/);
   });
 
-  it('redacts secrets in supervisor lines written by a careless writer', () => {
+  it('rejects supervisor lines whose details are outside the schema, so a careless writer stores nothing', () => {
     const audit = join(dir, 'audit');
     appendFileSyncRaw(audit, { ...supervisorEvent(1), details: { token: 'leaky-token' } });
-    reconcileSupervisorAudit(db, audit);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 1, rejected: 1 });
     expect(JSON.stringify(listEvents(db))).not.toContain('leaky-token');
   });
 });

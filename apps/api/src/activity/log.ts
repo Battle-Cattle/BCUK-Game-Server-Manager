@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ActivityEventSchema, redactDetails, type ActivityActor, type ActivityEvent, type ActivityEventType, type EventOutcome } from '@gsm/contract';
-import Value from 'typebox/value';
+import { isValidActivityEvent, redactDetails, type ActivityActor, type ActivityEvent, type ActivityEventType, type EventOutcome } from '@gsm/contract';
 import type { Db } from '../db/database.ts';
 
 /** Raised when an event does not match the schema; the message never includes the event's values. */
@@ -56,7 +55,7 @@ interface EventRow {
  * @returns True when a row was added, false when the id was already stored.
  */
 export function storeEvent(db: Db, event: ActivityEvent): boolean {
-  if (!Value.Check(ActivityEventSchema, event)) throw new ActivityError('event does not match the activity schema');
+  if (!isValidActivityEvent(event)) throw new ActivityError('event does not match the activity schema');
   const result = db
     .prepare(
       `INSERT OR IGNORE INTO activity_events
