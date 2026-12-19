@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendAuditLine } from '@gsm/contract/runtime';
@@ -167,6 +167,15 @@ describe('reconcileSupervisorAudit', () => {
     appendFileSync(join(audit, '2026-12.jsonl'), '{"id":');
     appendAuditLine(audit, supervisorEvent(2));
     expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 2, duplicates: 0, rejected: 1 });
+  });
+
+  it('skips a directory named like an audit file and reports an unreadable audit directory', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    mkdirSync(join(audit, '2027-02.jsonl'));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0 });
+    writeFileSync(join(dir, 'not-a-directory'), '');
+    expect(() => reconcileSupervisorAudit(db, join(dir, 'not-a-directory'))).toThrow(/ENOTDIR/);
   });
 
   it('redacts secrets in supervisor lines written by a careless writer', () => {

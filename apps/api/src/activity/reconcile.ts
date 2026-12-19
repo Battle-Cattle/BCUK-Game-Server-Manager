@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { ActivityEventSchema, type ActivityEvent } from '@gsm/contract';
 import Value from 'typebox/value';
@@ -58,19 +58,44 @@ function sameFile(saved: Checkpoint | undefined, inode: string, all: Buffer): bo
 }
 
 /**
- * Reads one regular file and decides where to start. A missing file, a symlink or a non-file is refused.
+ * Opens a file for reading without following a symlink or waiting on a pipe.
+ * @param path - The file.
+ * @returns The descriptor, or undefined when the file is gone or is a symlink.
+ */
+function openPlainFile(path: string): number | undefined {
+  try {
+    return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (isErrno(error, ['ENOENT', 'ELOOP'])) return undefined; // vanished since it was listed, or a symlink
+    throw error;
+  }
+}
+
+/**
+ * Whether an error is a system error with one of the codes.
+ * @param error - The caught value.
+ * @param codes - The error codes.
+ * @returns True when it matches.
+ */
+function isErrno(error: unknown, codes: readonly string[]): boolean {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string' && codes.includes(error.code);
+}
+
+/**
+ * Reads one regular file and decides where to start. A missing file, a symlink or a non-file is skipped.
  * @param path - The file.
  * @param saved - The checkpoint from the last pass, if any.
  * @returns The chunk, or undefined when the file is not a regular file.
  */
 function readFrom(path: string, saved: Checkpoint | undefined): Chunk | undefined {
-  if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) return undefined; // missing, a symlink or not a regular file
-  const fd = openSync(path, 'r');
+  const fd = openPlainFile(path);
+  if (fd === undefined) return undefined;
   try {
-    const { size, ino } = fstatSync(fd);
-    const all = Buffer.alloc(size);
-    readSync(fd, all, 0, size, 0);
-    const inode = String(ino);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return undefined;
+    const all = Buffer.alloc(stat.size);
+    readSync(fd, all, 0, stat.size, 0);
+    const inode = String(stat.ino);
     return { all, start: sameFile(saved, inode, all) ? (saved?.offset ?? 0) : 0, inode };
   } finally {
     closeSync(fd);
@@ -157,13 +182,15 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
  * @param db - The open database.
  * @param dir - The supervisor's audit directory; absent is not an error.
  * @returns The totals.
+ * @throws {Error} When the directory exists but cannot be read, so a permission problem is not mistaken for no events.
  */
 export function reconcileSupervisorAudit(db: Db, dir: string): ReconcileResult {
   let names: string[];
   try {
     names = readdirSync(dir).filter((name) => AUDIT_FILE.test(name)).sort();
-  } catch {
-    return { ingested: 0, duplicates: 0, rejected: 0 };
+  } catch (error) {
+    if (isErrno(error, ['ENOENT'])) return { ingested: 0, duplicates: 0, rejected: 0 }; // the supervisor has written nothing yet
+    throw error; // an unreadable directory must not look like an idle one
   }
   const total = { ingested: 0, duplicates: 0, rejected: 0 };
   for (const name of names) {

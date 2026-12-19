@@ -1,5 +1,5 @@
-import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { redactDetails } from './redact.ts';
 import type { ActivityEvent } from './events.ts';
 
@@ -45,20 +45,38 @@ function writeAll(fd: number, bytes: Buffer, write: WriteFn): void {
 }
 
 /**
+ * Flushes a directory so an entry created in it survives a power cut.
+ * @param dir - The directory.
+ */
+function syncDirectory(dir: string): void {
+  const fd = openSync(dir, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * Appends one event to the supervisor's append-only JSONL audit directory, so a supervisor event
  * is kept even when the API is down; the API reconciles the files when it returns (#21). One
  * supervisor process writes this directory, synchronously. The record goes in append mode and is
  * flushed; if an earlier crash left a final line without its newline, a newline is written first so
  * the new event is never joined to it (the reader rejects the broken line and keeps the new one).
- * A short write is completed or reported as an error, never acknowledged. `details` is redacted here too.
+ * A short write is completed or reported as an error, never acknowledged. When this call creates the
+ * monthly file (or the directory), the directory entry is flushed too, so an acknowledged first record
+ * of a month survives a power cut. `details` is redacted here too.
  * @param dir - The audit directory (created owner-only when absent).
  * @param event - The event; its `source` should be `supervisor`.
  * @param write - The write call; tests replace it to simulate short writes.
  */
 export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteFn = (fd, bytes) => writeSync(fd, bytes)): void {
+  const dirExisted = existsSync(dir);
   mkdirSync(dir, { recursive: true, mode: 0o750 });
   const safe: ActivityEvent = event.details === undefined ? event : { ...event, details: redactDetails(event.details) };
-  const fd = openSync(join(dir, spoolFileName(event.occurredAt)), 'a+', 0o640);
+  const file = join(dir, spoolFileName(event.occurredAt));
+  const fileExisted = existsSync(file);
+  const fd = openSync(file, 'a+', 0o640);
   try {
     const line = Buffer.from(`${JSON.stringify(safe)}\n`);
     writeAll(fd, hasUnfinishedTail(fd) ? Buffer.concat([Buffer.from('\n'), line]) : line, write);
@@ -66,4 +84,6 @@ export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteF
   } finally {
     closeSync(fd);
   }
+  if (!fileExisted) syncDirectory(dir);
+  if (!dirExisted) syncDirectory(dirname(dir));
 }

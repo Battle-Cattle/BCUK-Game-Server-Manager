@@ -38,6 +38,11 @@ describe('redactDetails', () => {
     expect(out).toMatchObject({ short: REDACTED, prose: 'a basic one' });
   });
 
+  it('redacts compound code names but keeps exit codes and key ids', () => {
+    const out = redactDetails({ recovery_code: 'a-b-c', recoveryCode: 'd', authCode: 'e', exitCode: 137, keyId: 'svc-1' });
+    expect(out).toEqual({ recovery_code: REDACTED, recoveryCode: REDACTED, authCode: REDACTED, exitCode: 137, keyId: 'svc-1' });
+  });
+
   it('cuts long strings and deep nesting and never mutates the input', () => {
     const input = { text: 'x'.repeat(5000), a: { b: { c: { d: { e: { f: { g: 'deep' } } } } } } };
     const out = JSON.stringify(redactDetails(input));
