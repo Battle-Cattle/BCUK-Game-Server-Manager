@@ -116,5 +116,5 @@ export function isValidActivityEvent(value: unknown): value is ActivityEvent {
  * @returns True when any array value has a hole.
  */
 function hasSparseArray(details: Readonly<Record<string, unknown>>): boolean {
-  return Object.values(details).some((entry) => Array.isArray(entry) && Object.keys(entry).length !== entry.length);
+  return Object.values(details).some((entry) => Array.isArray(entry) && Array.from({ length: entry.length }, (_, i) => i).some((i) => !Object.hasOwn(entry, i)));
 }
