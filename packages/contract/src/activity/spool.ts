@@ -81,21 +81,35 @@ function missingDirectories(dir: string): string[] {
 }
 
 /**
- * Notes the paths whose parent-directory entry this append must flush: every directory it creates, and
- * the directory and file when this process has not flushed them. Existence alone is no proof: an
- * earlier call may have created a path and then failed before the flush, and a restart forgets that.
+ * Notes the paths whose parent-directory entry this append must flush: every directory it creates,
+ * and the audit directory, its ancestors and the file when this process has not flushed them. Existence
+ * alone is no proof: an earlier call, or an earlier process that crashed or failed, may have created a
+ * path and not flushed it, and a restart forgets which.
  * @param dir - The audit directory.
  * @param file - The monthly file.
  */
 function markUnflushed(dir: string, file: string): void {
   for (const path of missingDirectories(dir)) unflushed.add(path);
-  for (const path of [dir, file]) if (!flushed.has(path)) unflushed.add(path);
+  if (!flushed.has(dir)) {
+    for (let up = dirname(dir); dirname(up) !== up; up = dirname(up)) unflushed.add(up);
+    unflushed.add(dir);
+  }
+  if (!flushed.has(file)) unflushed.add(file);
 }
 
-/** Flushes the parent directory of each marked path, keeping any whose flush fails marked. */
-function flushMarked(): void {
+/**
+ * Flushes the parent directory of each marked path. A failure leaves the path marked and is reported,
+ * except for a high ancestor this process may not read: that one is skipped, as it cannot be ours.
+ * @param dir - The audit directory; it and what is below it must flush.
+ */
+function flushMarked(dir: string): void {
   for (const path of unflushed) {
-    syncDirectory(dirname(path));
+    try {
+      syncDirectory(dirname(path));
+    } catch (error) {
+      const ours = path === dir || path.startsWith(`${dir}/`) || dirname(dir) === path;
+      if (ours || (error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
+    }
     unflushed.delete(path);
     flushed.add(path);
   }
@@ -128,5 +142,5 @@ export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteF
   } finally {
     closeSync(fd);
   }
-  flushMarked();
+  flushMarked(dir);
 }
