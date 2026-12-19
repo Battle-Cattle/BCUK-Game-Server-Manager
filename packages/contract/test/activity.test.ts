@@ -104,6 +104,17 @@ describe('per-event-type details schemas', () => {
     }
   });
 
+  it('refuses a sparse array in details and accepts a dense one', () => {
+    const fields: string[] = new Array<string>(1);
+    expect(isValidActivityEvent({ ...event, type: 'server.config_changed', details: { fields } })).toBe(false);
+    const permissions: string[] = new Array<string>(2);
+    permissions[1] = 'server:start';
+    const grant = { subjectId: '123456789', change: 'granted', permissions };
+    expect(isValidActivityEvent({ ...event, type: 'auth.grant_changed', details: grant })).toBe(false);
+    expect(isValidActivityEvent({ ...event, type: 'auth.grant_changed', details: { ...grant, permissions: ['server:start'] } })).toBe(true);
+    expect(isValidActivityEvent({ ...event, type: 'server.config_changed', details: { fields: ['motd'] } })).toBe(true);
+  });
+
   it('refuses a credential-shaped value in a text field', () => {
     for (const bad of [
       'Bearer abcdefgh12345678',

@@ -105,5 +105,16 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
  */
 export function isValidActivityEvent(value: unknown): value is ActivityEvent {
   if (!Value.Check(ActivityEventSchema, value)) return false;
-  return Value.Check(ACTIVITY_DETAILS_SCHEMAS[value.type], value.details ?? {});
+  const details = value.details ?? {};
+  return !hasSparseArray(details) && Value.Check(ACTIVITY_DETAILS_SCHEMAS[value.type], details);
+}
+
+/**
+ * True when a details value is an array with an unpopulated index. The schema check skips holes,
+ * but JSON writes them as `null`, so such an event would be stored outside its own schema.
+ * @param details - The event's details.
+ * @returns True when any array value has a hole.
+ */
+function hasSparseArray(details: Readonly<Record<string, unknown>>): boolean {
+  return Object.values(details).some((entry) => Array.isArray(entry) && Object.keys(entry).length !== entry.length);
 }
