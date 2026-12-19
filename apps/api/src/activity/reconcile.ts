@@ -71,8 +71,11 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
     read = undefined; // the file vanished between listing and reading
   }
   if (read === undefined) return { ingested: 0, duplicates: 0, rejected: 0 };
-  const consumed = read.bytes.lastIndexOf(0x0a) + 1; // bytes up to and including the last newline
+  const lastNewline: number = read.bytes.lastIndexOf(0x0a);
+  const consumed: number = lastNewline + 1; // bytes up to and including the last newline
   const complete = read.bytes.subarray(0, consumed).toString('utf8').trimEnd();
+  const start: number = read.start;
+  const nextOffset: number = start + consumed;
   const counts = { ingested: 0, duplicates: 0, rejected: 0 };
   db.transaction(() => {
     for (const line of complete === '' ? [] : complete.split('\n')) {
@@ -83,7 +86,7 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
     }
     db.prepare('INSERT INTO activity_ingest (file, byte_offset) VALUES (?, ?) ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset').run(
       file,
-      read.start + consumed,
+      nextOffset,
     );
   });
   return counts;

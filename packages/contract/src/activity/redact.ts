@@ -35,10 +35,11 @@ function redactString(text: string): string {
 function redactValue(value: unknown, depth: number): unknown {
   if (typeof value === 'string') return redactString(value);
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value !== 'object') return REDACTED; // a function, symbol, bigint or undefined has no honest JSON form
   if (depth >= MAX_DEPTH) return TRUNCATED;
-  if (Array.isArray(value)) return (value as unknown[]).slice(0, MAX_ENTRIES).map((item) => redactValue(item, depth + 1));
-  if (typeof value === 'object') return redactObject(value as Record<string, unknown>, depth);
-  return REDACTED; // a function, symbol, bigint or undefined has no honest JSON form
+  return Array.isArray(value)
+    ? (value as unknown[]).slice(0, MAX_ENTRIES).map((item) => redactValue(item, depth + 1))
+    : redactObject(value as Record<string, unknown>, depth);
 }
 
 /**
