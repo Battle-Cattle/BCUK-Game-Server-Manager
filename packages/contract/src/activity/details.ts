@@ -13,7 +13,7 @@ import { ActivityEventSchema, type ActivityEvent, type ActivityEventType } from 
  */
 
 /** A vendor token prefix (Stripe, GitHub, Slack, AWS, JWT): never part of an identifier of any kind. */
-const NO_VENDOR_TOKEN = '(?!.*(?:(?:sk|pk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{8}|eyJ))';
+const NO_VENDOR_TOKEN = '(?!.*(?:(?:sk|pk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abprs]-|glpat-|(?:^|[._:-])sk-|AKIA[0-9A-Z]{8}|eyJ))';
 /** An unbroken run of 24 or more letters and digits, which real names with separators do not have but a token does. */
 const NO_LONG_RUN = '(?!.*[A-Za-z0-9]{24})';
 /** A short name: a permission, config field or key id. No spaces, so prose does not fit, and nothing credential-shaped. */

@@ -113,12 +113,16 @@ describe('per-event-type details schemas', () => {
       'sk_live_short',
       'ghp_short',
       'xoxb-short',
+      'sk-short',
+      'key.sk-short',
+      'glpat-short',
       'AKIAABCDEFGH',
       'eyJshort',
       'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
     ]) {
       expect(isValidActivityEvent({ ...event, type: 'auth.service_key_used', details: { keyId: bad } })).toBe(false);
     }
+    expect(isValidActivityEvent({ ...event, type: 'auth.service_key_used', details: { keyId: 'task-key' } })).toBe(true);
     expect(isValidActivityEvent({ ...event, type: 'server.created', details: { adapter: 'minecraft-java', launchDefinitionId: 'a token here' } })).toBe(false);
     expect(isValidActivityEvent({ ...event, type: 'auth.sign_in_failed', details: { reason: 'Bearer abcdefgh12345678' } })).toBe(false);
   });
