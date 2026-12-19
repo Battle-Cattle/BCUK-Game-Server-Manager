@@ -13,3 +13,4 @@ export {
 export { createLogger, type Logger } from './logger.ts';
 export { EXIT_CONFIG, startService } from './service.ts';
 export { Secret, readCredential } from './secret.ts';
+export { appendAuditLine, spoolFileName } from '../activity/spool.ts';

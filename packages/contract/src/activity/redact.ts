@@ -1,0 +1,65 @@
+/** The text that replaces a secret-like value. */
+export const REDACTED = '[redacted]';
+
+/** Marks a value dropped because it was too large or too deep to keep. */
+export const TRUNCATED = '[truncated]';
+
+/** Key names that hold secrets, matched anywhere in the name and ignoring case (`apiKey`, `x-auth-token`). */
+const SECRET_KEY = /secret|token|password|passwd|passphrase|authorization|cookie|credential|api[-_]?key|private[-_]?key|session[-_]?id|\bcode\b|\bkey\b/i;
+
+/** Text that looks like a credential whatever key holds it: a bearer or basic header value. */
+const SECRET_TEXT = /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+
+const MAX_DEPTH = 6;
+const MAX_STRING = 1000;
+const MAX_ENTRIES = 50;
+
+/**
+ * Redacts one string: credential-looking text is replaced and long text is cut.
+ * @param text - The string.
+ * @returns The safe string.
+ */
+function redactString(text: string): string {
+  const cleaned = text.replace(SECRET_TEXT, REDACTED);
+  return cleaned.length > MAX_STRING ? `${cleaned.slice(0, MAX_STRING)}${TRUNCATED}` : cleaned;
+}
+
+/**
+ * Redacts one value: secret-named keys lose their value, credential-looking strings are replaced,
+ * and anything deeper or longer than the limits is cut, so a payload cannot smuggle a secret in
+ * nesting or bulk. Never throws and never mutates its input.
+ * @param value - Any JSON-like value.
+ * @param depth - How deep this value sits.
+ * @returns A copy that is safe to store.
+ */
+function redactValue(value: unknown, depth: number): unknown {
+  if (typeof value === 'string') return redactString(value);
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (depth >= MAX_DEPTH) return TRUNCATED;
+  if (Array.isArray(value)) return (value as unknown[]).slice(0, MAX_ENTRIES).map((item) => redactValue(item, depth + 1));
+  if (typeof value === 'object') return redactObject(value as Record<string, unknown>, depth);
+  return REDACTED; // a function, symbol, bigint or undefined has no honest JSON form
+}
+
+/**
+ * Redacts the entries of an object.
+ * @param record - The object.
+ * @param depth - How deep this object sits.
+ * @returns A new object.
+ */
+function redactObject(record: Record<string, unknown>, depth: number): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record).slice(0, MAX_ENTRIES)) {
+    out[key] = SECRET_KEY.test(key) ? REDACTED : redactValue(value, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Makes an event's `details` safe to store (spec 18: secrets never appear in events).
+ * @param details - The details a recorder supplied.
+ * @returns A redacted copy.
+ */
+export function redactDetails(details: Record<string, unknown>): Record<string, unknown> {
+  return redactObject(details, 0);
+}

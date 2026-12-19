@@ -13,6 +13,7 @@ World files, server installs, game logs and backup archives are **never** stored
 | `config-schemas.ts` | Per-adapter versioned configuration schemas (TypeBox) with an upgrade step between versions, so one game's shape is not forced on another (spec 17). |
 | `adapter-metadata.ts` | Reads and writes `adapter_metadata`. Reads (`listAdapterMetadata`) validate every record against its adapter's schema and return it at the newest version, so a caller never receives data the registry rejects; `upgradeAdapterMetadata` writes the upgraded records back in one transaction at startup. |
 | `../registry/` | The server registry (#19): `registry.ts` (create, read, update, list, delete, and the two lifecycle setters), `paths.ts` (canonicalisation and overlap), `types.ts` (schemas, record, `RegistryError`). |
+| `../activity/` | The activity and audit log (#21): `log.ts` (`recordEvent`, `listEvents`) and `reconcile.ts` (`reconcileSupervisorAudit`). |
 | `index.ts` | `openManagerDatabase(dataDir)`: open and migrate. |
 
 Migration files are never edited once merged: a change is a new file. The release artifact carries `migrations/` beside `dist/`.
@@ -47,6 +48,18 @@ One row per server instance (spec 6). `id` is a lower-case slug. `install_dir`, 
 ### `server_ports` (0002)
 
 `(server_id, name)` is the key and `(protocol, port)` is unique across the host, so a port conflict is refused by the database as well as by the registry. Rows go with their server (`ON DELETE CASCADE`). Deleting a server removes only these records, never game files.
+
+### `activity_events` (0003)
+
+The append-only activity and audit log (spec 11 and 18; ADR 0003 section 11). One row per event: `seq` (order), `id` (the recorder's UUID, unique, so an event ingested twice is stored once), `occurred_at`, `recorded_at`, `source` (`api` or `supervisor`), `type` (the closed catalogue `ACTIVITY_EVENT_TYPES` in the contract: server created, imported, deleted, start, stop, restart, crash, forced termination, configuration change, installation failure, and the authentication and authorisation events), `server_id` (no foreign key: history outlives the server), the actor (`actor_type` `user`, `service`, `recovery` or `system`; `actor_id` a Discord id, key id or process name; `via` `browser` or `bot`), `outcome` (`success`, `failure`, `denied`), `request_id` and `details` (JSON). Triggers refuse every `UPDATE` and `DELETE`; retention is a later migration that replaces the delete trigger on purpose. `details` is redacted before it is stored (secret-named keys, bearer text, depth and size limits), so a secret never reaches the table. Later parts add backup, restore, update and inactivity types with the code that records them.
+
+### `activity_ingest` (0003)
+
+How many bytes of each supervisor audit file have been ingested, so reconciliation reads only new complete lines.
+
+## Supervisor events while the API is down
+
+The supervisor writes each event with `appendAuditLine` (`@gsm/contract/runtime`) to `audit/YYYY-MM.jsonl` in its own directory (ADR 0002 D3): one `O_APPEND` write, flushed, redacted. The API calls `reconcileSupervisorAudit(db, dir)` at start and on a timer: it reads only regular files named `YYYY-MM.jsonl`, ingests complete lines in one transaction per file, forces `source` to `supervisor`, skips invalid lines (counted, never echoed), leaves a half-written last line for the next pass and de-duplicates by event id, so a replay, a truncated or a replaced file stores nothing twice. Wiring it to the configured directory and a timer is part of #22.
 
 ## Versioned configuration
 

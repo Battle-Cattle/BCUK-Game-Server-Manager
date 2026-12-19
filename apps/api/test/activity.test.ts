@@ -1,0 +1,152 @@
+import { appendFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendAuditLine } from '@gsm/contract/runtime';
+import type { ActivityEvent } from '@gsm/contract';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ActivityError, listEvents, recordEvent, reconcileSupervisorAudit } from '../src/activity/index.ts';
+import type { Db } from '../src/db/database.ts';
+import { openManagerDatabase } from '../src/db/index.ts';
+
+let dir: string;
+let db: Db;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'gsm-activity-'));
+  db = openManagerDatabase(join(dir, 'data'));
+});
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * Builds a supervisor event.
+ * @param n - A number that makes the id unique.
+ * @param type - The event type.
+ * @returns The event.
+ */
+function supervisorEvent(n: number, type: ActivityEvent['type'] = 'server.start'): ActivityEvent {
+  return {
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    occurredAt: `2026-12-19T10:00:0${String(n)}.000Z`,
+    source: 'supervisor',
+    type,
+    serverId: 'alpha',
+    actor: { type: 'system', id: 'supervisor' },
+    outcome: 'success',
+  };
+}
+
+describe('recordEvent and listEvents', () => {
+  it('records the actor, server, outcome and request id, newest first', () => {
+    recordEvent(db, { type: 'server.created', serverId: 'alpha', actor: { type: 'user', id: '123', via: 'browser' }, outcome: 'success', requestId: 'req-1' });
+    recordEvent(db, { type: 'auth.permission_denied', actor: { type: 'service', id: 'key-1', via: 'bot' }, outcome: 'denied' });
+    const [latest, first] = listEvents(db);
+    expect(latest?.type).toBe('auth.permission_denied');
+    expect(latest?.actor).toEqual({ type: 'service', id: 'key-1', via: 'bot' });
+    expect(first).toMatchObject({ type: 'server.created', serverId: 'alpha', requestId: 'req-1', source: 'api', outcome: 'success' });
+    expect(first?.actor).toEqual({ type: 'user', id: '123', via: 'browser' });
+  });
+
+  it('survives a restart of the database', () => {
+    recordEvent(db, { type: 'server.start', serverId: 'alpha', actor: { type: 'user', id: '1' }, outcome: 'success' });
+    db.close();
+    db = openManagerDatabase(join(dir, 'data'));
+    expect(listEvents(db).map((event) => event.type)).toEqual(['server.start']);
+  });
+
+  it('filters by server and type and pages backwards', () => {
+    for (const serverId of ['alpha', 'beta', 'alpha']) recordEvent(db, { type: 'server.stop', serverId, actor: { type: 'system', id: 'scheduler' }, outcome: 'success' });
+    expect(listEvents(db, { serverId: 'alpha' })).toHaveLength(2);
+    expect(listEvents(db, { type: 'server.start' })).toHaveLength(0);
+    const [newest] = listEvents(db, { limit: 1 });
+    expect(listEvents(db, { beforeSeq: newest?.seq ?? 0 })).toHaveLength(2);
+  });
+
+  it('stores no secret from details', () => {
+    recordEvent(db, { type: 'auth.sign_in_failed', actor: { type: 'user' }, outcome: 'failure', details: { code: 'oauth-code', password: 'hunter2', reason: 'Bearer abcdefgh12345678' } });
+    const stored = JSON.stringify(listEvents(db));
+    expect(stored).not.toContain('oauth-code');
+    expect(stored).not.toContain('hunter2');
+    expect(stored).not.toContain('abcdefgh12345678');
+  });
+
+  it('refuses an invalid event without echoing it', () => {
+    expect(() => recordEvent(db, { type: 'server.start', serverId: 'Bad Id!', actor: { type: 'user' }, outcome: 'success' })).toThrow(ActivityError);
+  });
+
+  it('records a repeated id once', () => {
+    const input = { id: '00000000-0000-4000-8000-0000000000aa', type: 'server.stop', actor: { type: 'user' }, outcome: 'success' } as const;
+    recordEvent(db, input);
+    recordEvent(db, input);
+    expect(listEvents(db)).toHaveLength(1);
+  });
+
+  it('is append-only: rows cannot be updated or deleted', () => {
+    recordEvent(db, { type: 'server.stop', actor: { type: 'user' }, outcome: 'success' });
+    expect(() => {
+      db.exec("UPDATE activity_events SET outcome = 'failure'");
+    }).toThrow(/append-only/);
+    expect(() => {
+      db.exec('DELETE FROM activity_events');
+    }).toThrow(/append-only/);
+  });
+});
+
+describe('reconcileSupervisorAudit', () => {
+  it('shows events written while the API was offline once it reconnects, and not twice', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    appendAuditLine(audit, supervisorEvent(2, 'server.crash'));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 2, duplicates: 0, rejected: 0 });
+    expect(listEvents(db).map((event) => event.source)).toEqual(['supervisor', 'supervisor']);
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 0, duplicates: 0, rejected: 0 });
+    appendAuditLine(audit, supervisorEvent(3));
+    expect(reconcileSupervisorAudit(db, audit).ingested).toBe(1);
+    expect(listEvents(db)).toHaveLength(3);
+  });
+
+  it('skips invalid lines, leaves a half-written last line for later and cannot claim to be the API', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    const file = join(audit, '2026-12.jsonl');
+    appendFileSync(file, 'not json\n');
+    appendFileSync(file, `${JSON.stringify({ ...supervisorEvent(2), source: 'api' })}\n`);
+    const partial = JSON.stringify(supervisorEvent(3));
+    appendFileSync(file, partial.slice(0, 20));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 2, duplicates: 0, rejected: 1 });
+    expect(listEvents(db).every((event) => event.source === 'supervisor')).toBe(true);
+    appendFileSync(file, `${partial.slice(20)}\n`);
+    expect(reconcileSupervisorAudit(db, audit).ingested).toBe(1);
+  });
+
+  it('re-reads a replaced file without duplicating, and ignores a missing directory and a symlink', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    appendAuditLine(audit, supervisorEvent(2));
+    reconcileSupervisorAudit(db, audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), `${JSON.stringify(supervisorEvent(1))}\n`);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 0, duplicates: 1 });
+    writeFileSync(join(dir, 'outside.jsonl'), `${JSON.stringify(supervisorEvent(9))}\n`);
+    symlinkSync(join(dir, 'outside.jsonl'), join(audit, '2027-01.jsonl'));
+    expect(reconcileSupervisorAudit(db, audit).ingested).toBe(0);
+    expect(reconcileSupervisorAudit(db, join(dir, 'none'))).toEqual({ ingested: 0, duplicates: 0, rejected: 0 });
+  });
+
+  it('redacts secrets in supervisor lines written by a careless writer', () => {
+    const audit = join(dir, 'audit');
+    appendFileSyncRaw(audit, { ...supervisorEvent(1), details: { token: 'leaky-token' } });
+    reconcileSupervisorAudit(db, audit);
+    expect(JSON.stringify(listEvents(db))).not.toContain('leaky-token');
+  });
+});
+
+/**
+ * Writes an event line with no redaction, as a faulty writer might.
+ * @param audit - The audit directory.
+ * @param event - The event.
+ */
+function appendFileSyncRaw(audit: string, event: ActivityEvent): void {
+  appendAuditLine(audit, { ...event, details: undefined });
+  appendFileSync(join(audit, '2026-12.jsonl'), `${JSON.stringify({ ...event, id: '00000000-0000-4000-8000-0000000000bb' })}\n`);
+}
