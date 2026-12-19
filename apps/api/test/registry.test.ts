@@ -8,7 +8,7 @@ import type { Db } from '../src/db/database.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { canonicalDirectory, pathsOverlap } from '../src/registry/paths.ts';
-import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer } from '../src/registry/registry.ts';
+import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer, verifyServerDirectories } from '../src/registry/registry.ts';
 import { RegistryError, type NewServer } from '../src/registry/types.ts';
 
 let dir: string;
@@ -309,5 +309,39 @@ describe('directory canonicalisation', () => {
     expect(pathsOverlap('/a', '/a/b')).toBe(true);
     expect(pathsOverlap('/a/b', '/a/bc')).toBe(false);
     expect(pathsOverlap('/a/..x', '/a')).toBe(true);
+  });
+});
+
+describe('verifyServerDirectories (#98)', () => {
+  it('returns the record when every directory still matches its registration', () => {
+    createServer(db, schemas, input('a', 25565));
+    expect(verifyServerDirectories(db, schemas, 'a').installDir).toBe(join(dir, 'a'));
+  });
+
+  it('refuses an unknown server', () => {
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'nope'))).toBe('not_found');
+  });
+
+  it('refuses a directory replaced by a symlink to another server directory', () => {
+    createServer(db, schemas, input('a', 25565));
+    createServer(db, schemas, input('b', 25566));
+    rmSync(join(dir, 'a'), { recursive: true });
+    symlinkSync(join(dir, 'b'), join(dir, 'a'));
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'a'))).toBe('directory_changed');
+  });
+
+  it('refuses a working directory that was repointed, and one that was removed', () => {
+    createServer(db, schemas, input('a', 25565, { workingDir: join(dir, 'a') }));
+    createServer(db, schemas, input('b', 25566));
+    expect(verifyServerDirectories(db, schemas, 'a').workingDir).toBe(join(dir, 'a'));
+    rmSync(join(dir, 'a'), { recursive: true });
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'a'))).toBe('directory_changed');
+  });
+
+  it('refuses a directory another server now claims', () => {
+    createServer(db, schemas, input('a', 25565));
+    createServer(db, schemas, input('b', 25566));
+    db.prepare('UPDATE servers SET data_dir = ? WHERE id = ?').run(join(dir, 'a'), 'b');
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'a'))).toBe('directory_changed');
   });
 });

@@ -103,6 +103,7 @@ export type RegistryErrorCode =
   | 'invalid'
   | 'duplicate_id'
   | 'directory_overlap'
+  | 'directory_changed'
   | 'port_conflict'
   | 'not_found'
   | 'confirmation_required';
