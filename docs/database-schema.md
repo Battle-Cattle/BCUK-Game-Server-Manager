@@ -8,7 +8,7 @@ World files, server installs, game logs and backup archives are **never** stored
 
 | Module | Role |
 | --- | --- |
-| `database.ts` | The one module that touches the driver (`node:sqlite`): `prepare`, `exec`, `transaction`, `close`. WAL, `foreign_keys = ON`, a 5 s busy timeout, `synchronous = FULL`. Transactions use `BEGIN IMMEDIATE`. |
+| `database.ts` | The one module that touches the driver (`node:sqlite`): `prepare`, `exec`, `transaction`, `close`. WAL, `foreign_keys = ON`, `recursive_triggers = ON` (so `INSERT OR REPLACE` cannot delete a row past the activity log's delete trigger), a 5 s busy timeout, `synchronous = FULL`. Transactions use `BEGIN IMMEDIATE`. |
 | `migrate.ts` | Applies `apps/api/migrations/NNNN_description.sql` in order, each in one transaction, recording a SHA-256 checksum in `schema_migrations`. Startup **fails** (`MigrationError`) if an applied file changed or went missing, a name is malformed or a number is skipped. |
 | `config-schemas.ts` | Per-adapter versioned configuration schemas (TypeBox) with an upgrade step between versions, so one game's shape is not forced on another (spec 17). |
 | `adapter-metadata.ts` | Reads and writes `adapter_metadata`. Reads (`listAdapterMetadata`) validate every record against its adapter's schema and return it at the newest version, so a caller never receives data the registry rejects; `upgradeAdapterMetadata` writes the upgraded records back in one transaction at startup. |

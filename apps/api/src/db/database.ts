@@ -28,14 +28,15 @@ const BUSY_TIMEOUT_MS = 5000;
 
 /**
  * Opens (creating when absent) the manager database with the ADR 0001 D8 settings: WAL,
- * foreign keys on, a busy timeout and `synchronous = FULL`.
+ * foreign keys on, a busy timeout and `synchronous = FULL`. `recursive_triggers` is on so that an
+ * `INSERT OR REPLACE` cannot delete a row past a delete trigger (the activity log's append-only guard).
  * @param path - The database file, or `:memory:` in a test.
  * @returns The open database.
  */
 export function openDatabase(path: string): Db {
   const raw = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   try {
-    raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;');
+    raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA synchronous = FULL;');
   } catch (error) {
     raw.close(); // do not leak the connection when another process holds the lock
     throw error;

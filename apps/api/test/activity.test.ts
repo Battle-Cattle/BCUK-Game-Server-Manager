@@ -92,6 +92,18 @@ describe('recordEvent and listEvents', () => {
       db.exec('DELETE FROM activity_events');
     }).toThrow(/append-only/);
   });
+
+  it('keeps the original row when a replacement insert reuses an event id', () => {
+    const id = recordEvent(db, { type: 'server.stop', actor: { type: 'user' }, outcome: 'success' });
+    const before = listEvents(db);
+    expect(() => {
+      db.exec(
+        `INSERT OR REPLACE INTO activity_events (id, occurred_at, recorded_at, source, type, actor_type, outcome)
+         VALUES ('${id}', '2026-12-19T10:00:00.000Z', '2026-12-19T10:00:00.000Z', 'api', 'server.start', 'user', 'failure')`,
+      );
+    }).toThrow(/append-only/);
+    expect(listEvents(db)).toEqual(before);
+  });
 });
 
 describe('reconcileSupervisorAudit', () => {
