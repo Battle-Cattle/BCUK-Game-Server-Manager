@@ -93,11 +93,16 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
  * @param db - The open database.
  * @param id - The server being checked, whose own row is skipped.
  * @param mine - The canonical install and data directories to test.
+ * @param skipDrifted - Ignore a peer directory that no longer resolves to its stored path. Use-time
+ * verification sets it: such a peer is refused at its own verification, and its drift must not block a healthy server.
  * @returns True when one overlaps another server's.
  */
-function overlapsOthers(db: Db, id: string, mine: readonly string[]): boolean {
+function overlapsOthers(db: Db, id: string, mine: readonly string[], skipDrifted = false): boolean {
   const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
-  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].map((dir) => canonicalDirectory(dir) ?? dir));
+  const stored = others.flatMap((other) => [other.install_dir, other.data_dir]);
+  const theirs = skipDrifted
+    ? stored.filter((dir) => canonicalDirectory(dir) === dir)
+    : stored.map((dir) => canonicalDirectory(dir) ?? dir);
   return mine.some((dir) => theirs.some((other) => pathsOverlap(dir, other)));
 }
 
@@ -365,7 +370,7 @@ export function verifyServerDirectories(db: Db, schemas: ConfigSchemaRegistry, i
   for (const dir of [record.installDir, record.dataDir, record.workingDir]) {
     if (canonicalDirectory(dir) !== dir) throw new RegistryError('directory_changed', 'a registered directory no longer resolves to its registered path');
   }
-  if (overlapsOthers(db, id, [record.installDir, record.dataDir])) {
+  if (overlapsOthers(db, id, [record.installDir, record.dataDir], true)) {
     throw new RegistryError('directory_changed', 'a registered directory is now claimed by another server');
   }
   return record;

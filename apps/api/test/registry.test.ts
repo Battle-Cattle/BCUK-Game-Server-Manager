@@ -344,4 +344,13 @@ describe('verifyServerDirectories (#98)', () => {
     db.prepare('UPDATE servers SET data_dir = ? WHERE id = ?').run(join(dir, 'a'), 'b');
     expect(codeOf(() => verifyServerDirectories(db, schemas, 'a'))).toBe('directory_changed');
   });
+
+  it('is not blocked by a peer whose own directory was repointed, which that peer fails on its own', () => {
+    createServer(db, schemas, input('a', 25565));
+    createServer(db, schemas, input('b', 25566));
+    rmSync(join(dir, 'b'), { recursive: true });
+    symlinkSync(join(dir, 'a'), join(dir, 'b'));
+    expect(verifyServerDirectories(db, schemas, 'a').id).toBe('a');
+    expect(codeOf(() => verifyServerDirectories(db, schemas, 'b'))).toBe('directory_changed');
+  });
 });
