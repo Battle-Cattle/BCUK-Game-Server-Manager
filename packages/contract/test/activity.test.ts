@@ -109,6 +109,7 @@ describe('per-event-type details schemas', () => {
     expect(isValidActivityEvent({ ...event, type: 'server.config_changed', details: { fields } })).toBe(false);
     const masked = Object.assign(new Array<string>(1), { extra: 'x' });
     expect(isValidActivityEvent({ ...event, type: 'server.config_changed', details: { fields: masked } })).toBe(false);
+    expect(isValidActivityEvent({ ...event, type: 'server.config_changed', details: { fields: new Array<string>(1_000_000_000) } })).toBe(false);
     const permissions: string[] = new Array<string>(2);
     permissions[1] = 'server:start';
     const grant = { subjectId: '123456789', change: 'granted', permissions };

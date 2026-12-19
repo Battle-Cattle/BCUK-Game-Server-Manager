@@ -106,7 +106,10 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
 export function isValidActivityEvent(value: unknown): value is ActivityEvent {
   if (!Value.Check(ActivityEventSchema, value)) return false;
   const details = value.details ?? {};
-  return !hasSparseArray(details) && Value.Check(ACTIVITY_DETAILS_SCHEMAS[value.type], details);
+  // Lengths are bounded first: the schema walk and the hole scan both visit every index, so a
+  // huge sparse array must be refused before either runs.
+  if (hasOversizedArray(details)) return false;
+  return Value.Check(ACTIVITY_DETAILS_SCHEMAS[value.type], details) && !hasSparseArray(details);
 }
 
 /**
@@ -116,5 +119,26 @@ export function isValidActivityEvent(value: unknown): value is ActivityEvent {
  * @returns True when any array value has a hole.
  */
 function hasSparseArray(details: Readonly<Record<string, unknown>>): boolean {
-  return Object.values(details).some((entry) => Array.isArray(entry) && Array.from({ length: entry.length }, (_, i) => i).some((i) => !Object.hasOwn(entry, i)));
+  return Object.values(details).some((entry) => Array.isArray(entry) && hasHole(entry));
+}
+
+/**
+ * True when a details value is an array longer than any schema allows. Checked by length alone.
+ * @param details - The event's details.
+ * @returns True when any array value exceeds `MAX_DETAILS_ENTRIES`.
+ */
+function hasOversizedArray(details: Readonly<Record<string, unknown>>): boolean {
+  return Object.values(details).some((entry) => Array.isArray(entry) && entry.length > MAX_DETAILS_ENTRIES);
+}
+
+/**
+ * True when an array has an index below its length that is not an own property.
+ * @param entry - The array to scan.
+ * @returns True when any index is a hole.
+ */
+function hasHole(entry: readonly unknown[]): boolean {
+  for (let i = 0; i < entry.length; i++) {
+    if (!Object.hasOwn(entry, i)) return true;
+  }
+  return false;
 }
