@@ -87,20 +87,34 @@ function resolve(input: NewServer, schemas: ConfigSchemaRegistry): Resolved {
 }
 
 /**
+ * Whether any of a server's install or data directories is, or lies inside or around, another server's.
+ * Stored paths of the others are resolved again: a symlink made since may now alias them (one that
+ * no longer resolves is compared as stored).
+ * @param db - The open database.
+ * @param id - The server being checked, whose own row is skipped.
+ * @param mine - The canonical install and data directories to test.
+ * @param skipDrifted - Compare each peer directory by where it resolves now, and ignore one that no longer
+ * resolves at all. Use-time verification sets it: a peer repointed elsewhere cannot block a healthy server, one
+ * repointed into this server's directories still overlaps, and an unresolvable one is refused at its own verification.
+ * @returns True when one overlaps another server's.
+ */
+function overlapsOthers(db: Db, id: string, mine: readonly string[], skipDrifted = false): boolean {
+  const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
+  const stored = others.flatMap((other) => [other.install_dir, other.data_dir]);
+  const theirs = skipDrifted
+    ? stored.flatMap((dir) => canonicalDirectory(dir) ?? [])
+    : stored.map((dir) => canonicalDirectory(dir) ?? dir);
+  return mine.some((dir) => theirs.some((other) => pathsOverlap(dir, other)));
+}
+
+/**
  * Refuses a server whose install or data directory is, or lies inside or around, another server's.
  * @param db - The open database.
  * @param server - The server being stored.
  */
 function checkDirectories(db: Db, server: Resolved): void {
-  const others = db.prepare('SELECT install_dir, data_dir FROM servers WHERE id <> ?').all(server.id) as unknown as Pick<ServerRow, 'install_dir' | 'data_dir'>[];
-  // Stored paths are resolved again: a symlink made since may now alias them (one that no longer resolves is compared as stored).
-  const theirs = others.flatMap((other) => [other.install_dir, other.data_dir].map((dir) => canonicalDirectory(dir) ?? dir));
-  for (const mine of [server.installDir, server.dataDir]) {
-    for (const other of theirs) {
-      if (pathsOverlap(mine, other)) {
-        throw new RegistryError('directory_overlap', 'an install or data directory overlaps another server');
-      }
-    }
+  if (overlapsOthers(db, server.id, [server.installDir, server.dataDir])) {
+    throw new RegistryError('directory_overlap', 'an install or data directory overlaps another server');
   }
 }
 
@@ -331,4 +345,34 @@ export function deleteServer(db: Db, id: string, confirm: string): void {
   if (confirm !== id) throw new RegistryError('confirmation_required', 'deleting a server needs its id as confirmation');
   const result = db.prepare('DELETE FROM servers WHERE id = ?').run(id);
   if (result.changes === 0) throw new RegistryError('not_found', `server "${id}" does not exist`);
+}
+
+/**
+ * Re-establishes a registered server's directory identity immediately before use (#98). Registration
+ * proves only that the directories were distinct then; a writer able to change a path can alias it
+ * afterwards. Every consumer that launches, writes, backs up or deletes under a registered
+ * directory calls this first and uses the returned record's paths, never an earlier read. Each
+ * install, data and working directory is resolved again by the operating system and must still equal
+ * its registration, and the install and data directories must not overlap another server's.
+ *
+ * This narrows the window between check and use but cannot close it: a consumer opens the verified
+ * path promptly and keeps its own file handles (or `openat`-style access) where it can.
+ * @param db - The open database.
+ * @param schemas - The adapters' versioned schemas.
+ * @param id - The server.
+ * @returns The record read now, whose directories were verified just before it was returned.
+ * @throws {RegistryError} `not_found` for an unknown server; `directory_changed` when a directory no
+ * longer resolves to its registered path or is now claimed by another server.
+ */
+export function verifyServerDirectories(db: Db, schemas: ConfigSchemaRegistry, id: string): ServerRecord {
+  const row = findRow(db, id);
+  if (!row) throw new RegistryError('not_found', `server "${id}" does not exist`);
+  const record = toRecord(schemas, row, true);
+  for (const dir of [record.installDir, record.dataDir, record.workingDir]) {
+    if (canonicalDirectory(dir) !== dir) throw new RegistryError('directory_changed', 'a registered directory no longer resolves to its registered path');
+  }
+  if (overlapsOthers(db, id, [record.installDir, record.dataDir], true)) {
+    throw new RegistryError('directory_changed', 'a registered directory is now claimed by another server');
+  }
+  return record;
 }
