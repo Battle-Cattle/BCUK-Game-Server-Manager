@@ -1,3 +1,4 @@
+import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
 /** The only module that touches the database driver, so it can be swapped in one place (ADR 0001 D8). */
@@ -30,10 +31,13 @@ const BUSY_TIMEOUT_MS = 5000;
  * Opens (creating when absent) the manager database with the ADR 0001 D8 settings: WAL,
  * foreign keys on, a busy timeout and `synchronous = FULL`. `recursive_triggers` is on so that an
  * `INSERT OR REPLACE` cannot delete a row past a delete trigger (the activity log's append-only guard).
- * @param path - The database file, or `:memory:` in a test.
+ * @param path - The database file (created owner-only when absent), or `:memory:` in a test.
  * @returns The open database.
  */
 export function openDatabase(path: string): Db {
+  // Create the file owner-only first: SQLite gives its -wal and -shm files the main file's mode, and the
+  // activity quarantine keeps raw refused lines. An existing file keeps its mode.
+  if (path !== ':memory:') closeSync(openSync(path, 'a', 0o600));
   const raw = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   try {
     raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA synchronous = FULL;');

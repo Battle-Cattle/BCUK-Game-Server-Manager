@@ -42,7 +42,7 @@ export interface ReplayResult {
  * @returns The line and byte counts.
  */
 export function quarantineStatus(db: Db): QuarantineStatus {
-  const row = db.prepare('SELECT count(*) AS lines, coalesce(sum(length(CAST(line AS BLOB))), 0) AS bytes FROM activity_quarantine').get() as {
+  const row = db.prepare('SELECT count(*) AS lines, coalesce(sum(length(line)), 0) AS bytes FROM activity_quarantine').get() as {
     lines: number;
     bytes: number;
   };
@@ -54,15 +54,15 @@ export function quarantineStatus(db: Db): QuarantineStatus {
  * kept, and a line already kept is not kept twice.
  * @param db - The open database.
  * @param file - The audit file it came from.
- * @param line - The refused line.
+ * @param line - The refused line's original bytes.
  * @throws {QuarantineFullError} When keeping it would pass the row or byte bound.
  */
-export function quarantineLine(db: Db, file: string, line: string): void {
-  if (line.trim() === '') return;
+export function quarantineLine(db: Db, file: string, line: Buffer): void {
+  if (line.toString('latin1').trim() === '') return;
   const hash = createHash('sha256').update(line).digest('hex');
   if (db.prepare('SELECT 1 FROM activity_quarantine WHERE line_hash = ?').get(hash) !== undefined) return;
   const held = quarantineStatus(db);
-  const size: number = Buffer.byteLength(line);
+  const size: number = line.length;
   if (held.lines >= MAX_QUARANTINED_LINES || held.bytes + size > MAX_QUARANTINED_BYTES) throw new QuarantineFullError();
   db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run(hash, file, line, new Date().toISOString());
 }
@@ -74,12 +74,12 @@ export function quarantineLine(db: Db, file: string, line: string): void {
  * @returns What was replayed and what remains.
  */
 export function replayQuarantine(db: Db): ReplayResult {
-  const rows = db.prepare('SELECT line_hash, line FROM activity_quarantine ORDER BY quarantined_at, line_hash').all() as { line_hash: string; line: string }[];
+  const rows = db.prepare('SELECT line_hash, line FROM activity_quarantine ORDER BY quarantined_at, line_hash').all() as { line_hash: string; line: Uint8Array }[];
   let replayed = 0;
   let duplicates = 0;
   db.transaction(() => {
     for (const row of rows) {
-      const event = parseLine(row.line);
+      const event = parseLine(Buffer.from(row.line));
       if (event === undefined) continue;
       if (storeEvent(db, event)) replayed += 1;
       else duplicates += 1;

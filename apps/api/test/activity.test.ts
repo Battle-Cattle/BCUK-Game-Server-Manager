@@ -272,7 +272,7 @@ describe('the audit quarantine', () => {
     expect(quarantineStatus(db)).toEqual({ lines: 1, bytes: Buffer.byteLength(refused) });
     expect(reconcileSupervisorAudit(db, audit).rejected).toBe(0); // the checkpoint moved on
     expect(replayQuarantine(db)).toEqual({ replayed: 0, duplicates: 0, remaining: 1 }); // this reader still refuses it
-    db.prepare('UPDATE activity_quarantine SET line = ?').run(JSON.stringify(supervisorEvent(1)));
+    db.prepare('UPDATE activity_quarantine SET line = ?').run(Buffer.from(JSON.stringify(supervisorEvent(1))));
     expect(replayQuarantine(db)).toEqual({ replayed: 1, duplicates: 0, remaining: 0 });
     expect(listEvents(db)).toHaveLength(1);
     expect(quarantineStatus(db).lines).toBe(0);
@@ -286,10 +286,11 @@ describe('the audit quarantine', () => {
     reconcileSupervisorAudit(db, audit);
     rmSync(file);
     writeFileSync(file, 'not json\n');
-    reconcileSupervisorAudit(db, audit);
+    db.exec('DELETE FROM activity_ingest'); // force a re-read whatever the file system does with inodes
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ rejected: 1 });
     expect(quarantineStatus(db).lines).toBe(1);
     const insert = db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)');
-    for (let n = 0; n < MAX_QUARANTINED_LINES - 1; n += 1) insert.run(`h${String(n)}`, 'f', 'x', 't');
+    for (let n = 0; n < MAX_QUARANTINED_LINES - 1; n += 1) insert.run(`h${String(n)}`, 'f', Buffer.from('x'), 't');
     appendFileSync(file, 'another bad line\n');
     expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ failedFiles: ['2026-12.jsonl'] });
     expect(new QuarantineFullError().code).toBe('quarantine_full');
@@ -298,13 +299,24 @@ describe('the audit quarantine', () => {
     expect(quarantineStatus(db).lines).toBe(1);
   });
 
+  it('keeps the original bytes of a line that is not valid UTF-8, one row for each distinct line', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    const first = Buffer.from([0x7b, 0x80, 0x7d]);
+    const second = Buffer.from([0x7b, 0x81, 0x7d]);
+    writeFileSync(join(audit, '2026-12.jsonl'), Buffer.concat([first, Buffer.from('\n'), second, Buffer.from('\n')]));
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ rejected: 2 });
+    const kept = (db.prepare('SELECT line FROM activity_quarantine').all() as { line: Uint8Array }[]).map((row) => Buffer.from(row.line).toString('hex')).sort();
+    expect(kept).toEqual([first.toString('hex'), second.toString('hex')]);
+  });
+
   it('removes a kept line whose event is already stored and refuses to keep more than the byte bound', () => {
     recordEvent(db, { ...supervisorEvent(1), source: undefined } as never);
-    db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run('h', 'f', JSON.stringify(supervisorEvent(1)), 't');
+    db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run('h', 'f', Buffer.from(JSON.stringify(supervisorEvent(1))), 't');
     expect(replayQuarantine(db)).toEqual({ replayed: 0, duplicates: 1, remaining: 0 });
     const audit = join(dir, 'audit');
     mkdirSync(audit);
-    db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run('big', 'f', 'x'.repeat(8 * 1024 * 1024), 't');
+    db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run('big', 'f', Buffer.alloc(8 * 1024 * 1024, 'x'), 't');
     writeFileSync(join(audit, '2026-12.jsonl'), 'bad line\n');
     expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ failedFiles: ['2026-12.jsonl'] });
   });
