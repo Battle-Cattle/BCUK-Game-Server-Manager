@@ -10,8 +10,8 @@ export interface LineState {
   skipping: boolean;
 }
 
-/** Receives each complete line's text, or undefined for a line over the limit. */
-export type LineSink = (line: string | undefined) => void;
+/** Receives each complete line's original bytes, or undefined for a line over the limit. */
+export type LineSink = (line: Buffer | undefined) => void;
 
 /**
  * Starts the line state for one file.
@@ -21,14 +21,17 @@ export function newLineState(): LineState {
   return { parts: [], bytes: 0, skipping: false };
 }
 
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+
 /**
  * Parses one line into an event, forcing the source to `supervisor` so a line cannot claim to be the API's.
- * @param line - One JSON line.
+ * Bytes that are not valid UTF-8 are refused rather than repaired, so a refused line can be kept exactly.
+ * @param line - The bytes of one JSON line.
  * @returns The event, or undefined when it is not valid.
  */
-export function parseLine(line: string): ActivityEvent | undefined {
+export function parseLine(line: Buffer): ActivityEvent | undefined {
   try {
-    const parsed: unknown = JSON.parse(line);
+    const parsed: unknown = JSON.parse(STRICT_UTF8.decode(line));
     if (typeof parsed !== 'object' || parsed === null) return undefined;
     const candidate = { ...(parsed as Record<string, unknown>), source: 'supervisor' };
     return isValidActivityEvent(candidate) ? candidate : undefined;
@@ -64,7 +67,7 @@ function holdTail(state: LineState, tail: Buffer): void {
 function finishLine(state: LineState, last: Buffer, sink: LineSink): void {
   const length: number = last.length;
   const tooLong = state.skipping || state.bytes + length > MAX_LINE_BYTES;
-  sink(tooLong ? undefined : Buffer.concat([...state.parts, last]).toString('utf8'));
+  sink(tooLong ? undefined : Buffer.concat([...state.parts, last]));
   state.parts = [];
   state.bytes = 0;
   state.skipping = false;
