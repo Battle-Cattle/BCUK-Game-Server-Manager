@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
@@ -199,8 +199,7 @@ function writeEvidence(path: string, bytes: Buffer, dir: string): void {
   try {
     const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
-      let written = 0;
-      while (written < bytes.length) written += writeSync(fd, bytes, written);
+      writeFileSync(fd, bytes); // writes all of it or throws
       fsyncSync(fd);
     } finally {
       closeSync(fd);
