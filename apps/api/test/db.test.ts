@@ -78,7 +78,7 @@ describe('migrations', () => {
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'adapter_metadata'").get()).toBeDefined();
     expect(migrate(db)).toEqual([]);
     expect(db.prepare("SELECT count(*) AS c FROM sqlite_master WHERE name IN ('servers', 'server_ports', 'activity_events', 'activity_ingest')").get()).toMatchObject({ c: 4 });
-    expect(db.prepare('SELECT count(*) AS c FROM schema_migrations').get()).toMatchObject({ c: 3 });
+    expect(db.prepare('SELECT count(*) AS c FROM schema_migrations').get()).toMatchObject({ c: 4 });
     db.close();
     openManagerDatabase(dir).close();
     expect(readFileSync(join(dir, DATABASE_FILE)).length).toBeGreaterThan(0);

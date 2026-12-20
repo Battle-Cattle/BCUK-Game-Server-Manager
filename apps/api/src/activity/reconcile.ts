@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { feedLines, newLineState, parseLine, type LineSink } from './lines.ts';
 import { storeEvent } from './log.ts';
+import { quarantineLine } from './quarantine.ts';
 
 /** The monthly audit files the supervisor writes (`appendAuditLine` in the contract). */
 const AUDIT_FILE = /^\d{4}-\d{2}\.jsonl$/;
@@ -14,7 +15,7 @@ export interface ReconcileResult {
   readonly ingested: number;
   /** Events already stored (a replay), skipped. */
   readonly duplicates: number;
-  /** Complete lines that were not a valid event, skipped. Never includes their content. */
+  /** Complete lines that were not a valid event, skipped. Never includes their content. A non-blank one within the size limit is kept in the quarantine for replay. */
   readonly rejected: number;
   /** Files that could not be read or stored this pass (names only), present only when there were some. Later files were still ingested. */
   readonly failedFiles?: readonly string[];
@@ -173,8 +174,10 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
     db.transaction(() => {
       const sink: LineSink = (line) => {
         const event = line === undefined ? undefined : parseLine(line);
-        if (event === undefined) counts.rejected += 1;
-        else if (storeEvent(db, event)) counts.ingested += 1;
+        if (event === undefined) {
+          counts.rejected += 1;
+          if (line !== undefined) quarantineLine(db, file, line); // kept before the checkpoint moves past it
+        } else if (storeEvent(db, event)) counts.ingested += 1;
         else counts.duplicates += 1;
       };
       const { offset, digest } = readNewLines(fd, stat.size, from, sink);
