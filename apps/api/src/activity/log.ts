@@ -96,13 +96,31 @@ function eventColumns(event: ActivityEvent): (string | number | null)[] {
  * @returns True when a stored row has the same id and the same content.
  */
 export function storedEventMatches(db: Db, event: ActivityEvent): boolean {
+  const columns = eventColumns(event);
+  const details = columns.pop() as string; // compared as data below: object key order is not content
   const row = db
     .prepare(
-      `SELECT 1 FROM activity_events WHERE id = ? AND occurred_at = ? AND occurred_ms = ? AND source = ? AND type = ?
-         AND server_id IS ? AND actor_type = ? AND actor_id IS ? AND via IS ? AND outcome = ? AND request_id IS ? AND details = ?`,
+      `SELECT details FROM activity_events WHERE id = ? AND occurred_at = ? AND occurred_ms = ? AND source = ? AND type = ?
+         AND server_id IS ? AND actor_type = ? AND actor_id IS ? AND via IS ? AND outcome = ? AND request_id IS ?`,
     )
-    .get(...eventColumns(event));
-  return row !== undefined;
+    .get(...columns) as { details: string } | undefined;
+  return row !== undefined && canonicalJson(JSON.parse(row.details)) === canonicalJson(JSON.parse(details));
+}
+
+/**
+ * JSON text with object keys in sorted order, so equal data compares equal whatever order it was written in.
+ * @param value - Parsed JSON.
+ * @returns The canonical text.
+ */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (typeof value === 'object' && value !== null) {
+    return `{${Object.entries(value)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
 }
 
 /**

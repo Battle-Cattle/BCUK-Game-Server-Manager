@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -479,6 +480,85 @@ describe('the audit quarantine', () => {
       process.chdir(original);
       chmodSync(closed, 0o700);
     }
+  });
+
+  it('flushes the real ancestor chain when the evidence directory is reached through a symlink', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const actual = join(dir, 'actual-parent');
+    mkdirSync(actual);
+    symlinkSync(actual, join(dir, 'link'));
+    expect(exportAndReleaseLine(db, hash, join(dir, 'link', 'evidence'))).toBeDefined();
+    expect(readFileSync(join(actual, 'evidence', `${hash}.line`), 'utf8')).toBe('refused');
+  });
+
+  it('refuses an evidence directory that other users can write to, and keeps the row', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const shared = join(dir, 'shared');
+    mkdirSync(shared);
+    chmodSync(shared, 0o770);
+    expect(() => exportAndReleaseLine(db, hash, shared)).toThrow(/not writable by others/);
+    expect(quarantineStatus(db).lines).toBe(1);
+  });
+
+  it('rejects a named pipe at the evidence path without blocking, and keeps the row', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const evidence = join(dir, 'evidence');
+    mkdirSync(evidence, { mode: 0o700 });
+    execFileSync('mkfifo', [join(evidence, `${hash}.line`)]);
+    expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow(/regular file/);
+    expect(quarantineStatus(db).lines).toBe(1);
+  });
+
+  it('counts a held duplicate whose details differ only in key order as a duplicate, not a conflict', () => {
+    const stored: ActivityEvent = { ...supervisorEvent(1), details: { reason: 'user', applyUpdate: true } };
+    storeEvent(db, stored);
+    const reordered = JSON.stringify({ ...stored, details: { applyUpdate: true, reason: 'user' } });
+    db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)').run('k', Buffer.from(reordered), 't');
+    expect(replayQuarantine(db)).toEqual({ replayed: 0, duplicates: 1, conflicts: 0, remaining: 0 });
+    expect(quarantineStatus(db).lines).toBe(0);
+  });
+
+  it('does not store a line that an export released before replay ran', () => {
+    const valid = JSON.stringify(supervisorEvent(1));
+    db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)').run('r', Buffer.from(valid), 't');
+    expect(exportAndReleaseLine(db, 'r', join(dir, 'evidence'))).toBeDefined();
+    expect(replayQuarantine(db)).toEqual({ replayed: 0, duplicates: 0, conflicts: 0, remaining: 0 });
+    expect(listEvents(db)).toEqual([]);
+  });
+
+  it('clears a stored stall when the stalled file is replaced by a non-regular file or deleted', () => {
+    const insert = db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)');
+    const stall = (audit: string, name: string): void => {
+      db.exec('DELETE FROM activity_quarantine');
+      writeFileSync(join(audit, name), 'refused one\n');
+      for (let n = 0; n < MAX_QUARANTINED_LINES; n += 1) insert.run(`${name}${String(n)}`, Buffer.from('x'), 't');
+      reconcileSupervisorAudit(db, audit);
+    };
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    stall(audit, '2026-11.jsonl');
+    expect(stalledFiles(db)).toEqual([{ file: '2026-11.jsonl', reason: 'quarantine_full' }]);
+    rmSync(join(audit, '2026-11.jsonl'));
+    symlinkSync(join(dir, 'elsewhere'), join(audit, '2026-11.jsonl')); // replaced by a symlink
+    reconcileSupervisorAudit(db, audit);
+    expect(stalledFiles(db)).toEqual([]);
+    stall(audit, '2026-12.jsonl');
+    expect(stalledFiles(db)).toEqual([{ file: '2026-12.jsonl', reason: 'quarantine_full' }]);
+    rmSync(join(audit, '2026-12.jsonl')); // deleted
+    reconcileSupervisorAudit(db, audit);
+    expect(stalledFiles(db)).toEqual([]);
   });
 
   it('keeps the checkpoint hash tied to the bytes stored when the stall line starts in the same chunk or an earlier one', () => {

@@ -99,11 +99,12 @@ function keepRefused(db: Db, file: string, line: Buffer | undefined): boolean {
  * @returns The counts for this file, and `stalled` when it stopped early.
  */
 function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
+  const none = { ingested: 0, duplicates: 0, rejected: 0 };
   const fd = openPlainFile(join(dir, file));
-  if (fd === undefined) return { ingested: 0, duplicates: 0, rejected: 0 };
+  if (fd === undefined) return clearStall(db, [file], none); // no longer a regular file: nothing here can be stalled
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) return { ingested: 0, duplicates: 0, rejected: 0 };
+    if (!stat.isFile()) return clearStall(db, [file], none);
     const from = startingPoint(fd, stat, loadCheckpoint(db, file), Buffer.alloc(CHUNK_BYTES));
     const pass: PassState = { ingested: 0, duplicates: 0, rejected: 0, stalled: false };
     db.transaction(() => {
@@ -116,6 +117,28 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
   } finally {
     closeQuietly(fd);
   }
+}
+
+/**
+ * The files with a stored stall.
+ * @param db - The open database.
+ * @returns Their names.
+ */
+function storedStalls(db: Db): string[] {
+  return (db.prepare('SELECT file FROM activity_ingest WHERE stalled IS NOT NULL').all() as { file: string }[]).map((row) => row.file);
+}
+
+/**
+ * Forgets the stored stall of files that can no longer be read as audit files, so status does not
+ * keep reporting them. The checkpoint stays.
+ * @param db - The open database.
+ * @param files - The file names.
+ * @param result - Returned as is.
+ * @returns `result`.
+ */
+function clearStall<T>(db: Db, files: readonly string[], result: T): T {
+  for (const file of files) db.prepare('UPDATE activity_ingest SET stalled = NULL WHERE file = ? AND stalled IS NOT NULL').run(file);
+  return result;
 }
 
 /**
@@ -146,9 +169,10 @@ export function reconcileSupervisorAudit(db: Db, dir: string): ReconcileResult {
   try {
     names = readdirSync(dir).filter((name) => AUDIT_FILE.test(name)).sort();
   } catch (error) {
-    if (isErrno(error, ['ENOENT'])) return { ingested: 0, duplicates: 0, rejected: 0 }; // the supervisor has written nothing yet
+    if (isErrno(error, ['ENOENT'])) return clearStall(db, storedStalls(db), { ingested: 0, duplicates: 0, rejected: 0 }); // the supervisor has written nothing yet
     throw error; // an unreadable directory must not look like an idle one
   }
+  clearStall(db, storedStalls(db).filter((stored) => !names.includes(stored)), undefined); // a deleted file is not stalled
   const total = { ingested: 0, duplicates: 0, rejected: 0 };
   const failedFiles: string[] = [];
   const stalled: StalledFile[] = [];

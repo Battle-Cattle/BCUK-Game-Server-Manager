@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
@@ -137,11 +137,12 @@ export function quarantineLine(db: Db, file: string, line: Buffer): void {
  * @returns What was replayed, what remains and what conflicts.
  */
 export function replayQuarantine(db: Db): ReplayResult {
-  const rows = db.prepare('SELECT line_hash, line FROM activity_quarantine ORDER BY quarantined_at, line_hash').all() as { line_hash: string; line: Uint8Array }[];
+  let rows: { line_hash: string; line: Uint8Array }[] = [];
   let replayed = 0;
   let duplicates = 0;
   let conflicts = 0;
   db.transaction(() => {
+    rows = db.prepare('SELECT line_hash, line FROM activity_quarantine ORDER BY quarantined_at, line_hash').all() as typeof rows; // read under the write lock: a line released meanwhile is not stored from a stale list
     for (const row of rows) {
       const event = parseLine(Buffer.from(row.line));
       if (event === undefined) continue;
@@ -199,7 +200,11 @@ export function exportAndReleaseLine(db: Db, hash: string, dir: string): Release
  */
 function makeDurableDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  for (let parent = dirname(dir), child = dir; parent !== child; child = parent, parent = dirname(parent)) flushDirectory(parent);
+  const real = realpathSync(dir); // the entries that name it are in the real chain, not in a symlink's
+  const stat = statSync(real);
+  const owner = process.getuid?.();
+  if ((owner !== undefined && stat.uid !== owner) || (stat.mode & 0o022) !== 0) throw new Error('the evidence directory must be owned by this process and not writable by others; the row was kept');
+  for (let parent = dirname(real), child = real; parent !== child; child = parent, parent = dirname(parent)) flushDirectory(parent);
 }
 
 /**
@@ -246,7 +251,7 @@ function writeEvidence(path: string, bytes: Buffer, dir: string): void {
  * @throws {Error} When it is not an owner-only regular file with exactly these bytes.
  */
 function verifyExistingEvidence(path: string, bytes: Buffer): void {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); // a symlink fails here
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); // a symlink fails here, and a pipe opens at once so the type check below rejects it
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('the evidence file is not an owner-only regular file; the row was kept');
