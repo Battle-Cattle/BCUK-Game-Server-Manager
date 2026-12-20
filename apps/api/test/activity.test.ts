@@ -308,6 +308,9 @@ describe('the audit quarantine', () => {
     expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ rejected: 2 });
     const kept = (db.prepare('SELECT line FROM activity_quarantine').all() as { line: Uint8Array }[]).map((row) => Buffer.from(row.line).toString('hex')).sort();
     expect(kept).toEqual([first.toString('hex'), second.toString('hex')]);
+    writeFileSync(join(audit, '2026-11.jsonl'), Buffer.from([0xa0, 0x0a, 0x20, 0x09, 0x0a])); // a lone 0xA0 is not blank; spaces and tabs are
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ rejected: 2 });
+    expect(quarantineStatus(db).lines).toBe(3);
   });
 
   it('removes a kept line whose event is already stored and refuses to keep more than the byte bound', () => {

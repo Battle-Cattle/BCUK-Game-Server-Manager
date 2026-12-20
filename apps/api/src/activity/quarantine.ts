@@ -50,6 +50,15 @@ export function quarantineStatus(db: Db): QuarantineStatus {
 }
 
 /**
+ * Whether a byte is ASCII whitespace (space, tab, line feed, vertical tab, form feed, carriage return).
+ * @param byte - The byte.
+ * @returns True when it is.
+ */
+function isAsciiSpace(byte: number): boolean {
+  return byte === 0x20 || (byte >= 0x09 && byte <= 0x0d);
+}
+
+/**
  * Keeps a refused line. Call inside the transaction that moves the checkpoint. A blank line is not
  * kept, and a line already kept is not kept twice.
  * @param db - The open database.
@@ -58,7 +67,7 @@ export function quarantineStatus(db: Db): QuarantineStatus {
  * @throws {QuarantineFullError} When keeping it would pass the row or byte bound.
  */
 export function quarantineLine(db: Db, file: string, line: Buffer): void {
-  if (line.toString('latin1').trim() === '') return;
+  if (line.every(isAsciiSpace)) return; // only ASCII whitespace is blank: any other byte, valid UTF-8 or not, is kept
   const hash = createHash('sha256').update(line).digest('hex');
   if (db.prepare('SELECT 1 FROM activity_quarantine WHERE line_hash = ?').get(hash) !== undefined) return;
   const held = quarantineStatus(db);
