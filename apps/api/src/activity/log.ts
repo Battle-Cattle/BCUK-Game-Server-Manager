@@ -59,12 +59,13 @@ export function storeEvent(db: Db, event: ActivityEvent): boolean {
   const result = db
     .prepare(
       `INSERT OR IGNORE INTO activity_events
-        (id, occurred_at, recorded_at, source, type, server_id, actor_type, actor_id, via, outcome, request_id, details)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, occurred_at, occurred_ms, recorded_at, source, type, server_id, actor_type, actor_id, via, outcome, request_id, details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       event.id,
       event.occurredAt,
+      Date.parse(event.occurredAt),
       new Date().toISOString(),
       event.source,
       event.type,
@@ -106,13 +107,15 @@ export function recordEvent(db: Db, input: NewActivityEvent): string {
 export interface EventQuery {
   readonly serverId?: string;
   readonly type?: ActivityEventType;
-  /** Return only events older than this `seq` (paging backwards). */
-  readonly beforeSeq?: number;
+  /** Return only events before this position in the list (paging backwards): pass the last event of the previous page. */
+  readonly before?: { readonly occurredAt: string; readonly seq: number };
   readonly limit?: number;
 }
 
 /**
- * Reads events newest first.
+ * Reads events newest first by the time they occurred (`seq` breaks ties), not by when they were
+ * stored, so an audit file ingested late still lists in the order the supervisor wrote it. Page
+ * with `before`, the last event of the previous page.
  * @param db - The open database.
  * @param query - Optional filters; `limit` defaults to 100 and is capped at 500.
  * @returns The events.
@@ -128,12 +131,13 @@ export function listEvents(db: Db, query: EventQuery = {}): StoredActivityEvent[
     where.push('type = ?');
     args.push(query.type);
   }
-  if (query.beforeSeq !== undefined) {
-    where.push('seq < ?');
-    args.push(query.beforeSeq);
+  if (query.before !== undefined) {
+    where.push('(occurred_ms < ? OR (occurred_ms = ? AND seq < ?))');
+    const ms = Date.parse(query.before.occurredAt);
+    args.push(ms, ms, query.before.seq);
   }
   const limit = Math.min(Math.max(Math.trunc(query.limit ?? 100), 1), 500);
-  const sql = `SELECT * FROM activity_events ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq DESC LIMIT ?`;
+  const sql = `SELECT * FROM activity_events ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY occurred_ms DESC, seq DESC LIMIT ?`;
   const rows = db.prepare(sql).all(...args, limit) as unknown as EventRow[];
   return rows.map(toEvent);
 }
