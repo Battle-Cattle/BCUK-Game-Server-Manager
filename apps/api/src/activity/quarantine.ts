@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
@@ -230,19 +230,36 @@ function flushDirectory(dir: string): void {
  * @throws {Error} When the file exists with other bytes, other access or another type, or cannot be flushed.
  */
 function writeEvidence(path: string, bytes: Buffer, dir: string): void {
-  try {
-    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try {
-      writeFileSync(fd, bytes); // writes all of it or throws
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; // an earlier attempt left it: checked below
-  }
+  createEvidence(path, bytes);
   verifyExistingEvidence(path, bytes); // a new file is read back too, and an earlier attempt's file is flushed again, as it may not have been
   flushDirectory(dir);
+}
+
+/**
+ * Creates the evidence file with the line's bytes, unless one is already there (an earlier attempt's,
+ * checked afterwards). A file this call created and could not finish writing is removed again, so a
+ * partial write does not make every retry refuse; a crash can still leave one (see the schema guide).
+ * @param path - The file to create.
+ * @param bytes - The line's bytes.
+ * @throws {Error} When the file cannot be created, written or flushed.
+ */
+function createEvidence(path: string, bytes: Buffer): void {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return;
+    throw error;
+  }
+  try {
+    writeFileSync(fd, bytes); // writes all of it or throws
+    fsyncSync(fd);
+  } catch (error) {
+    rmSync(path, { force: true }); // created here, so it is ours to remove
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
