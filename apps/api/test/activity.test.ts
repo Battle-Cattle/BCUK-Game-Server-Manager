@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -491,7 +491,8 @@ describe('the audit quarantine', () => {
     const actual = join(dir, 'actual-parent');
     mkdirSync(actual);
     symlinkSync(actual, join(dir, 'link'));
-    expect(exportAndReleaseLine(db, hash, join(dir, 'link', 'evidence'))).toBeDefined();
+    const released = exportAndReleaseLine(db, hash, join(dir, 'link', 'evidence'));
+    expect(released?.evidenceFile).toBe(join(realpathSync(actual), 'evidence', `${hash}.line`)); // the receipt names the canonical path
     expect(readFileSync(join(actual, 'evidence', `${hash}.line`), 'utf8')).toBe('refused');
   });
 

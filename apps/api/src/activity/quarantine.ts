@@ -175,16 +175,15 @@ export interface ReleasedLine {
  * @param db - The open database.
  * @param hash - The held line's hash, from {@link listQuarantine}.
  * @param dir - The evidence directory (created owner-only when absent); a relative path is resolved against the working directory.
- * @returns What was released, or undefined when no line has that hash or another call took it first.
+ * @returns What was released (`evidenceFile` is the canonical path, symlinks resolved), or undefined when no line has that hash or another call took it first.
  * @throws {Error} When the evidence cannot be written or does not match, in which case the row is kept.
  */
 export function exportAndReleaseLine(db: Db, hash: string, dir: string): ReleasedLine | undefined {
   const row = db.prepare('SELECT line FROM activity_quarantine WHERE line_hash = ?').get(hash) as { line: Uint8Array } | undefined;
   if (row === undefined) return undefined;
   const bytes = Buffer.from(row.line);
-  const evidenceDir = resolve(dir); // absolute, so the walk up flushes every ancestor whatever the working directory
+  const evidenceDir = makeDurableDirectory(resolve(dir)); // the canonical path: the receipt names a path whose every entry was flushed, not one through a symlink
   const evidenceFile = join(evidenceDir, `${hash}.line`);
-  makeDurableDirectory(evidenceDir);
   writeEvidence(evidenceFile, bytes, evidenceDir);
   const removed = db.prepare('DELETE FROM activity_quarantine WHERE line_hash = ?').run(hash); // its source rows go with it
   return removed.changes === 0 ? undefined : { hash, bytes: bytes.length, evidenceFile }; // another release or replay took it first: nothing was released here
@@ -195,16 +194,18 @@ export function exportAndReleaseLine(db: Db, hash: string, dir: string): Release
  * every call, so a retry after a failed flush still makes the whole path durable (it cannot tell
  * which entries an earlier attempt created). Every flush must succeed: a containing directory that
  * cannot be opened keeps the row, so the evidence path is never released unflushed.
- * @param dir - The directory.
+ * @param dir - The directory (absolute).
+ * @returns Its canonical path, with every symlink in `dir` resolved.
  * @throws {Error} When the directory cannot be created or any directory above it cannot be flushed.
  */
-function makeDurableDirectory(dir: string): void {
+function makeDurableDirectory(dir: string): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const real = realpathSync(dir); // the entries that name it are in the real chain, not in a symlink's
   const stat = statSync(real);
   const owner = process.getuid?.();
   if ((owner !== undefined && stat.uid !== owner) || (stat.mode & 0o022) !== 0) throw new Error('the evidence directory must be owned by this process and not writable by others; the row was kept');
   for (let parent = dirname(real), child = real; parent !== child; child = parent, parent = dirname(parent)) flushDirectory(parent);
+  return real;
 }
 
 /**
