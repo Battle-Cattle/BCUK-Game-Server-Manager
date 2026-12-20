@@ -1,8 +1,8 @@
 import { createHash, type Hash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
-import { isValidActivityEvent, type ActivityEvent } from '@gsm/contract';
 import type { Db } from '../db/database.ts';
+import { feedLines, newLineState, parseLine, type LineSink } from './lines.ts';
 import { storeEvent } from './log.ts';
 
 /** The monthly audit files the supervisor writes (`appendAuditLine` in the contract). */
@@ -30,19 +30,6 @@ interface Checkpoint {
 
 /** Bytes read from the file at a time; with `MAX_LINE_BYTES` this bounds the memory of one pass. */
 const CHUNK_BYTES = 64 * 1024;
-
-/** The longest line kept for parsing. A longer one is rejected without being held in memory. */
-const MAX_LINE_BYTES = 1024 * 1024;
-
-/** Where a pass is in the lines of a file: the unfinished line so far, or skipping an oversize one. */
-interface LineState {
-  parts: Buffer[];
-  bytes: number;
-  skipping: boolean;
-}
-
-/** Receives each complete line's text, or undefined for a line over the limit. */
-type LineSink = (line: string | undefined) => void;
 
 /**
  * Opens a file for reading without following a symlink or waiting on a pipe.
@@ -106,71 +93,6 @@ function startingPoint(fd: number, stat: Stats, saved: Checkpoint | undefined, b
 }
 
 /**
- * Keeps the end of a chunk that has no newline yet, unless the line is already too long.
- * @param state - The line state.
- * @param tail - The bytes after the last newline in the chunk.
- */
-function holdTail(state: LineState, tail: Buffer): void {
-  const length: number = tail.length;
-  if (state.skipping || length === 0) return;
-  if (state.bytes + length > MAX_LINE_BYTES) {
-    state.parts = [];
-    state.bytes = 0;
-    state.skipping = true;
-    return;
-  }
-  state.parts.push(Buffer.from(tail)); // a copy: the read buffer is reused
-  state.bytes += length;
-}
-
-/**
- * Finishes the current line with the bytes up to a newline.
- * @param state - The line state.
- * @param last - The line's final piece, without the newline.
- * @param sink - Receives the line.
- */
-function finishLine(state: LineState, last: Buffer, sink: LineSink): void {
-  const length: number = last.length;
-  const tooLong = state.skipping || state.bytes + length > MAX_LINE_BYTES;
-  sink(tooLong ? undefined : Buffer.concat([...state.parts, last]).toString('utf8'));
-  state.parts = [];
-  state.bytes = 0;
-  state.skipping = false;
-}
-
-/**
- * Feeds one chunk of bytes through the line state, sending each completed line to the sink.
- * @param state - The line state.
- * @param data - The chunk.
- * @param sink - Receives each complete line.
- */
-function feedLines(state: LineState, data: Buffer, sink: LineSink): void {
-  let from = 0;
-  for (let newline = data.indexOf(0x0a, from); newline !== -1; newline = data.indexOf(0x0a, from)) {
-    finishLine(state, data.subarray(from, newline), sink);
-    const next: number = newline;
-    from = next + 1;
-  }
-  holdTail(state, data.subarray(from));
-}
-
-/**
- * Parses one line into an event, forcing the source to `supervisor` so a line cannot claim to be the API's.
- * @param line - One JSON line.
- * @returns The event, or undefined when it is not valid.
- */
-function parseLine(line: string): ActivityEvent | undefined {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== 'object' || parsed === null) return undefined;
-    const candidate = { ...(parsed as Record<string, unknown>), source: 'supervisor' };
-    return isValidActivityEvent(candidate) ? candidate : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Reads the saved checkpoint of a file.
  * @param db - The open database.
  * @param file - The file name.
@@ -197,7 +119,7 @@ function loadCheckpoint(db: Db, file: string): Checkpoint | undefined {
  */
 function readNewLines(fd: number, end: number, from: { start: number; hash: Hash }, sink: LineSink): { offset: number; digest: string } {
   const buffer = Buffer.alloc(CHUNK_BYTES);
-  const state: LineState = { parts: [], bytes: 0, skipping: false };
+  const state = newLineState();
   const { hash } = from;
   let committed = hash.copy();
   let offset = from.start;
