@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
-import { storeEvent } from './log.ts';
+import { storedEventMatches, storeEvent } from './log.ts';
 
 /** The most refused lines kept at once. */
 export const MAX_QUARANTINED_LINES = 1000;
@@ -20,10 +22,26 @@ export class QuarantineFullError extends Error {
   }
 }
 
-/** What the quarantine holds, for the supervisor health or status path. */
+/** What the quarantine holds, for the supervisor health or status path. Counts only, never a line. */
 export interface QuarantineStatus {
   readonly lines: number;
   readonly bytes: number;
+}
+
+/** An audit file whose last pass stopped before its end, and why. Names only. */
+export interface StalledFile {
+  readonly file: string;
+  readonly reason: 'quarantine_full';
+}
+
+/** What is known about one held line without its text. */
+export interface QuarantinedLineInfo {
+  /** SHA-256 of the line, the key to export or release it. */
+  readonly hash: string;
+  readonly bytes: number;
+  readonly quarantinedAt: string;
+  /** Every audit file it was seen in. */
+  readonly files: readonly string[];
 }
 
 /** What a replay did. */
@@ -34,6 +52,8 @@ export interface ReplayResult {
   readonly duplicates: number;
   /** Lines the reader still refuses; kept. */
   readonly remaining: number;
+  /** Lines the reader accepts whose event id is stored with different content; kept for review, never released by replay. */
+  readonly conflicts: number;
 }
 
 /**
@@ -47,6 +67,36 @@ export function quarantineStatus(db: Db): QuarantineStatus {
     bytes: number;
   };
   return { lines: row.lines, bytes: row.bytes };
+}
+
+/**
+ * Lists the audit files whose last pass stopped early, separately from how full the quarantine is.
+ * @param db - The open database.
+ * @returns The stalled files, by name, with the reason.
+ */
+export function stalledFiles(db: Db): StalledFile[] {
+  const rows = db.prepare('SELECT file, stalled FROM activity_ingest WHERE stalled IS NOT NULL ORDER BY file').all() as { file: string; stalled: StalledFile['reason'] }[];
+  return rows.map((row) => ({ file: row.file, reason: row.stalled }));
+}
+
+/**
+ * Lists the held lines by hash with their size, time and source files, never their text.
+ * @param db - The open database.
+ * @returns The held lines, oldest first.
+ */
+export function listQuarantine(db: Db): QuarantinedLineInfo[] {
+  const rows = db.prepare('SELECT line_hash, length(line) AS bytes, quarantined_at FROM activity_quarantine ORDER BY quarantined_at, line_hash').all() as {
+    line_hash: string;
+    bytes: number;
+    quarantined_at: string;
+  }[];
+  const files = db.prepare('SELECT file FROM activity_quarantine_source WHERE line_hash = ? ORDER BY file');
+  return rows.map((row) => ({
+    hash: row.line_hash,
+    bytes: row.bytes,
+    quarantinedAt: row.quarantined_at,
+    files: (files.all(row.line_hash) as { file: string }[]).map((entry) => entry.file),
+  }));
 }
 
 /**
@@ -69,31 +119,100 @@ function isAsciiSpace(byte: number): boolean {
 export function quarantineLine(db: Db, file: string, line: Buffer): void {
   if (line.every(isAsciiSpace)) return; // only ASCII whitespace is blank: any other byte, valid UTF-8 or not, is kept
   const hash = createHash('sha256').update(line).digest('hex');
-  if (db.prepare('SELECT 1 FROM activity_quarantine WHERE line_hash = ?').get(hash) !== undefined) return;
-  const held = quarantineStatus(db);
-  const size: number = line.length;
-  if (held.lines >= MAX_QUARANTINED_LINES || held.bytes + size > MAX_QUARANTINED_BYTES) throw new QuarantineFullError();
-  db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run(hash, file, line, new Date().toISOString());
+  if (db.prepare('SELECT 1 FROM activity_quarantine WHERE line_hash = ?').get(hash) === undefined) {
+    const held = quarantineStatus(db);
+    const size: number = line.length;
+    if (held.lines >= MAX_QUARANTINED_LINES || held.bytes + size > MAX_QUARANTINED_BYTES) throw new QuarantineFullError();
+    db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)').run(hash, line, new Date().toISOString());
+  }
+  db.prepare('INSERT OR IGNORE INTO activity_quarantine_source (line_hash, file) VALUES (?, ?)').run(hash, file); // every file it was seen in, not only the first
 }
 
 /**
  * Reads the quarantined lines again with the current reader. A line it now accepts is stored once
- * and removed; one it still refuses stays. Run after a reader change that widens what is accepted.
+ * and removed, unless its event id is already stored with different content: that is an identity
+ * conflict, counted and kept. A line it still refuses stays. Run after a reader change that widens
+ * what is accepted.
  * @param db - The open database.
- * @returns What was replayed and what remains.
+ * @returns What was replayed, what remains and what conflicts.
  */
 export function replayQuarantine(db: Db): ReplayResult {
   const rows = db.prepare('SELECT line_hash, line FROM activity_quarantine ORDER BY quarantined_at, line_hash').all() as { line_hash: string; line: Uint8Array }[];
   let replayed = 0;
   let duplicates = 0;
+  let conflicts = 0;
   db.transaction(() => {
     for (const row of rows) {
       const event = parseLine(Buffer.from(row.line));
       if (event === undefined) continue;
       if (storeEvent(db, event)) replayed += 1;
-      else duplicates += 1;
+      else if (storedEventMatches(db, event)) duplicates += 1;
+      else {
+        conflicts += 1;
+        continue; // same id, different content: custody is not released
+      }
       db.prepare('DELETE FROM activity_quarantine WHERE line_hash = ?').run(row.line_hash);
     }
   });
-  return { replayed, duplicates, remaining: rows.length - replayed - duplicates };
+  return { replayed, duplicates, conflicts, remaining: rows.length - replayed - duplicates - conflicts };
+}
+
+/** What an authorised disposition did. Never includes the line. */
+export interface ReleasedLine {
+  readonly hash: string;
+  readonly bytes: number;
+  /** The evidence file the line was copied to. */
+  readonly evidenceFile: string;
+}
+
+/**
+ * Preserves a held line outside the database, then releases its row so the capacity can be used
+ * again. The caller authorises this (an operator action): the library only guarantees the order.
+ * The line is written to `<dir>/<hash>.line` (owner-only, never overwritten), flushed together with
+ * its directory, and read back and compared before the row is removed. Retrying after a failure is
+ * safe: an evidence file with the same bytes is accepted.
+ * @param db - The open database.
+ * @param hash - The held line's hash, from {@link listQuarantine}.
+ * @param dir - The evidence directory (created owner-only when absent).
+ * @returns What was released, or undefined when no line has that hash.
+ * @throws {Error} When the evidence cannot be written or does not match, in which case the row is kept.
+ */
+export function exportAndReleaseLine(db: Db, hash: string, dir: string): ReleasedLine | undefined {
+  const row = db.prepare('SELECT line FROM activity_quarantine WHERE line_hash = ?').get(hash) as { line: Uint8Array } | undefined;
+  if (row === undefined) return undefined;
+  const bytes = Buffer.from(row.line);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const evidenceFile = join(dir, `${hash}.line`);
+  writeEvidence(evidenceFile, bytes, dir);
+  db.prepare('DELETE FROM activity_quarantine WHERE line_hash = ?').run(hash); // its source rows go with it
+  return { hash, bytes: bytes.length, evidenceFile };
+}
+
+/**
+ * Writes (or accepts an identical earlier copy of) an evidence file, flushed with its directory.
+ * @param path - The file to write.
+ * @param bytes - The line's bytes.
+ * @param dir - Its directory.
+ * @throws {Error} When the file exists with other bytes or cannot be flushed.
+ */
+function writeEvidence(path: string, bytes: Buffer, dir: string): void {
+  try {
+    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      let written = 0;
+      while (written < bytes.length) written += writeSync(fd, bytes, written);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+  }
+  if (!readFileSync(path).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
+  const dirFd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    fsyncSync(dirFd);
+  } finally {
+    closeSync(dirFd);
+  }
 }

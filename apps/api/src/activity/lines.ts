@@ -8,17 +8,24 @@ export interface LineState {
   parts: Buffer[];
   bytes: number;
   skipping: boolean;
+  /** Bytes of the current line seen so far, whatever was kept, so an oversize line still has a length. */
+  seen: number;
+  /** Bytes consumed by complete lines (each with its newline) since the state started. */
+  consumed: number;
 }
 
-/** Receives each complete line's original bytes, or undefined for a line over the limit. */
-export type LineSink = (line: Buffer | undefined) => void;
+/**
+ * Receives each complete line's original bytes, or undefined for a line over the limit, and the
+ * offset just after its newline, counted from where this state started. Return false to stop.
+ */
+export type LineSink = (line: Buffer | undefined, end: number) => boolean;
 
 /**
  * Starts the line state for one file.
  * @returns An empty state.
  */
 export function newLineState(): LineState {
-  return { parts: [], bytes: 0, skipping: false };
+  return { parts: [], bytes: 0, skipping: false, seen: 0, consumed: 0 };
 }
 
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -47,6 +54,7 @@ export function parseLine(line: Buffer): ActivityEvent | undefined {
  */
 function holdTail(state: LineState, tail: Buffer): void {
   const length: number = tail.length;
+  state.seen += length;
   if (state.skipping || length === 0) return;
   if (state.bytes + length > MAX_LINE_BYTES) {
     state.parts = [];
@@ -63,14 +71,18 @@ function holdTail(state: LineState, tail: Buffer): void {
  * @param state - The line state.
  * @param last - The line's final piece, without the newline.
  * @param sink - Receives the line.
+ * @returns False when the sink asked to stop.
  */
-function finishLine(state: LineState, last: Buffer, sink: LineSink): void {
+function finishLine(state: LineState, last: Buffer, sink: LineSink): boolean {
   const length: number = last.length;
   const tooLong = state.skipping || state.bytes + length > MAX_LINE_BYTES;
-  sink(tooLong ? undefined : Buffer.concat([...state.parts, last]));
+  state.consumed += state.seen + length + 1;
+  const line = tooLong ? undefined : Buffer.concat([...state.parts, last]);
   state.parts = [];
   state.bytes = 0;
   state.skipping = false;
+  state.seen = 0;
+  return sink(line, state.consumed);
 }
 
 /**
@@ -78,13 +90,15 @@ function finishLine(state: LineState, last: Buffer, sink: LineSink): void {
  * @param state - The line state.
  * @param data - The chunk.
  * @param sink - Receives each complete line.
+ * @returns False when the sink asked to stop, so the rest of the chunk was not read.
  */
-export function feedLines(state: LineState, data: Buffer, sink: LineSink): void {
+export function feedLines(state: LineState, data: Buffer, sink: LineSink): boolean {
   let from = 0;
   for (let newline = data.indexOf(0x0a, from); newline !== -1; newline = data.indexOf(0x0a, from)) {
-    finishLine(state, data.subarray(from, newline), sink);
+    if (!finishLine(state, data.subarray(from, newline), sink)) return false;
     const next: number = newline;
     from = next + 1;
   }
   holdTail(state, data.subarray(from));
+  return true;
 }
