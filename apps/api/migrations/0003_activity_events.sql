@@ -5,6 +5,10 @@ CREATE TABLE activity_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   occurred_at TEXT NOT NULL,
+  -- `occurred_at` as epoch milliseconds: the order readers see (#113). `seq` only breaks ties, so an
+  -- event ingested late (an earlier audit file that failed and recovered) still appears where the
+  -- supervisor wrote it.
+  occurred_ms INTEGER NOT NULL,
   recorded_at TEXT NOT NULL,
   source TEXT NOT NULL CHECK (source IN ('api', 'supervisor')),
   type TEXT NOT NULL,
@@ -17,8 +21,9 @@ CREATE TABLE activity_events (
   details TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(details))
 ) STRICT;
 
-CREATE INDEX activity_events_server ON activity_events (server_id, seq);
-CREATE INDEX activity_events_type ON activity_events (type, seq);
+CREATE INDEX activity_events_time ON activity_events (occurred_ms, seq);
+CREATE INDEX activity_events_server ON activity_events (server_id, occurred_ms, seq);
+CREATE INDEX activity_events_type ON activity_events (type, occurred_ms, seq);
 
 -- Append-only: rows are never changed or removed. Retention (ADR 0001 D8) is a later migration
 -- that replaces the delete trigger deliberately.

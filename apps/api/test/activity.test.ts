@@ -50,6 +50,12 @@ describe('recordEvent and listEvents', () => {
     expect(first?.actor).toEqual({ type: 'user', id: '123', via: 'browser' });
   });
 
+  it('refuses an event time it cannot order, and an unreadable cursor, instead of dropping them', () => {
+    expect(() => recordEvent(db, { type: 'server.stop', actor: { type: 'user' }, outcome: 'success', occurredAt: '2026-12-19T10:00:00Z[UTC]' })).toThrow(/activity schema/);
+    expect(listEvents(db)).toEqual([]);
+    expect(() => listEvents(db, { before: { occurredAt: '2026-11-30T23:59:59.000Z[UTC]', seq: 1 } })).toThrow(/cursor/);
+  });
+
   it('survives a restart of the database', () => {
     recordEvent(db, { type: 'server.start', serverId: 'alpha', actor: { type: 'user', id: '1' }, outcome: 'success' });
     db.close();
@@ -62,7 +68,7 @@ describe('recordEvent and listEvents', () => {
     expect(listEvents(db, { serverId: 'alpha' })).toHaveLength(2);
     expect(listEvents(db, { type: 'server.start' })).toHaveLength(0);
     const [newest] = listEvents(db, { limit: 1 });
-    expect(listEvents(db, { beforeSeq: newest?.seq ?? 0 })).toHaveLength(2);
+    expect(listEvents(db, { before: newest })).toHaveLength(2);
   });
 
   it('refuses details outside the type\'s closed schema and stores nothing', () => {
@@ -107,8 +113,8 @@ describe('recordEvent and listEvents', () => {
     const before = listEvents(db);
     expect(() => {
       db.exec(
-        `INSERT OR REPLACE INTO activity_events (id, occurred_at, recorded_at, source, type, actor_type, outcome)
-         VALUES ('${id}', '2026-12-19T10:00:00.000Z', '2026-12-19T10:00:00.000Z', 'api', 'server.start', 'user', 'failure')`,
+        `INSERT OR REPLACE INTO activity_events (id, occurred_at, occurred_ms, recorded_at, source, type, actor_type, outcome)
+         VALUES ('${id}', '2026-12-19T10:00:00.000Z', 1766138400000, '2026-12-19T10:00:00.000Z', 'api', 'server.start', 'user', 'failure')`,
       );
     }).toThrow(/append-only/);
     expect(listEvents(db)).toEqual(before);
@@ -244,6 +250,14 @@ describe('reconcileSupervisorAudit', () => {
     expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 1 });
   });
 
+  it('keeps a line whose event time cannot be ordered for replay instead of counting it stored', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit, { recursive: true });
+    writeFileSync(join(audit, '2026-12.jsonl'), `${JSON.stringify({ ...supervisorEvent(1), occurredAt: '2026-12-19T10:00:00Z[UTC]' })}\n`);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 0, duplicates: 0, rejected: 1 });
+    expect(db.prepare('SELECT count(*) AS c FROM activity_quarantine').get()).toMatchObject({ c: 1 });
+  });
+
   it('reports a file it cannot ingest and still reads the later files', () => {
     const audit = join(dir, 'audit');
     appendAuditLine(audit, supervisorEvent(1));
@@ -252,6 +266,22 @@ describe('reconcileSupervisorAudit', () => {
     expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0, failedFiles: ['2026-11.jsonl'] });
     db.exec('DROP TRIGGER fail_one');
     expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0 });
+  });
+
+  it('lists an earlier file ingested late before the later file, and pages stay stable across both passes', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit, { recursive: true });
+    const early = { ...supervisorEvent(1), occurredAt: '2026-11-30T23:59:59.000Z' };
+    writeFileSync(join(audit, '2026-11.jsonl'), `${JSON.stringify(early)}\n`);
+    appendAuditLine(audit, supervisorEvent(2));
+    appendAuditLine(audit, supervisorEvent(3));
+    db.exec(`CREATE TRIGGER fail_one BEFORE INSERT ON activity_events WHEN NEW.id = '${early.id}' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 2, failedFiles: ['2026-11.jsonl'] });
+    const [newest] = listEvents(db, { limit: 1 });
+    db.exec('DROP TRIGGER fail_one');
+    expect(reconcileSupervisorAudit(db, audit).ingested).toBe(1);
+    expect(listEvents(db).map((event) => event.id)).toEqual([supervisorEvent(3).id, supervisorEvent(2).id, early.id]);
+    expect(listEvents(db, { before: newest }).map((event) => event.id)).toEqual([supervisorEvent(2).id, early.id]); // the cursor from the first pass still pages correctly
   });
 
   it('rejects supervisor lines whose details are outside the schema, so a careless writer stores nothing', () => {

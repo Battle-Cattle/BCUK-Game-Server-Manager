@@ -101,10 +101,13 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
  * Whether an event matches the envelope schema and its type's own `details` schema. Missing
  * `details` count as an empty object, so a type with a required field refuses an event without any.
  * @param value - The candidate event.
- * @returns True when it may be stored or spooled.
+ * @returns True when it may be stored or spooled. The event time must also be one `Date.parse` reads.
  */
 export function isValidActivityEvent(value: unknown): value is ActivityEvent {
   if (!Value.Check(ActivityEventSchema, value)) return false;
+  // The `date-time` format accepts forms `Date.parse` cannot read (such as a bracketed zone name);
+  // the API orders by the parsed time, so an event it cannot parse would be refused after the fact.
+  if (!Number.isFinite(Date.parse(value.occurredAt))) return false;
   const details = value.details ?? {};
   // Lengths are bounded first: the schema walk and the hole scan both visit every index, so a
   // huge sparse array must be refused before either runs.
