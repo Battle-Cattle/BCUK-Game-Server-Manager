@@ -28,8 +28,8 @@ export interface Db {
 const BUSY_TIMEOUT_MS = 5000;
 
 /**
- * Creates the file with mode 0600 when it is absent, and does nothing to an existing one (which may
- * be read-only, and keeps its mode).
+ * Creates the file with mode 0600 when it is absent, and does nothing when it exists (every start after
+ * the first).
  * @param path - The database file.
  */
 function createOwnerOnly(path: string): void {
@@ -49,7 +49,7 @@ function createOwnerOnly(path: string): void {
  */
 export function openDatabase(path: string): Db {
   // Create the file owner-only first: SQLite gives its -wal and -shm files the main file's mode, and the
-  // activity quarantine keeps raw refused lines. An existing file keeps its mode.
+  // activity quarantine keeps raw refused lines.
   if (path !== ':memory:') createOwnerOnly(path);
   const raw = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   try {

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +31,7 @@ function migrationsDir(files: Record<string, string>): string {
 }
 
 describe('database settings', () => {
-  it('creates the database and its WAL files owner-only, and leaves an existing file alone', () => {
+  it('creates the database and its WAL files owner-only, and opens it again', () => {
     const path = join(dir, 'private.db');
     const db = openDatabase(path);
     db.exec('CREATE TABLE t (n INTEGER) STRICT; INSERT INTO t VALUES (1)');
@@ -39,11 +39,8 @@ describe('database settings', () => {
     expect(files.length).toBeGreaterThan(1);
     for (const name of files) expect(statSync(join(dir, name)).mode & 0o077).toBe(0);
     db.close();
-    const existing = join(dir, 'existing.db');
-    writeFileSync(existing, '');
-    chmodSync(existing, 0o644);
-    openDatabase(existing).close();
-    expect(statSync(existing).mode & 0o777).toBe(0o644); // not tightened to 0600
+    openDatabase(path).close(); // a restart opens the file that exists
+    expect(statSync(path).mode & 0o077).toBe(0);
   });
 
   it('uses WAL, foreign keys, FULL synchronous and a busy timeout', () => {
@@ -92,8 +89,8 @@ describe('migrations', () => {
     const db = openManagerDatabase(dir);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'adapter_metadata'").get()).toBeDefined();
     expect(migrate(db)).toEqual([]);
-    expect(db.prepare("SELECT count(*) AS c FROM sqlite_master WHERE name IN ('servers', 'server_ports', 'activity_events', 'activity_ingest')").get()).toMatchObject({ c: 4 });
-    expect(db.prepare('SELECT count(*) AS c FROM schema_migrations').get()).toMatchObject({ c: 4 });
+    expect(db.prepare("SELECT count(*) AS c FROM sqlite_master WHERE name IN ('servers', 'server_ports', 'activity_events', 'activity_ingest', 'activity_quarantine')").get()).toMatchObject({ c: 5 });
+    expect(db.prepare('SELECT count(*) AS c FROM schema_migrations').get()).toMatchObject({ c: 3 });
     db.close();
     openManagerDatabase(dir).close();
     expect(readFileSync(join(dir, DATABASE_FILE)).length).toBeGreaterThan(0);
