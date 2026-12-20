@@ -59,25 +59,68 @@ export function storeEvent(db: Db, event: ActivityEvent): boolean {
   const result = db
     .prepare(
       `INSERT OR IGNORE INTO activity_events
-        (id, occurred_at, occurred_ms, recorded_at, source, type, server_id, actor_type, actor_id, via, outcome, request_id, details)
+        (id, occurred_at, occurred_ms, source, type, server_id, actor_type, actor_id, via, outcome, request_id, details, recorded_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(
-      event.id,
-      event.occurredAt,
-      Date.parse(event.occurredAt),
-      new Date().toISOString(),
-      event.source,
-      event.type,
-      event.serverId ?? null,
-      event.actor.type,
-      event.actor.id ?? null,
-      event.actor.via ?? null,
-      event.outcome,
-      event.requestId ?? null,
-      JSON.stringify(redactDetails(event.details ?? {})),
-    );
+    .run(...eventColumns(event), new Date().toISOString());
   return result.changes > 0;
+}
+
+/**
+ * The stored form of an event's content, in column order after `id` (everything but when it was recorded).
+ * @param event - A validated event.
+ * @returns The values.
+ */
+function eventColumns(event: ActivityEvent): (string | number | null)[] {
+  return [
+    event.id,
+    event.occurredAt,
+    Date.parse(event.occurredAt),
+    event.source,
+    event.type,
+    event.serverId ?? null,
+    event.actor.type,
+    event.actor.id ?? null,
+    event.actor.via ?? null,
+    event.outcome,
+    event.requestId ?? null,
+    JSON.stringify(redactDetails(event.details ?? {})),
+  ];
+}
+
+/**
+ * Whether the stored event with this id has the same content as `event` (as it would be stored),
+ * so a repeated id can be told from an id reused for a different event.
+ * @param db - The open database.
+ * @param event - A validated event.
+ * @returns True when a stored row has the same id and the same content.
+ */
+export function storedEventMatches(db: Db, event: ActivityEvent): boolean {
+  const columns = eventColumns(event);
+  const details = columns.pop() as string; // compared as data below: object key order is not content
+  const row = db
+    .prepare(
+      `SELECT details FROM activity_events WHERE id = ? AND occurred_at = ? AND occurred_ms = ? AND source = ? AND type = ?
+         AND server_id IS ? AND actor_type = ? AND actor_id IS ? AND via IS ? AND outcome = ? AND request_id IS ?`,
+    )
+    .get(...columns) as { details: string } | undefined;
+  return row !== undefined && canonicalJson(JSON.parse(row.details)) === canonicalJson(JSON.parse(details));
+}
+
+/**
+ * JSON text with object keys in sorted order, so equal data compares equal whatever order it was written in.
+ * @param value - Parsed JSON.
+ * @returns The canonical text.
+ */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (typeof value === 'object' && value !== null) {
+    return `{${Object.entries(value)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
 }
 
 /**

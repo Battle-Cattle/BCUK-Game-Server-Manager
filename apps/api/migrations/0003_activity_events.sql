@@ -40,19 +40,30 @@ CREATE TABLE activity_ingest (
   file TEXT PRIMARY KEY,
   byte_offset INTEGER NOT NULL CHECK (byte_offset >= 0),
   inode TEXT NOT NULL,
-  prefix_hash TEXT NOT NULL
+  prefix_hash TEXT NOT NULL,
+  -- Why the last pass stopped before the end of the file, or NULL when it did not (#115). The
+  -- checkpoint is the start of the line that could not be handled, so a stalled file is not healthy.
+  stalled TEXT CHECK (stalled IS NULL OR stalled IN ('quarantine_full'))
 ) STRICT;
 
 -- Complete audit lines that reconciliation refused (#111), kept so they can be replayed by a reader
 -- that accepts them. The line is written in the same transaction that moves the ingest checkpoint
 -- past it, so a consumed line is never lost. `line_hash` (SHA-256 of its bytes) makes a re-read of
--- the same line keep one copy. Rows are removed only by a replay that stores the event. The text is
--- the refused line's original bytes (it failed validation, so treat it as untrusted and never log it);
--- the table is bounded by the reader (rows and bytes), which refuses to advance past a line when
--- the bound is reached.
+-- the same line keep one copy. Rows are removed by a replay that stores the event, or by an authorised
+-- disposition that first writes the line to an evidence file (#115). The text is the refused line's
+-- original bytes (it failed validation, so treat it as untrusted and never log it); the table is
+-- bounded by the reader (rows and bytes). When the bound is reached the checkpoint stops at the
+-- line that did not fit, and the file is reported as stalled.
 CREATE TABLE activity_quarantine (
   line_hash TEXT PRIMARY KEY,
-  file TEXT NOT NULL,
   line BLOB NOT NULL,
   quarantined_at TEXT NOT NULL
 ) STRICT;
+
+-- Every audit file a refused line was seen in (identical bytes in two files are one quarantine row),
+-- so a spool file can be shown clear by line, not by the first file name alone (#115).
+CREATE TABLE activity_quarantine_source (
+  line_hash TEXT NOT NULL REFERENCES activity_quarantine (line_hash) ON DELETE CASCADE,
+  file TEXT NOT NULL,
+  PRIMARY KEY (line_hash, file)
+) STRICT, WITHOUT ROWID;

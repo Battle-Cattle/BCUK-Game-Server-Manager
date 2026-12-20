@@ -1,10 +1,10 @@
-import { createHash, type Hash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Stats } from 'node:fs';
+import { fstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from '../db/database.ts';
-import { feedLines, newLineState, parseLine, type LineSink } from './lines.ts';
+import { closeQuietly, CHUNK_BYTES, isErrno, openPlainFile, readNewLines, startingPoint, type Checkpoint } from './audit-file.ts';
+import { parseLine, type LineSink } from './lines.ts';
 import { storeEvent } from './log.ts';
-import { quarantineLine } from './quarantine.ts';
+import { quarantineLine, QuarantineFullError, type StalledFile } from './quarantine.ts';
 
 /** The monthly audit files the supervisor writes (`appendAuditLine` in the contract). */
 const AUDIT_FILE = /^\d{4}-\d{2}\.jsonl$/;
@@ -19,78 +19,8 @@ export interface ReconcileResult {
   readonly rejected: number;
   /** Files that could not be read or stored this pass (names only), present only when there were some. Later files were still ingested. */
   readonly failedFiles?: readonly string[];
-}
-
-/** What was recorded about a file when it was last ingested. */
-interface Checkpoint {
-  readonly offset: number;
-  readonly inode: string;
-  /** SHA-256 of the first `offset` bytes. */
-  readonly prefixHash: string;
-}
-
-/** Bytes read from the file at a time; with `MAX_LINE_BYTES` this bounds the memory of one pass. */
-const CHUNK_BYTES = 64 * 1024;
-
-/**
- * Opens a file for reading without following a symlink or waiting on a pipe.
- * @param path - The file.
- * @returns The descriptor, or undefined when the file is gone or is a symlink.
- */
-function openPlainFile(path: string): number | undefined {
-  try {
-    return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (isErrno(error, ['ENOENT', 'ELOOP', 'ENXIO'])) return undefined; // vanished since it was listed, a symlink, or a socket
-    throw error;
-  }
-}
-
-/**
- * Whether an error is a system error with one of the codes.
- * @param error - The caught value.
- * @param codes - The error codes.
- * @returns True when it matches.
- */
-function isErrno(error: unknown, codes: readonly string[]): boolean {
-  return error instanceof Error && 'code' in error && typeof error.code === 'string' && codes.includes(error.code);
-}
-
-/**
- * Hashes the first `length` bytes of a file in chunks, so the file is never held whole.
- * @param fd - The open file.
- * @param length - How many leading bytes to hash.
- * @param buffer - The reusable read buffer.
- * @returns The running hash, or undefined when the file is shorter than that.
- */
-function hashPrefix(fd: number, length: number, buffer: Buffer): Hash | undefined {
-  const hash = createHash('sha256');
-  let position = 0;
-  while (position < length) {
-    const read: number = readSync(fd, buffer, 0, Math.min(buffer.length, length - position), position);
-    if (read === 0) return undefined;
-    hash.update(buffer.subarray(0, read));
-    position += read;
-  }
-  return hash;
-}
-
-/**
- * Works out where to start in an open file: after the saved offset when the file is still the one
- * the checkpoint described (same inode, at least as long, every ingested byte unchanged), else at
- * the start. A replacement or an in-place rewrite is therefore read again from the beginning.
- * @param fd - The open file.
- * @param stat - Its stat.
- * @param saved - The checkpoint, if any.
- * @param buffer - The reusable read buffer.
- * @returns The offset to start at and the hash of the bytes before it.
- */
-function startingPoint(fd: number, stat: Stats, saved: Checkpoint | undefined, buffer: Buffer): { start: number; hash: Hash } {
-  if (saved?.inode === String(stat.ino) && stat.size >= saved.offset) {
-    const hash = hashPrefix(fd, saved.offset, buffer);
-    if (hash?.copy().digest('hex') === saved.prefixHash) return { start: saved.offset, hash };
-  }
-  return { start: 0, hash: createHash('sha256') };
+  /** Files that were read only as far as the last line that fit, because the quarantine is full (names and reason). Their valid events before that line were stored; present only when there were some. See `stalledFiles` for the stored state. */
+  readonly stalled?: readonly StalledFile[];
 }
 
 /**
@@ -106,90 +36,123 @@ function loadCheckpoint(db: Db, file: string): Checkpoint | undefined {
   return row === undefined ? undefined : { offset: row.byte_offset, inode: row.inode, prefixHash: row.prefix_hash };
 }
 
-/**
- * Reads the new bytes of an open file in chunks, up to its size at the start of the pass, handing
- * complete lines on. Tracks the hash and offset as of the last newline, so a final line without its
- * newline (a write in progress or cut by a crash) is left for next time.
- * @param fd - The open file.
- * @param end - Where to stop reading.
- * @param from - Where to start, with the hash of the bytes before it.
- * @param from.start - The offset to start at.
- * @param from.hash - The hash of the bytes before it.
- * @param sink - Receives each complete line.
- * @returns The offset after the last newline and the hash of the bytes before it.
- */
-function readNewLines(fd: number, end: number, from: { start: number; hash: Hash }, sink: LineSink): { offset: number; digest: string } {
-  const buffer = Buffer.alloc(CHUNK_BYTES);
-  const state = newLineState();
-  const { hash } = from;
-  let committed = hash.copy();
-  let offset = from.start;
-  let position = from.start;
-  while (position < end) {
-    const read: number = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, end - position), position);
-    if (read === 0) break;
-    const data = buffer.subarray(0, read);
-    const lastNewline: number = data.lastIndexOf(0x0a);
-    const upToNewline: number = lastNewline + 1;
-    hash.update(data.subarray(0, upToNewline));
-    if (upToNewline > 0) {
-      committed = hash.copy();
-      offset = position + upToNewline;
-    }
-    hash.update(data.subarray(upToNewline));
-    feedLines(state, data, sink);
-    position += read;
-  }
-  return { offset, digest: committed.digest('hex') };
+/** Counts for one file, and where it stopped when the quarantine had no room. */
+interface PassState {
+  ingested: number;
+  duplicates: number;
+  rejected: number;
+  /** Whether the pass stopped at a refused line the quarantine had no room for. */
+  stalled: boolean;
 }
 
 /**
- * Closes a read-only descriptor. A close error must not discard a pass that already committed.
- * @param fd - The descriptor.
+ * Builds the sink that stores each line of one file: a valid event is stored, a refused line is
+ * quarantined before the checkpoint passes it, and a refused line with no room stops the pass at
+ * the start of that line.
+ * @param db - The open database.
+ * @param file - The file name.
+ * @param pass - Filled in with the counts.
+ * @returns The sink.
  */
-function closeQuietly(fd: number): void {
+function makeSink(db: Db, file: string, pass: PassState): LineSink {
+  return (line) => {
+    const event = line === undefined ? undefined : parseLine(line);
+    if (event !== undefined) {
+      if (storeEvent(db, event)) pass.ingested += 1;
+      else pass.duplicates += 1;
+    } else if (!keepRefused(db, file, line)) {
+      pass.stalled = true; // nothing of this line was stored; the reader keeps the checkpoint at its start
+      return false;
+    } else pass.rejected += 1;
+    return true;
+  };
+}
+
+/**
+ * Keeps a refused line in the quarantine.
+ * @param db - The open database.
+ * @param file - The file name.
+ * @param line - The line, or undefined for one over the size limit (counted, never copied).
+ * @returns False when the quarantine had no room.
+ * @throws {Error} Any error other than a full quarantine.
+ */
+function keepRefused(db: Db, file: string, line: Buffer | undefined): boolean {
+  if (line === undefined) return true;
   try {
-    closeSync(fd);
-  } catch {
-    // Nothing is written through this descriptor and the data is already read and stored.
+    quarantineLine(db, file, line);
+    return true;
+  } catch (error) {
+    if (error instanceof QuarantineFullError) return false;
+    throw error;
   }
 }
 
 /**
  * Ingests the new complete lines of one audit file in one transaction, then records how far it got
- * and which file that was. The file is read in bounded chunks, never whole.
+ * and which file that was. The file is read in bounded chunks, never whole. When the quarantine has
+ * no room for a refused line, the lines before it are kept and the checkpoint stops at the start
+ * of that line, so one file with many refused lines cannot hold back its valid events and the next
+ * pass continues from there.
  * @param db - The open database.
  * @param dir - The audit directory.
  * @param file - The file name in it.
- * @returns The counts for this file.
+ * @returns The counts for this file, and `stalled` when it stopped early.
  */
 function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
-  const counts = { ingested: 0, duplicates: 0, rejected: 0 };
+  const none = { ingested: 0, duplicates: 0, rejected: 0 };
   const fd = openPlainFile(join(dir, file));
-  if (fd === undefined) return counts;
+  if (fd === undefined) return clearStall(db, [file], none); // no longer a regular file: nothing here can be stalled
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) return counts;
+    if (!stat.isFile()) return clearStall(db, [file], none);
     const from = startingPoint(fd, stat, loadCheckpoint(db, file), Buffer.alloc(CHUNK_BYTES));
+    const pass: PassState = { ingested: 0, duplicates: 0, rejected: 0, stalled: false };
     db.transaction(() => {
-      const sink: LineSink = (line) => {
-        const event = line === undefined ? undefined : parseLine(line);
-        if (event === undefined) {
-          counts.rejected += 1;
-          if (line !== undefined) quarantineLine(db, file, line); // kept before the checkpoint moves past it
-        } else if (storeEvent(db, event)) counts.ingested += 1;
-        else counts.duplicates += 1;
-      };
-      const { offset, digest } = readNewLines(fd, stat.size, from, sink);
-      db.prepare(
-        `INSERT INTO activity_ingest (file, byte_offset, inode, prefix_hash) VALUES (?, ?, ?, ?)
-         ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode, prefix_hash = excluded.prefix_hash`,
-      ).run(file, offset, String(stat.ino), digest);
+      const { offset, digest } = readNewLines(fd, stat.size, from, makeSink(db, file, pass));
+      saveCheckpoint(db, file, { offset, inode: String(stat.ino), prefixHash: digest }, pass.stalled);
     });
-    return counts;
+    const { ingested, duplicates, rejected, stalled } = pass;
+    const counts = { ingested, duplicates, rejected };
+    return stalled ? { ...counts, stalled: [{ file, reason: 'quarantine_full' }] } : counts;
   } finally {
     closeQuietly(fd);
   }
+}
+
+/**
+ * The files with a stored stall.
+ * @param db - The open database.
+ * @returns Their names.
+ */
+function storedStalls(db: Db): string[] {
+  return (db.prepare('SELECT file FROM activity_ingest WHERE stalled IS NOT NULL').all() as { file: string }[]).map((row) => row.file);
+}
+
+/**
+ * Forgets the stored stall of files that can no longer be read as audit files, so status does not
+ * keep reporting them. The checkpoint stays.
+ * @param db - The open database.
+ * @param files - The file names.
+ * @param result - Returned as is.
+ * @returns `result`.
+ */
+function clearStall<T>(db: Db, files: readonly string[], result: T): T {
+  for (const file of files) db.prepare('UPDATE activity_ingest SET stalled = NULL WHERE file = ? AND stalled IS NOT NULL').run(file);
+  return result;
+}
+
+/**
+ * Records how far a file was ingested, and whether the pass stopped early for lack of quarantine room.
+ * @param db - The open database.
+ * @param file - The file name.
+ * @param checkpoint - Where it got to.
+ * @param stalled - Whether the pass stopped at a line that did not fit.
+ */
+function saveCheckpoint(db: Db, file: string, checkpoint: Checkpoint, stalled: boolean): void {
+  db.prepare(
+    `INSERT INTO activity_ingest (file, byte_offset, inode, prefix_hash, stalled) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode, prefix_hash = excluded.prefix_hash, stalled = excluded.stalled`,
+  ).run(file, checkpoint.offset, checkpoint.inode, checkpoint.prefixHash, stalled ? 'quarantine_full' : null);
 }
 
 /**
@@ -206,20 +169,27 @@ export function reconcileSupervisorAudit(db: Db, dir: string): ReconcileResult {
   try {
     names = readdirSync(dir).filter((name) => AUDIT_FILE.test(name)).sort();
   } catch (error) {
-    if (isErrno(error, ['ENOENT'])) return { ingested: 0, duplicates: 0, rejected: 0 }; // the supervisor has written nothing yet
+    if (isErrno(error, ['ENOENT'])) return clearStall(db, storedStalls(db), { ingested: 0, duplicates: 0, rejected: 0 }); // the supervisor has written nothing yet
     throw error; // an unreadable directory must not look like an idle one
   }
+  clearStall(db, storedStalls(db).filter((stored) => !names.includes(stored)), undefined); // a deleted file is not stalled
   const total = { ingested: 0, duplicates: 0, rejected: 0 };
   const failedFiles: string[] = [];
+  const stalled: StalledFile[] = [];
   for (const name of names) {
     try {
       const part = ingestFile(db, dir, name);
       total.ingested += part.ingested;
       total.duplicates += part.duplicates;
       total.rejected += part.rejected;
+      stalled.push(...(part.stalled ?? []));
     } catch {
       failedFiles.push(name); // a failure before the commit rolled it back, so it is retried next pass; the rest carry on
     }
   }
-  return failedFiles.length === 0 ? total : { ...total, failedFiles };
+  return {
+    ...total,
+    ...(failedFiles.length === 0 ? {} : { failedFiles }),
+    ...(stalled.length === 0 ? {} : { stalled }),
+  };
 }
