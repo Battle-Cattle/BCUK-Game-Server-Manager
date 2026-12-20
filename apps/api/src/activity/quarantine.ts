@@ -257,7 +257,8 @@ function verifyExistingEvidence(path: string, bytes: Buffer): void {
     const stat = fstatSync(fd);
     const owner = process.getuid?.();
     if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (owner !== undefined && stat.uid !== owner)) throw new Error('the evidence file is not an owner-only regular file of this process; the row was kept');
-    if (stat.size !== bytes.length || !readAtMost(fd, bytes.length + 1).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
+    const expected: number = bytes.length; // annotated: a Buffer's length is untyped under Qlty's lint, which refuses `+` on it
+    if (stat.size !== expected || !readAtMost(fd, expected + 1).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
     fsyncSync(fd);
   } finally {
     closeSync(fd);
