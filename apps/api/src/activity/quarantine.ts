@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
 import { storedEventMatches, storeEvent } from './log.ts';
@@ -173,7 +173,7 @@ export interface ReleasedLine {
  * safe: an evidence file with the same bytes is accepted.
  * @param db - The open database.
  * @param hash - The held line's hash, from {@link listQuarantine}.
- * @param dir - The evidence directory (created owner-only when absent).
+ * @param dir - The evidence directory (created owner-only when absent); a relative path is resolved against the working directory.
  * @returns What was released, or undefined when no line has that hash or another call took it first.
  * @throws {Error} When the evidence cannot be written or does not match, in which case the row is kept.
  */
@@ -181,9 +181,10 @@ export function exportAndReleaseLine(db: Db, hash: string, dir: string): Release
   const row = db.prepare('SELECT line FROM activity_quarantine WHERE line_hash = ?').get(hash) as { line: Uint8Array } | undefined;
   if (row === undefined) return undefined;
   const bytes = Buffer.from(row.line);
-  const evidenceFile = join(dir, `${hash}.line`);
-  makeDurableDirectory(dir);
-  writeEvidence(evidenceFile, bytes, dir);
+  const evidenceDir = resolve(dir); // absolute, so the walk up flushes every ancestor whatever the working directory
+  const evidenceFile = join(evidenceDir, `${hash}.line`);
+  makeDurableDirectory(evidenceDir);
+  writeEvidence(evidenceFile, bytes, evidenceDir);
   const removed = db.prepare('DELETE FROM activity_quarantine WHERE line_hash = ?').run(hash); // its source rows go with it
   return removed.changes === 0 ? undefined : { hash, bytes: bytes.length, evidenceFile }; // another release or replay took it first: nothing was released here
 }

@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { appendAuditLine } from '@gsm/contract/runtime';
 import type { ActivityEvent } from '@gsm/contract';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -431,7 +431,8 @@ describe('the audit quarantine', () => {
     reconcileSupervisorAudit(db, audit);
     const hash = listQuarantine(db)[0]?.hash ?? '';
     const fresh = join(dir, 'x', 'y', 'fresh');
-    expect(exportAndReleaseLine(db, hash, fresh)).toMatchObject({ evidenceFile: join(fresh, `${hash}.line`) });
+    const relativeFresh = relative(process.cwd(), fresh); // a relative path is resolved first, so every ancestor is still walked
+    expect(exportAndReleaseLine(db, hash, relativeFresh)).toMatchObject({ evidenceFile: join(fresh, `${hash}.line`) });
     expect(readFileSync(join(fresh, `${hash}.line`), 'utf8')).toBe('refused');
     expect(quarantineStatus(db).lines).toBe(0);
   });
