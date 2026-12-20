@@ -420,8 +420,20 @@ describe('the audit quarantine', () => {
     expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow();
     expect(quarantineStatus(db).lines).toBe(1);
     rmSync(join(evidence, `${hash}.line`));
-    expect(exportAndReleaseLine(db, hash, join(dir, 'x', 'y', 'fresh'))).toBeDefined(); // creates and flushes each new level
+    expect(exportAndReleaseLine(db, hash, evidence)).toBeDefined(); // an existing nested directory, with the row still held
     expect(exportAndReleaseLine(db, hash, evidence)).toBeUndefined(); // already released
+  });
+
+  it('creates and flushes every new level of the evidence directory before releasing', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const fresh = join(dir, 'x', 'y', 'fresh');
+    expect(exportAndReleaseLine(db, hash, fresh)).toMatchObject({ evidenceFile: join(fresh, `${hash}.line`) });
+    expect(readFileSync(join(fresh, `${hash}.line`), 'utf8')).toBe('refused');
+    expect(quarantineStatus(db).lines).toBe(0);
   });
 
   it.skipIf(process.getuid?.() === 0)('keeps the row when a directory above the evidence directory cannot be flushed', () => {
