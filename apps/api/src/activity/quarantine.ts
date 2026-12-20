@@ -249,14 +249,15 @@ function writeEvidence(path: string, bytes: Buffer, dir: string): void {
  * Reads an evidence file back through one descriptor, checks it, and flushes it.
  * @param path - The file.
  * @param bytes - The bytes it must hold.
- * @throws {Error} When it is not an owner-only regular file with exactly these bytes.
+ * @throws {Error} When it is not an owner-only regular file of this process with exactly these bytes (its size is checked before it is read).
  */
 function verifyExistingEvidence(path: string, bytes: Buffer): void {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); // a symlink fails here, and a pipe opens at once so the type check below rejects it
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('the evidence file is not an owner-only regular file; the row was kept');
-    if (!readFileSync(fd).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
+    const owner = process.getuid?.();
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (owner !== undefined && stat.uid !== owner)) throw new Error('the evidence file is not an owner-only regular file of this process; the row was kept');
+    if (stat.size !== bytes.length || !readFileSync(fd).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
     fsyncSync(fd);
   } finally {
     closeSync(fd);

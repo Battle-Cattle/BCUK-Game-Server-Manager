@@ -413,7 +413,8 @@ describe('the audit quarantine', () => {
     const hash = listQuarantine(db)[0]?.hash ?? '';
     const evidence = join(dir, 'a', 'b', 'evidence'); // not yet created
     mkdirSync(evidence, { recursive: true });
-    writeFileSync(join(evidence, `${hash}.line`), 'refused', { mode: 0o644 });
+    writeFileSync(join(evidence, `${hash}.line`), 'refused');
+    chmodSync(join(evidence, `${hash}.line`), 0o644); // explicitly, whatever the umask
     expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow(/owner-only/);
     rmSync(join(evidence, `${hash}.line`));
     writeFileSync(join(dir, 'target'), 'refused', { mode: 0o600 });
@@ -506,6 +507,20 @@ describe('the audit quarantine', () => {
     mkdirSync(shared);
     chmodSync(shared, 0o770);
     expect(() => exportAndReleaseLine(db, hash, shared)).toThrow(/not writable by others/);
+    expect(quarantineStatus(db).lines).toBe(1);
+  });
+
+  it('rejects an evidence file larger than the held line without reading it, and keeps the row', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const evidence = join(dir, 'evidence');
+    mkdirSync(evidence, { mode: 0o700 });
+    writeFileSync(join(evidence, `${hash}.line`), 'refused and a great deal more');
+    chmodSync(join(evidence, `${hash}.line`), 0o600);
+    expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow(/does not match/);
     expect(quarantineStatus(db).lines).toBe(1);
   });
 
