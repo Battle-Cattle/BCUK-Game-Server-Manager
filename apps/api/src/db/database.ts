@@ -28,6 +28,19 @@ export interface Db {
 const BUSY_TIMEOUT_MS = 5000;
 
 /**
+ * Creates the file with mode 0600 when it is absent, and does nothing to an existing one (which may
+ * be read-only, and keeps its mode).
+ * @param path - The database file.
+ */
+function createOwnerOnly(path: string): void {
+  try {
+    closeSync(openSync(path, 'wx', 0o600));
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+  }
+}
+
+/**
  * Opens (creating when absent) the manager database with the ADR 0001 D8 settings: WAL,
  * foreign keys on, a busy timeout and `synchronous = FULL`. `recursive_triggers` is on so that an
  * `INSERT OR REPLACE` cannot delete a row past a delete trigger (the activity log's append-only guard).
@@ -37,7 +50,7 @@ const BUSY_TIMEOUT_MS = 5000;
 export function openDatabase(path: string): Db {
   // Create the file owner-only first: SQLite gives its -wal and -shm files the main file's mode, and the
   // activity quarantine keeps raw refused lines. An existing file keeps its mode.
-  if (path !== ':memory:') closeSync(openSync(path, 'a', 0o600));
+  if (path !== ':memory:') createOwnerOnly(path);
   const raw = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   try {
     raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA synchronous = FULL;');
