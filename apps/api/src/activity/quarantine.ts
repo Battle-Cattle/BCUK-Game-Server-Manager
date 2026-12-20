@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
 import { storedEventMatches, storeEvent } from './log.ts';
@@ -174,26 +174,54 @@ export interface ReleasedLine {
  * @param db - The open database.
  * @param hash - The held line's hash, from {@link listQuarantine}.
  * @param dir - The evidence directory (created owner-only when absent).
- * @returns What was released, or undefined when no line has that hash.
+ * @returns What was released, or undefined when no line has that hash or another call took it first.
  * @throws {Error} When the evidence cannot be written or does not match, in which case the row is kept.
  */
 export function exportAndReleaseLine(db: Db, hash: string, dir: string): ReleasedLine | undefined {
   const row = db.prepare('SELECT line FROM activity_quarantine WHERE line_hash = ?').get(hash) as { line: Uint8Array } | undefined;
   if (row === undefined) return undefined;
   const bytes = Buffer.from(row.line);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const evidenceFile = join(dir, `${hash}.line`);
+  makeDurableDirectory(dir);
   writeEvidence(evidenceFile, bytes, dir);
-  db.prepare('DELETE FROM activity_quarantine WHERE line_hash = ?').run(hash); // its source rows go with it
-  return { hash, bytes: bytes.length, evidenceFile };
+  const removed = db.prepare('DELETE FROM activity_quarantine WHERE line_hash = ?').run(hash); // its source rows go with it
+  return removed.changes === 0 ? undefined : { hash, bytes: bytes.length, evidenceFile }; // another release or replay took it first: nothing was released here
 }
 
 /**
- * Writes (or accepts an identical earlier copy of) an evidence file, flushed with its directory.
+ * Creates the evidence directory (owner-only) and flushes every directory entry it created, so the
+ * path itself is durable before a row is released.
+ * @param dir - The directory.
+ */
+function makeDurableDirectory(dir: string): void {
+  const first = mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (first === undefined) return; // it existed already
+  for (let made = dir; ; made = dirname(made)) {
+    flushDirectory(dirname(made)); // the entry for `made` lives in its parent
+    if (made === first) break;
+  }
+}
+
+/**
+ * Flushes a directory's entries to disk.
+ * @param dir - The directory.
+ */
+function flushDirectory(dir: string): void {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Writes the evidence file, or accepts an earlier copy of the same bytes, and flushes the file and
+ * its directory. An existing entry must be an owner-only regular file (a symlink is refused).
  * @param path - The file to write.
  * @param bytes - The line's bytes.
  * @param dir - Its directory.
- * @throws {Error} When the file exists with other bytes or cannot be flushed.
+ * @throws {Error} When the file exists with other bytes, other access or another type, or cannot be flushed.
  */
 function writeEvidence(path: string, bytes: Buffer, dir: string): void {
   try {
@@ -206,12 +234,25 @@ function writeEvidence(path: string, bytes: Buffer, dir: string): void {
     }
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+    verifyExistingEvidence(path, bytes); // an earlier attempt: check it and flush it, as it may not have been
   }
-  if (!readFileSync(path).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
-  const dirFd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  flushDirectory(dir);
+}
+
+/**
+ * Checks an existing evidence file through one descriptor and flushes it.
+ * @param path - The file.
+ * @param bytes - The bytes it must hold.
+ * @throws {Error} When it is not an owner-only regular file with exactly these bytes.
+ */
+function verifyExistingEvidence(path: string, bytes: Buffer): void {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); // a symlink fails here
   try {
-    fsyncSync(dirFd);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('the evidence file is not an owner-only regular file; the row was kept');
+    if (!readFileSync(fd).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
+    fsyncSync(fd);
   } finally {
-    closeSync(dirFd);
+    closeSync(fd);
   }
 }

@@ -396,12 +396,49 @@ describe('the audit quarantine', () => {
     const [held] = listQuarantine(db);
     const evidence = join(dir, 'evidence');
     mkdirSync(evidence);
-    writeFileSync(join(evidence, `${held?.hash ?? ''}.line`), 'something else');
+    writeFileSync(join(evidence, `${held?.hash ?? ''}.line`), 'something else', { mode: 0o600 });
     expect(() => exportAndReleaseLine(db, held?.hash ?? '', evidence)).toThrow(/does not match/);
     expect(quarantineStatus(db).lines).toBe(1);
     rmSync(join(evidence, `${held?.hash ?? ''}.line`));
-    writeFileSync(join(evidence, `${held?.hash ?? ''}.line`), 'refused'); // a retry after a crash finds the same bytes
+    writeFileSync(join(evidence, `${held?.hash ?? ''}.line`), 'refused', { mode: 0o600 }); // a retry after a crash finds the same bytes
     expect(exportAndReleaseLine(db, held?.hash ?? '', evidence)).toBeDefined();
+  });
+
+  it('refuses an existing evidence file that is a symlink or readable by others, and flushes a nested new directory', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const evidence = join(dir, 'a', 'b', 'evidence'); // not yet created
+    mkdirSync(evidence, { recursive: true });
+    writeFileSync(join(evidence, `${hash}.line`), 'refused', { mode: 0o644 });
+    expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow(/owner-only/);
+    rmSync(join(evidence, `${hash}.line`));
+    writeFileSync(join(dir, 'target'), 'refused', { mode: 0o600 });
+    symlinkSync(join(dir, 'target'), join(evidence, `${hash}.line`));
+    expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow();
+    expect(quarantineStatus(db).lines).toBe(1);
+    rmSync(join(evidence, `${hash}.line`));
+    expect(exportAndReleaseLine(db, hash, join(dir, 'x', 'y', 'fresh'))).toBeDefined(); // creates and flushes each new level
+    expect(exportAndReleaseLine(db, hash, evidence)).toBeUndefined(); // already released
+  });
+
+  it('keeps the checkpoint hash tied to the bytes stored when the stall line starts in the same chunk or an earlier one', () => {
+    const insert = db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)');
+    for (let n = 0; n < MAX_QUARANTINED_LINES; n += 1) insert.run(`h${String(n)}`, Buffer.from('x'), 't');
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    const valid = (n: number): string => JSON.stringify({ ...supervisorEvent(1), id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` });
+    for (const [name, padding, base] of [['2026-11.jsonl', 10, 0], ['2026-12.jsonl', 400, 1000]] as const) {
+      const events = Array.from({ length: padding }, (_, n) => valid(base + n + 1)); // 10 events: the bad line starts in the first chunk; 400 (about 80 KiB): in the second
+      writeFileSync(join(audit, name), `${events.join('\n')}\n${'x'.repeat(100 * 1024)}\n${valid(base + 900)}\n`); // the bad line also spans a chunk boundary
+      expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: padding, stalled: [{ file: name }] });
+      db.exec('DELETE FROM activity_quarantine');
+      expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 1, rejected: 1 }); // resumes at the bad line, so the saved prefix hash matched
+      db.exec('DELETE FROM activity_quarantine'); // the bad line is held again by now: start the next file with a full quarantine
+      for (let n = 0; n < MAX_QUARANTINED_LINES; n += 1) insert.run(`${name}${String(n)}`, Buffer.from('x'), 't');
+    }
   });
 
   it('keeps a held line whose id is stored with different content, and counts it as a conflict', () => {

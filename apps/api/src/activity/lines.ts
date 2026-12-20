@@ -12,6 +12,8 @@ export interface LineState {
   seen: number;
   /** Bytes consumed by complete lines (each with its newline) since the state started. */
   consumed: number;
+  /** Where the line last handed to the sink began (what `consumed` was before it), counted the same way. */
+  lineStart: number;
 }
 
 /**
@@ -25,7 +27,7 @@ export type LineSink = (line: Buffer | undefined, end: number) => boolean;
  * @returns An empty state.
  */
 export function newLineState(): LineState {
-  return { parts: [], bytes: 0, skipping: false, seen: 0, consumed: 0 };
+  return { parts: [], bytes: 0, skipping: false, seen: 0, consumed: 0, lineStart: 0 };
 }
 
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -76,6 +78,7 @@ function holdTail(state: LineState, tail: Buffer): void {
 function finishLine(state: LineState, last: Buffer, sink: LineSink): boolean {
   const length: number = last.length;
   const tooLong = state.skipping || state.bytes + length > MAX_LINE_BYTES;
+  state.lineStart = state.consumed;
   state.consumed += state.seen + length + 1;
   const line = tooLong ? undefined : Buffer.concat([...state.parts, last]);
   state.parts = [];

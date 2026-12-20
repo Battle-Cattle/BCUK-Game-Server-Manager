@@ -1,7 +1,7 @@
 import { fstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from '../db/database.ts';
-import { closeQuietly, CHUNK_BYTES, hashPrefix, isErrno, openPlainFile, readNewLines, startingPoint, type Checkpoint } from './audit-file.ts';
+import { closeQuietly, CHUNK_BYTES, isErrno, openPlainFile, readNewLines, startingPoint, type Checkpoint } from './audit-file.ts';
 import { parseLine, type LineSink } from './lines.ts';
 import { storeEvent } from './log.ts';
 import { quarantineLine, QuarantineFullError, type StalledFile } from './quarantine.ts';
@@ -41,8 +41,8 @@ interface PassState {
   ingested: number;
   duplicates: number;
   rejected: number;
-  /** Offset of the line that did not fit, when the pass stopped there. */
-  stalledAt?: number;
+  /** Whether the pass stopped at a refused line the quarantine had no room for. */
+  stalled: boolean;
 }
 
 /**
@@ -51,22 +51,19 @@ interface PassState {
  * the start of that line.
  * @param db - The open database.
  * @param file - The file name.
- * @param start - The offset the pass started at.
  * @param pass - Filled in with the counts.
  * @returns The sink.
  */
-function makeSink(db: Db, file: string, start: number, pass: PassState): LineSink {
-  let lineStart = start;
-  return (line, end) => {
+function makeSink(db: Db, file: string, pass: PassState): LineSink {
+  return (line) => {
     const event = line === undefined ? undefined : parseLine(line);
     if (event !== undefined) {
       if (storeEvent(db, event)) pass.ingested += 1;
       else pass.duplicates += 1;
     } else if (!keepRefused(db, file, line)) {
-      pass.stalledAt = lineStart; // nothing of this line was stored; the checkpoint stays at its start
+      pass.stalled = true; // nothing of this line was stored; the reader keeps the checkpoint at its start
       return false;
     } else pass.rejected += 1;
-    lineStart = start + end;
     return true;
   };
 }
@@ -108,17 +105,14 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
     const stat = fstatSync(fd);
     if (!stat.isFile()) return { ingested: 0, duplicates: 0, rejected: 0 };
     const from = startingPoint(fd, stat, loadCheckpoint(db, file), Buffer.alloc(CHUNK_BYTES));
-    const pass: PassState = { ingested: 0, duplicates: 0, rejected: 0 };
+    const pass: PassState = { ingested: 0, duplicates: 0, rejected: 0, stalled: false };
     db.transaction(() => {
-      const read = readNewLines(fd, stat.size, from, makeSink(db, file, from.start, pass));
-      const offset = pass.stalledAt ?? read.offset;
-      const digest = pass.stalledAt === undefined ? read.digest : hashPrefix(fd, offset, Buffer.alloc(CHUNK_BYTES))?.digest('hex');
-      if (digest === undefined) throw new Error('the file changed while it was read'); // rolled back; retried next pass
-      saveCheckpoint(db, file, { offset, inode: String(stat.ino), prefixHash: digest }, pass.stalledAt !== undefined);
+      const { offset, digest } = readNewLines(fd, stat.size, from, makeSink(db, file, pass));
+      saveCheckpoint(db, file, { offset, inode: String(stat.ino), prefixHash: digest }, pass.stalled);
     });
-    const { ingested, duplicates, rejected, stalledAt } = pass;
+    const { ingested, duplicates, rejected, stalled } = pass;
     const counts = { ingested, duplicates, rejected };
-    return stalledAt === undefined ? counts : { ...counts, stalled: [{ file, reason: 'quarantine_full' }] };
+    return stalled ? { ...counts, stalled: [{ file, reason: 'quarantine_full' }] } : counts;
   } finally {
     closeQuietly(fd);
   }

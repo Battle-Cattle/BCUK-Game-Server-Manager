@@ -44,7 +44,7 @@ export function isErrno(error: unknown, codes: readonly string[]): boolean {
  * @param buffer - The reusable read buffer.
  * @returns The running hash, or undefined when the file is shorter than that.
  */
-export function hashPrefix(fd: number, length: number, buffer: Buffer): Hash | undefined {
+function hashPrefix(fd: number, length: number, buffer: Buffer): Hash | undefined {
   const hash = createHash('sha256');
   let position = 0;
   while (position < length) {
@@ -84,9 +84,9 @@ export function startingPoint(fd: number, stat: Stats, saved: Checkpoint | undef
  * @param from.start - The offset to start at.
  * @param from.hash - The hash of the bytes before it.
  * @param sink - Receives each complete line; returning false stops the read.
- * @returns The offset after the last newline and the hash of the bytes before it (not meaningful after a stop: see `stalledAt`).
+ * @returns The offset after the last newline and the hash of the bytes before it (when the sink stopped the read, the start of the line it stopped at and the hash of the bytes before it).
  */
-export function readNewLines(fd: number, end: number, from: { start: number; hash: Hash }, sink: LineSink): { offset: number; digest: string } {
+export function readNewLines(fd: number, end: number, from: { start: number; hash: Hash }, sink: LineSink): { offset: number; digest: string; stopped: boolean } {
   const buffer = Buffer.alloc(CHUNK_BYTES);
   const state = newLineState();
   const { hash } = from;
@@ -97,18 +97,33 @@ export function readNewLines(fd: number, end: number, from: { start: number; has
     const read: number = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, end - position), position);
     if (read === 0) break;
     const data = buffer.subarray(0, read);
-    const lastNewline: number = data.lastIndexOf(0x0a);
-    const upToNewline: number = lastNewline + 1;
+    if (!feedLines(state, data, sink)) return stoppedAt(from.start + state.lineStart, position, data, hash, committed);
+    const upToNewline: number = data.lastIndexOf(0x0a) + 1;
     hash.update(data.subarray(0, upToNewline));
     if (upToNewline > 0) {
       committed = hash.copy();
       offset = position + upToNewline;
     }
     hash.update(data.subarray(upToNewline));
-    if (!feedLines(state, data, sink)) break;
     position += read;
   }
-  return { offset, digest: committed.digest('hex') };
+  return { offset, digest: committed.digest('hex'), stopped: false };
+}
+
+/**
+ * The checkpoint when the sink stopped the read at the start of a line: the offset and the hash of
+ * exactly the bytes before it, taken from the bytes that were read, never from a later read of the file.
+ * @param lineStart - The offset where the stopping line began.
+ * @param position - The offset of the current chunk.
+ * @param data - The current chunk (not yet hashed).
+ * @param hash - The running hash of every byte before the chunk.
+ * @param committed - The hash as of the last newline before the chunk.
+ * @returns The offset and digest.
+ */
+function stoppedAt(lineStart: number, position: number, data: Buffer, hash: Hash, committed: Hash): { offset: number; digest: string; stopped: true } {
+  const inChunk: number = lineStart - position;
+  const digest = inChunk <= 0 ? committed.digest('hex') : hash.update(data.subarray(0, inChunk)).digest('hex'); // a line begun in an earlier chunk starts at the last newline there
+  return { offset: lineStart, digest, stopped: true };
 }
 
 /**
