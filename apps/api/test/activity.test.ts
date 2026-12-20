@@ -457,6 +457,30 @@ describe('the audit quarantine', () => {
     expect(quarantineStatus(db).lines).toBe(0);
   });
 
+  it.skipIf(process.getuid?.() === 0)('retries a relative evidence directory from inside an existing parent while an ancestor above it is still unflushable', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const closed = join(dir, 'write-search-only-relative');
+    mkdirSync(closed, { mode: 0o300 });
+    const parent = join(closed, 'new-parent');
+    const original = process.cwd();
+    try {
+      expect(() => exportAndReleaseLine(db, hash, join(parent, 'evidence'))).toThrow(); // creates new-parent, cannot flush `closed`
+      process.chdir(parent);
+      expect(() => exportAndReleaseLine(db, hash, 'evidence')).toThrow(); // relative retry still walks the unreadable ancestor
+      expect(quarantineStatus(db).lines).toBe(1);
+      chmodSync(closed, 0o700);
+      expect(exportAndReleaseLine(db, hash, 'evidence')).toBeDefined();
+      expect(quarantineStatus(db).lines).toBe(0);
+    } finally {
+      process.chdir(original);
+      chmodSync(closed, 0o700);
+    }
+  });
+
   it('keeps the checkpoint hash tied to the bytes stored when the stall line starts in the same chunk or an earlier one', () => {
     const insert = db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)');
     for (let n = 0; n < MAX_QUARANTINED_LINES; n += 1) insert.run(`h${String(n)}`, Buffer.from('x'), 't');
