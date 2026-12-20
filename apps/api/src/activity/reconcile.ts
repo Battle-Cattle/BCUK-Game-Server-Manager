@@ -79,7 +79,7 @@ function hashPrefix(fd: number, length: number, buffer: Buffer): Hash | undefine
   const hash = createHash('sha256');
   let position = 0;
   while (position < length) {
-    const read = readSync(fd, buffer, 0, Math.min(buffer.length, length - position), position);
+    const read: number = readSync(fd, buffer, 0, Math.min(buffer.length, length - position), position);
     if (read === 0) return undefined;
     hash.update(buffer.subarray(0, read));
     position += read;
@@ -111,15 +111,16 @@ function startingPoint(fd: number, stat: Stats, saved: Checkpoint | undefined, b
  * @param tail - The bytes after the last newline in the chunk.
  */
 function holdTail(state: LineState, tail: Buffer): void {
-  if (state.skipping || tail.length === 0) return;
-  if (state.bytes + tail.length > MAX_LINE_BYTES) {
+  const length: number = tail.length;
+  if (state.skipping || length === 0) return;
+  if (state.bytes + length > MAX_LINE_BYTES) {
     state.parts = [];
     state.bytes = 0;
     state.skipping = true;
     return;
   }
   state.parts.push(Buffer.from(tail)); // a copy: the read buffer is reused
-  state.bytes += tail.length;
+  state.bytes += length;
 }
 
 /**
@@ -129,7 +130,8 @@ function holdTail(state: LineState, tail: Buffer): void {
  * @param sink - Receives the line.
  */
 function finishLine(state: LineState, last: Buffer, sink: LineSink): void {
-  const tooLong = state.skipping || state.bytes + last.length > MAX_LINE_BYTES;
+  const length: number = last.length;
+  const tooLong = state.skipping || state.bytes + length > MAX_LINE_BYTES;
   sink(tooLong ? undefined : Buffer.concat([...state.parts, last]).toString('utf8'));
   state.parts = [];
   state.bytes = 0;
@@ -146,7 +148,8 @@ function feedLines(state: LineState, data: Buffer, sink: LineSink): void {
   let from = 0;
   for (let newline = data.indexOf(0x0a, from); newline !== -1; newline = data.indexOf(0x0a, from)) {
     finishLine(state, data.subarray(from, newline), sink);
-    from = newline + 1;
+    const next: number = newline;
+    from = next + 1;
   }
   holdTail(state, data.subarray(from));
 }
@@ -200,10 +203,11 @@ function readNewLines(fd: number, end: number, from: { start: number; hash: Hash
   let offset = from.start;
   let position = from.start;
   while (position < end) {
-    const read = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, end - position), position);
+    const read: number = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, end - position), position);
     if (read === 0) break;
     const data = buffer.subarray(0, read);
-    const upToNewline = data.lastIndexOf(0x0a) + 1;
+    const lastNewline: number = data.lastIndexOf(0x0a);
+    const upToNewline: number = lastNewline + 1;
     hash.update(data.subarray(0, upToNewline));
     if (upToNewline > 0) {
       committed = hash.copy();
