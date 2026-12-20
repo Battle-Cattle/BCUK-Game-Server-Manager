@@ -143,6 +143,18 @@ function readNewLines(fd: number, end: number, from: { start: number; hash: Hash
 }
 
 /**
+ * Closes a read-only descriptor. A close error must not discard a pass that already committed.
+ * @param fd - The descriptor.
+ */
+function closeQuietly(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // Nothing is written through this descriptor and the data is already read and stored.
+  }
+}
+
+/**
  * Ingests the new complete lines of one audit file in one transaction, then records how far it got
  * and which file that was. The file is read in bounded chunks, never whole.
  * @param db - The open database.
@@ -173,7 +185,7 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
     });
     return counts;
   } finally {
-    closeSync(fd);
+    closeQuietly(fd);
   }
 }
 
@@ -203,7 +215,7 @@ export function reconcileSupervisorAudit(db: Db, dir: string): ReconcileResult {
       total.duplicates += part.duplicates;
       total.rejected += part.rejected;
     } catch {
-      failedFiles.push(name); // its transaction rolled back, so it is retried next pass; the rest carry on
+      failedFiles.push(name); // a failure before the commit rolled it back, so it is retried next pass; the rest carry on
     }
   }
   return failedFiles.length === 0 ? total : { ...total, failedFiles };
