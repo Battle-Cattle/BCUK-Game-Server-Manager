@@ -98,7 +98,8 @@ export function readNewLines(fd: number, end: number, from: { start: number; has
     if (read === 0) break;
     const data = buffer.subarray(0, read);
     if (!feedLines(state, data, sink)) return stoppedAt(from.start + state.lineStart, position, data, hash, committed);
-    const upToNewline: number = data.lastIndexOf(0x0a) + 1;
+    const lastNewline: number = data.lastIndexOf(0x0a);
+    const upToNewline: number = lastNewline + 1;
     hash.update(data.subarray(0, upToNewline));
     if (upToNewline > 0) {
       committed = hash.copy();
