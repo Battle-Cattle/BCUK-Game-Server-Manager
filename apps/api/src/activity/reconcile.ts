@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { ActivityEventSchema, type ActivityEvent } from '@gsm/contract';
-import Value from 'typebox/value';
+import { isValidActivityEvent, type ActivityEvent } from '@gsm/contract';
 import type { Db } from '../db/database.ts';
 import { storeEvent } from './log.ts';
 
@@ -112,7 +111,7 @@ function parseLine(line: string): ActivityEvent | undefined {
     const parsed: unknown = JSON.parse(line);
     if (typeof parsed !== 'object' || parsed === null) return undefined;
     const candidate = { ...(parsed as Record<string, unknown>), source: 'supervisor' };
-    return Value.Check(ActivityEventSchema, candidate) ? candidate : undefined;
+    return isValidActivityEvent(candidate) ? candidate : undefined;
   } catch {
     return undefined;
   }
