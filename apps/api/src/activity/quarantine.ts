@@ -239,14 +239,14 @@ function writeEvidence(path: string, bytes: Buffer, dir: string): void {
       closeSync(fd);
     }
   } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
-    verifyExistingEvidence(path, bytes); // an earlier attempt: check it and flush it, as it may not have been
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; // an earlier attempt left it: checked below
   }
+  verifyExistingEvidence(path, bytes); // a new file is read back too, and an earlier attempt's file is flushed again, as it may not have been
   flushDirectory(dir);
 }
 
 /**
- * Checks an existing evidence file through one descriptor and flushes it.
+ * Reads an evidence file back through one descriptor, checks it, and flushes it.
  * @param path - The file.
  * @param bytes - The bytes it must hold.
  * @throws {Error} When it is not an owner-only regular file with exactly these bytes.
