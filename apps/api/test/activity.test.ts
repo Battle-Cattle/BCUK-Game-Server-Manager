@@ -50,6 +50,12 @@ describe('recordEvent and listEvents', () => {
     expect(first?.actor).toEqual({ type: 'user', id: '123', via: 'browser' });
   });
 
+  it('refuses an event time it cannot order, and an unreadable cursor, instead of dropping them', () => {
+    expect(() => recordEvent(db, { type: 'server.stop', actor: { type: 'user' }, outcome: 'success', occurredAt: '2026-12-19T10:00:00Z[UTC]' })).toThrow(/activity schema/);
+    expect(listEvents(db)).toEqual([]);
+    expect(() => listEvents(db, { before: { occurredAt: '2026-11-30T23:59:59.000Z[UTC]', seq: 1 } })).toThrow(/cursor/);
+  });
+
   it('survives a restart of the database', () => {
     recordEvent(db, { type: 'server.start', serverId: 'alpha', actor: { type: 'user', id: '1' }, outcome: 'success' });
     db.close();
@@ -242,6 +248,14 @@ describe('reconcileSupervisorAudit', () => {
     appendFileSync(file, '\n');
     appendAuditLine(audit, supervisorEvent(2));
     expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 1 });
+  });
+
+  it('keeps a line whose event time cannot be ordered for replay instead of counting it stored', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit, { recursive: true });
+    writeFileSync(join(audit, '2026-12.jsonl'), `${JSON.stringify({ ...supervisorEvent(1), occurredAt: '2026-12-19T10:00:00Z[UTC]' })}\n`);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 0, duplicates: 0, rejected: 1 });
+    expect(db.prepare('SELECT count(*) AS c FROM activity_quarantine').get()).toMatchObject({ c: 1 });
   });
 
   it('reports a file it cannot ingest and still reads the later files', () => {

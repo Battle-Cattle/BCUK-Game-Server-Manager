@@ -132,9 +132,10 @@ export function listEvents(db: Db, query: EventQuery = {}): StoredActivityEvent[
     args.push(query.type);
   }
   if (query.before !== undefined) {
-    where.push('(occurred_ms < ? OR (occurred_ms = ? AND seq < ?))');
     const ms = Date.parse(query.before.occurredAt);
-    args.push(ms, ms, query.before.seq);
+    if (!Number.isFinite(ms)) throw new ActivityError('cursor time is not a valid date');
+    where.push('(occurred_ms, seq) < (?, ?)'); // a row-value comparison lets SQLite seek to the cursor instead of scanning newer rows
+    args.push(ms, query.before.seq);
   }
   const limit = Math.min(Math.max(Math.trunc(query.limit ?? 100), 1), 500);
   const sql = `SELECT * FROM activity_events ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY occurred_ms DESC, seq DESC LIMIT ?`;
