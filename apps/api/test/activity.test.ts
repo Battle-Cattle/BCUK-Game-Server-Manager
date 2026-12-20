@@ -297,6 +297,17 @@ describe('the audit quarantine', () => {
     expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ rejected: 1 }); // the held line was not consumed: it is read again and kept
     expect(quarantineStatus(db).lines).toBe(1);
   });
+
+  it('removes a kept line whose event is already stored and refuses to keep more than the byte bound', () => {
+    recordEvent(db, { ...supervisorEvent(1), source: undefined } as never);
+    db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run('h', 'f', JSON.stringify(supervisorEvent(1)), 't');
+    expect(replayQuarantine(db)).toEqual({ replayed: 0, duplicates: 1, remaining: 0 });
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    db.prepare('INSERT INTO activity_quarantine (line_hash, file, line, quarantined_at) VALUES (?, ?, ?, ?)').run('big', 'f', 'x'.repeat(8 * 1024 * 1024), 't');
+    writeFileSync(join(audit, '2026-12.jsonl'), 'bad line\n');
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ failedFiles: ['2026-12.jsonl'] });
+  });
 });
 
 /**
