@@ -251,15 +251,43 @@ function createEvidence(path: string, bytes: Buffer): void {
     if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return;
     throw error;
   }
+  let failure: Error | undefined;
   try {
     writeFileSync(fd, bytes); // writes all of it or throws
     fsyncSync(fd);
   } catch (error) {
-    rmSync(path, { force: true }); // created here, so it is ours to remove
-    throw error;
-  } finally {
-    closeSync(fd);
+    failure = asError(error);
   }
+  try {
+    closeSync(fd);
+  } catch (error) {
+    failure ??= asError(error); // the write's own error, if there was one, is the one to report
+  }
+  if (failure === undefined) return;
+  try {
+    rmSync(path, { force: true }); // created here, so it is ours to remove
+  } catch (cleanup) {
+    throw new Error(`${errorMessage(failure)}; the partial evidence file could not be removed (${errorMessage(cleanup)}); isolate it before retrying`, { cause: cleanup });
+  }
+  throw failure;
+}
+
+/**
+ * A thrown value as an Error.
+ * @param error - What was thrown.
+ * @returns It, or an Error holding its text.
+ */
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/**
+ * The message of a thrown value.
+ * @param error - What was thrown.
+ * @returns Its message.
+ */
+function errorMessage(error: unknown): string {
+  return asError(error).message;
 }
 
 /**
