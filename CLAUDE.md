@@ -22,6 +22,10 @@ Phases 1 to 7 were rechecked against the ADRs on 2026-12-16 (`7bfeeaa`). When pi
 
 These set direction; the ADRs still verify and record them.
 
+## Not deployed (decided 2026-12-20)
+
+**Nothing in this repo has been deployed.** There is no production database, audit spool, release or running service, so there is **no backwards compatibility to preserve**: no upgrade path, no migration rollback, no handling of data written by an earlier version, no compatibility shims. Change schemas, migrations (edit unreleased ones in place if that is simpler), file formats and interfaces freely. Do not add code, documentation or follow-up issues for rollback, legacy data conversion or existing-file modes, and treat review findings that only matter for a deployed system (including CodeRabbit's "rollout and rollback", "existing deployment" and "legacy spool" notes) as not applicable: answer the thread saying the code is not deployed, and do not defer it to an issue. This still applies to design that must be right from the first release (for example the data a first deployment will hold), and to the independence rules below. The owner will end this rule, and change the README notice, when the first release is deployed.
+
 ## Rules that must not be broken
 
 From the spec; the issues repeat them where they apply.
