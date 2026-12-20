@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Db } from '../db/database.ts';
 import { parseLine } from './lines.ts';
@@ -257,9 +257,27 @@ function verifyExistingEvidence(path: string, bytes: Buffer): void {
     const stat = fstatSync(fd);
     const owner = process.getuid?.();
     if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (owner !== undefined && stat.uid !== owner)) throw new Error('the evidence file is not an owner-only regular file of this process; the row was kept');
-    if (stat.size !== bytes.length || !readFileSync(fd).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
+    if (stat.size !== bytes.length || !readAtMost(fd, bytes.length + 1).equals(bytes)) throw new Error('the evidence file does not match the held line; the row was kept');
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Reads up to `limit` bytes from a descriptor, so a file that grows while it is read is never
+ * loaded whole.
+ * @param fd - The open file.
+ * @param limit - The most bytes to read.
+ * @returns What was read (shorter at end of file).
+ */
+function readAtMost(fd: number, limit: number): Buffer {
+  const buffer = Buffer.alloc(limit);
+  let filled = 0;
+  while (filled < limit) {
+    const count: number = readSync(fd, buffer, filled, limit - filled, filled);
+    if (count === 0) break;
+    filled += count;
+  }
+  return buffer.subarray(0, filled);
 }

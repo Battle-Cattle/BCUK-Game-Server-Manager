@@ -524,6 +524,20 @@ describe('the audit quarantine', () => {
     expect(quarantineStatus(db).lines).toBe(1);
   });
 
+  it('rejects an evidence file of the same size with different bytes, and keeps the row', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const evidence = join(dir, 'evidence');
+    mkdirSync(evidence, { mode: 0o700 });
+    writeFileSync(join(evidence, `${hash}.line`), 'refusal'); // 7 bytes like 'refused'
+    chmodSync(join(evidence, `${hash}.line`), 0o600);
+    expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow(/does not match/);
+    expect(quarantineStatus(db).lines).toBe(1);
+  });
+
   it('rejects a named pipe at the evidence path without blocking, and keeps the row', () => {
     const audit = join(dir, 'audit');
     mkdirSync(audit);
