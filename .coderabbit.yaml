@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit reads this on every review. Keep it short; the project rules live in CLAUDE.md.
+language: en-US
+
+reviews:
+  path_instructions:
+    - path: "**"
+      instructions: |
+        NOTHING IN THIS REPOSITORY IS DEPLOYED (decided 2026-12-20; see "Not deployed" in
+        CLAUDE.md and the notice in README.md). There is no production database, audit spool,
+        release or running service, so there is no backwards compatibility to preserve.
+
+        Do not raise findings, architecture notes, rollout/rollback notes, security-review
+        observations or Merge Risk caveats whose only basis is an existing deployment, for example:
+        - rolling back to an older release or migration bundle, or an older opener refusing a
+          newer migration;
+        - the mode or contents of an existing database or file on a host;
+        - data written by an earlier version, legacy formats or spools, upgrade paths, or
+          compatibility shims;
+        - editing an unreleased migration in place instead of adding a new one.
+        Unreleased migrations and schemas may be changed freely.
+
+        Still review everything that must be right in the first release: correctness, security,
+        data integrity and recovery within the code as written (for example a crash, a retry or a
+        full table), tests, and the rules in CLAUDE.md. This instruction ends when the owner says
+        the first release is deployed and removes the README notice.
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - "CLAUDE.md"
+      - "README.md"
+      - "docs/conventions.md"
