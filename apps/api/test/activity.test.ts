@@ -437,7 +437,7 @@ describe('the audit quarantine', () => {
     expect(quarantineStatus(db).lines).toBe(0);
   });
 
-  it.skipIf(process.getuid?.() === 0)('keeps the row when a directory above the evidence directory cannot be flushed', () => {
+  it.skipIf(process.getuid?.() === 0)('keeps the row when a directory above the evidence directory cannot be flushed, and releases it on a retry once it can', () => {
     const audit = join(dir, 'audit');
     mkdirSync(audit);
     writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
@@ -445,12 +445,16 @@ describe('the audit quarantine', () => {
     const hash = listQuarantine(db)[0]?.hash ?? '';
     const closed = join(dir, 'write-search-only');
     mkdirSync(closed, { mode: 0o300 }); // new entries can be made in it, but it cannot be opened to flush
+    const evidence = join(closed, 'new-parent', 'evidence');
     try {
-      expect(() => exportAndReleaseLine(db, hash, join(closed, 'new-parent', 'evidence'))).toThrow();
+      expect(() => exportAndReleaseLine(db, hash, evidence)).toThrow();
       expect(quarantineStatus(db).lines).toBe(1);
+      expect(statSync(evidence).isDirectory()).toBe(true); // the failed attempt did create the path
     } finally {
       chmodSync(closed, 0o700);
     }
+    expect(exportAndReleaseLine(db, hash, evidence)).toBeDefined(); // the retry flushes every ancestor again, now that it can, and only then releases the row
+    expect(quarantineStatus(db).lines).toBe(0);
   });
 
   it('keeps the checkpoint hash tied to the bytes stored when the stall line starts in the same chunk or an earlier one', () => {
