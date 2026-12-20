@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -422,6 +422,22 @@ describe('the audit quarantine', () => {
     rmSync(join(evidence, `${hash}.line`));
     expect(exportAndReleaseLine(db, hash, join(dir, 'x', 'y', 'fresh'))).toBeDefined(); // creates and flushes each new level
     expect(exportAndReleaseLine(db, hash, evidence)).toBeUndefined(); // already released
+  });
+
+  it.skipIf(process.getuid?.() === 0)('keeps the row when a directory above the evidence directory cannot be flushed', () => {
+    const audit = join(dir, 'audit');
+    mkdirSync(audit);
+    writeFileSync(join(audit, '2026-12.jsonl'), 'refused\n');
+    reconcileSupervisorAudit(db, audit);
+    const hash = listQuarantine(db)[0]?.hash ?? '';
+    const closed = join(dir, 'write-search-only');
+    mkdirSync(closed, { mode: 0o300 }); // new entries can be made in it, but it cannot be opened to flush
+    try {
+      expect(() => exportAndReleaseLine(db, hash, join(closed, 'new-parent', 'evidence'))).toThrow();
+      expect(quarantineStatus(db).lines).toBe(1);
+    } finally {
+      chmodSync(closed, 0o700);
+    }
   });
 
   it('keeps the checkpoint hash tied to the bytes stored when the stall line starts in the same chunk or an earlier one', () => {

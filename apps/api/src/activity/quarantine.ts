@@ -191,21 +191,14 @@ export function exportAndReleaseLine(db: Db, hash: string, dir: string): Release
 /**
  * Creates the evidence directory (owner-only) and flushes its parent and every ancestor above it, on
  * every call, so a retry after a failed flush still makes the whole path durable (it cannot tell
- * which entries an earlier attempt created). An ancestor this process may not open is skipped: it is
- * not ours to flush, and the nearest parent must succeed.
+ * which entries an earlier attempt created). Every flush must succeed: a containing directory that
+ * cannot be opened keeps the row, so the evidence path is never released unflushed.
  * @param dir - The directory.
- * @throws {Error} When the directory cannot be created or its parent cannot be flushed.
+ * @throws {Error} When the directory cannot be created or any directory above it cannot be flushed.
  */
 function makeDurableDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  flushDirectory(dirname(dir));
-  for (let ancestor = dirname(dirname(dir)), child = dirname(dir); ancestor !== child; child = ancestor, ancestor = dirname(ancestor)) {
-    try {
-      flushDirectory(ancestor);
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && (error.code === 'EACCES' || error.code === 'EPERM'))) throw error;
-    }
-  }
+  for (let parent = dirname(dir), child = dir; parent !== child; child = parent, parent = dirname(parent)) flushDirectory(parent);
 }
 
 /**
