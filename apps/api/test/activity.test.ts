@@ -213,6 +213,46 @@ describe('reconcileSupervisorAudit', () => {
     expect(() => reconcileSupervisorAudit(db, join(dir, 'not-a-directory'))).toThrow(/ENOTDIR/);
   });
 
+  it('reconciles a file much larger than the read chunk, resumes after it and detects a rewrite deep inside it', () => {
+    const audit = join(dir, 'audit');
+    const file = join(audit, '2026-12.jsonl');
+    appendAuditLine(audit, supervisorEvent(1));
+    const filler = `${'x'.repeat(200_000)}\n`; // rejected lines that push the file past several chunks
+    appendFileSync(file, filler.repeat(3));
+    appendAuditLine(audit, supervisorEvent(2));
+    expect(readFileSync(file).length).toBeGreaterThan(3 * 64 * 1024);
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 2, duplicates: 0, rejected: 3 });
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 0, duplicates: 0, rejected: 0 });
+    appendAuditLine(audit, supervisorEvent(3));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0 });
+    const original = readFileSync(file);
+    const changed = Buffer.from(original);
+    changed[300_000] = 0x79; // a byte deep in the saved prefix
+    writeFileSync(file, changed);
+    expect(reconcileSupervisorAudit(db, audit)).toMatchObject({ ingested: 0, duplicates: 3 });
+  });
+
+  it('rejects a line over the limit without holding it, whether or not it ends in a newline yet', () => {
+    const audit = join(dir, 'audit');
+    const file = join(audit, '2026-12.jsonl');
+    appendAuditLine(audit, supervisorEvent(1));
+    appendFileSync(file, 'y'.repeat(1_100_000));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0 });
+    appendFileSync(file, '\n');
+    appendAuditLine(audit, supervisorEvent(2));
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 1 });
+  });
+
+  it('reports a file it cannot ingest and still reads the later files', () => {
+    const audit = join(dir, 'audit');
+    appendAuditLine(audit, supervisorEvent(1));
+    writeFileSync(join(audit, '2026-11.jsonl'), `${JSON.stringify(supervisorEvent(2))}\n`);
+    db.exec(`CREATE TRIGGER fail_one BEFORE INSERT ON activity_events WHEN NEW.id = '${supervisorEvent(2).id}' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0, failedFiles: ['2026-11.jsonl'] });
+    db.exec('DROP TRIGGER fail_one');
+    expect(reconcileSupervisorAudit(db, audit)).toEqual({ ingested: 1, duplicates: 0, rejected: 0 });
+  });
+
   it('rejects supervisor lines whose details are outside the schema, so a careless writer stores nothing', () => {
     const audit = join(dir, 'audit');
     appendFileSyncRaw(audit, { ...supervisorEvent(1), details: { token: 'leaky-token' } });
