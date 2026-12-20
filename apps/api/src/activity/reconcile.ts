@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { createHash, type Hash } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { isValidActivityEvent, type ActivityEvent } from '@gsm/contract';
 import type { Db } from '../db/database.ts';
@@ -16,6 +16,8 @@ export interface ReconcileResult {
   readonly duplicates: number;
   /** Complete lines that were not a valid event, skipped. Never includes their content. */
   readonly rejected: number;
+  /** Files that could not be read or stored this pass (names only), present only when there were some. Later files were still ingested. */
+  readonly failedFiles?: readonly string[];
 }
 
 /** What was recorded about a file when it was last ingested. */
@@ -26,35 +28,21 @@ interface Checkpoint {
   readonly prefixHash: string;
 }
 
-/** A file's bytes and where this pass starts reading them. */
-interface Chunk {
-  readonly all: Buffer;
-  readonly start: number;
-  readonly inode: string;
+/** Bytes read from the file at a time; with `MAX_LINE_BYTES` this bounds the memory of one pass. */
+const CHUNK_BYTES = 64 * 1024;
+
+/** The longest line kept for parsing. A longer one is rejected without being held in memory. */
+const MAX_LINE_BYTES = 1024 * 1024;
+
+/** Where a pass is in the lines of a file: the unfinished line so far, or skipping an oversize one. */
+interface LineState {
+  parts: Buffer[];
+  bytes: number;
+  skipping: boolean;
 }
 
-/**
- * Hashes bytes.
- * @param bytes - The bytes.
- * @returns A SHA-256 hex digest.
- */
-function hashBytes(bytes: Buffer): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-/**
- * Whether the file is still the one the checkpoint described: same inode, at least as long, and
- * every byte already ingested unchanged. Anything else (a replacement, or a rewrite in place) means
- * it is read again from the start. Audit files are monthly and small, so the whole file is hashed.
- * @param saved - The checkpoint, if any.
- * @param inode - The file's inode now.
- * @param all - The file's bytes now.
- * @returns True when the saved offset can be trusted.
- */
-function sameFile(saved: Checkpoint | undefined, inode: string, all: Buffer): boolean {
-  if (saved?.inode !== inode || all.length < saved.offset) return false;
-  return hashBytes(all.subarray(0, saved.offset)) === saved.prefixHash;
-}
+/** Receives each complete line's text, or undefined for a line over the limit. */
+type LineSink = (line: string | undefined) => void;
 
 /**
  * Opens a file for reading without following a symlink or waiting on a pipe.
@@ -81,24 +69,86 @@ function isErrno(error: unknown, codes: readonly string[]): boolean {
 }
 
 /**
- * Reads one regular file and decides where to start. A missing file, a symlink or a non-file is skipped.
- * @param path - The file.
- * @param saved - The checkpoint from the last pass, if any.
- * @returns The chunk, or undefined when the file is not a regular file.
+ * Hashes the first `length` bytes of a file in chunks, so the file is never held whole.
+ * @param fd - The open file.
+ * @param length - How many leading bytes to hash.
+ * @param buffer - The reusable read buffer.
+ * @returns The running hash, or undefined when the file is shorter than that.
  */
-function readFrom(path: string, saved: Checkpoint | undefined): Chunk | undefined {
-  const fd = openPlainFile(path);
-  if (fd === undefined) return undefined;
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) return undefined;
-    const all = Buffer.alloc(stat.size);
-    readSync(fd, all, 0, stat.size, 0);
-    const inode = String(stat.ino);
-    return { all, start: sameFile(saved, inode, all) ? (saved?.offset ?? 0) : 0, inode };
-  } finally {
-    closeSync(fd);
+function hashPrefix(fd: number, length: number, buffer: Buffer): Hash | undefined {
+  const hash = createHash('sha256');
+  let position = 0;
+  while (position < length) {
+    const read = readSync(fd, buffer, 0, Math.min(buffer.length, length - position), position);
+    if (read === 0) return undefined;
+    hash.update(buffer.subarray(0, read));
+    position += read;
   }
+  return hash;
+}
+
+/**
+ * Works out where to start in an open file: after the saved offset when the file is still the one
+ * the checkpoint described (same inode, at least as long, every ingested byte unchanged), else at
+ * the start. A replacement or an in-place rewrite is therefore read again from the beginning.
+ * @param fd - The open file.
+ * @param stat - Its stat.
+ * @param saved - The checkpoint, if any.
+ * @param buffer - The reusable read buffer.
+ * @returns The offset to start at and the hash of the bytes before it.
+ */
+function startingPoint(fd: number, stat: Stats, saved: Checkpoint | undefined, buffer: Buffer): { start: number; hash: Hash } {
+  if (saved?.inode === String(stat.ino) && stat.size >= saved.offset) {
+    const hash = hashPrefix(fd, saved.offset, buffer);
+    if (hash?.copy().digest('hex') === saved.prefixHash) return { start: saved.offset, hash };
+  }
+  return { start: 0, hash: createHash('sha256') };
+}
+
+/**
+ * Keeps the end of a chunk that has no newline yet, unless the line is already too long.
+ * @param state - The line state.
+ * @param tail - The bytes after the last newline in the chunk.
+ */
+function holdTail(state: LineState, tail: Buffer): void {
+  if (state.skipping || tail.length === 0) return;
+  if (state.bytes + tail.length > MAX_LINE_BYTES) {
+    state.parts = [];
+    state.bytes = 0;
+    state.skipping = true;
+    return;
+  }
+  state.parts.push(Buffer.from(tail)); // a copy: the read buffer is reused
+  state.bytes += tail.length;
+}
+
+/**
+ * Finishes the current line with the bytes up to a newline.
+ * @param state - The line state.
+ * @param last - The line's final piece, without the newline.
+ * @param sink - Receives the line.
+ */
+function finishLine(state: LineState, last: Buffer, sink: LineSink): void {
+  const tooLong = state.skipping || state.bytes + last.length > MAX_LINE_BYTES;
+  sink(tooLong ? undefined : Buffer.concat([...state.parts, last]).toString('utf8'));
+  state.parts = [];
+  state.bytes = 0;
+  state.skipping = false;
+}
+
+/**
+ * Feeds one chunk of bytes through the line state, sending each completed line to the sink.
+ * @param state - The line state.
+ * @param data - The chunk.
+ * @param sink - Receives each complete line.
+ */
+function feedLines(state: LineState, data: Buffer, sink: LineSink): void {
+  let from = 0;
+  for (let newline = data.indexOf(0x0a, from); newline !== -1; newline = data.indexOf(0x0a, from)) {
+    finishLine(state, data.subarray(from, newline), sink);
+    from = newline + 1;
+  }
+  holdTail(state, data.subarray(from));
 }
 
 /**
@@ -118,17 +168,6 @@ function parseLine(line: string): ActivityEvent | undefined {
 }
 
 /**
- * Splits complete text (ending in a newline) into its lines, keeping blank ones so each is judged.
- * @param text - The consumed text.
- * @returns The lines, without the empty piece after the final newline.
- */
-function splitLines(text: string): string[] {
-  const lines = text.split('\n');
-  lines.pop(); // the empty piece after the terminating newline
-  return lines;
-}
-
-/**
  * Reads the saved checkpoint of a file.
  * @param db - The open database.
  * @param file - The file name.
@@ -142,36 +181,74 @@ function loadCheckpoint(db: Db, file: string): Checkpoint | undefined {
 }
 
 /**
+ * Reads the new bytes of an open file in chunks, up to its size at the start of the pass, handing
+ * complete lines on. Tracks the hash and offset as of the last newline, so a final line without its
+ * newline (a write in progress or cut by a crash) is left for next time.
+ * @param fd - The open file.
+ * @param end - Where to stop reading.
+ * @param from - Where to start, with the hash of the bytes before it.
+ * @param from.start - The offset to start at.
+ * @param from.hash - The hash of the bytes before it.
+ * @param sink - Receives each complete line.
+ * @returns The offset after the last newline and the hash of the bytes before it.
+ */
+function readNewLines(fd: number, end: number, from: { start: number; hash: Hash }, sink: LineSink): { offset: number; digest: string } {
+  const buffer = Buffer.alloc(CHUNK_BYTES);
+  const state: LineState = { parts: [], bytes: 0, skipping: false };
+  const { hash } = from;
+  let committed = hash.copy();
+  let offset = from.start;
+  let position = from.start;
+  while (position < end) {
+    const read = readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, end - position), position);
+    if (read === 0) break;
+    const data = buffer.subarray(0, read);
+    const upToNewline = data.lastIndexOf(0x0a) + 1;
+    hash.update(data.subarray(0, upToNewline));
+    if (upToNewline > 0) {
+      committed = hash.copy();
+      offset = position + upToNewline;
+    }
+    hash.update(data.subarray(upToNewline));
+    feedLines(state, data, sink);
+    position += read;
+  }
+  return { offset, digest: committed.digest('hex') };
+}
+
+/**
  * Ingests the new complete lines of one audit file in one transaction, then records how far it got
- * and which file that was. A final line without its newline (a write in progress or cut by a crash)
- * is left for next time.
+ * and which file that was. The file is read in bounded chunks, never whole.
  * @param db - The open database.
  * @param dir - The audit directory.
  * @param file - The file name in it.
  * @returns The counts for this file.
  */
 function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
-  const chunk = readFrom(join(dir, file), loadCheckpoint(db, file));
-  if (chunk === undefined) return { ingested: 0, duplicates: 0, rejected: 0 };
-  const unread = chunk.all.subarray(chunk.start);
-  const lastNewline: number = unread.lastIndexOf(0x0a);
-  const consumed: number = lastNewline + 1; // bytes up to and including the last newline
-  const start: number = chunk.start;
-  const nextOffset: number = start + consumed;
   const counts = { ingested: 0, duplicates: 0, rejected: 0 };
-  db.transaction(() => {
-    for (const line of splitLines(unread.subarray(0, consumed).toString('utf8'))) {
-      const event = parseLine(line);
-      if (event === undefined) counts.rejected += 1;
-      else if (storeEvent(db, event)) counts.ingested += 1;
-      else counts.duplicates += 1;
-    }
-    db.prepare(
-      `INSERT INTO activity_ingest (file, byte_offset, inode, prefix_hash) VALUES (?, ?, ?, ?)
-       ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode, prefix_hash = excluded.prefix_hash`,
-    ).run(file, nextOffset, chunk.inode, hashBytes(chunk.all.subarray(0, nextOffset)));
-  });
-  return counts;
+  const fd = openPlainFile(join(dir, file));
+  if (fd === undefined) return counts;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return counts;
+    const from = startingPoint(fd, stat, loadCheckpoint(db, file), Buffer.alloc(CHUNK_BYTES));
+    db.transaction(() => {
+      const sink: LineSink = (line) => {
+        const event = line === undefined ? undefined : parseLine(line);
+        if (event === undefined) counts.rejected += 1;
+        else if (storeEvent(db, event)) counts.ingested += 1;
+        else counts.duplicates += 1;
+      };
+      const { offset, digest } = readNewLines(fd, stat.size, from, sink);
+      db.prepare(
+        `INSERT INTO activity_ingest (file, byte_offset, inode, prefix_hash) VALUES (?, ?, ?, ?)
+         ON CONFLICT (file) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode, prefix_hash = excluded.prefix_hash`,
+      ).run(file, offset, String(stat.ino), digest);
+    });
+    return counts;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -181,7 +258,7 @@ function ingestFile(db: Db, dir: string, file: string): ReconcileResult {
  * @param db - The open database.
  * @param dir - The supervisor's audit directory; absent is not an error.
  * @returns The totals.
- * @throws {Error} When the directory exists but cannot be read, so a permission problem is not mistaken for no events.
+ * @throws {Error} When the directory exists but cannot be read, so a permission problem is not mistaken for no events. A single unreadable file is reported in `failedFiles` instead.
  */
 export function reconcileSupervisorAudit(db: Db, dir: string): ReconcileResult {
   let names: string[];
@@ -192,11 +269,16 @@ export function reconcileSupervisorAudit(db: Db, dir: string): ReconcileResult {
     throw error; // an unreadable directory must not look like an idle one
   }
   const total = { ingested: 0, duplicates: 0, rejected: 0 };
+  const failedFiles: string[] = [];
   for (const name of names) {
-    const part = ingestFile(db, dir, name);
-    total.ingested += part.ingested;
-    total.duplicates += part.duplicates;
-    total.rejected += part.rejected;
+    try {
+      const part = ingestFile(db, dir, name);
+      total.ingested += part.ingested;
+      total.duplicates += part.duplicates;
+      total.rejected += part.rejected;
+    } catch {
+      failedFiles.push(name); // its transaction rolled back, so it is retried next pass; the rest carry on
+    }
   }
-  return total;
+  return failedFiles.length === 0 ? total : { ...total, failedFiles };
 }
