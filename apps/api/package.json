@@ -9,6 +9,6 @@
   },
   "dependencies": {
     "@gsm/contract": "*",
-    "typebox": "^1.4.9"
+    "typebox": "^1.4.10"
   }
 }
