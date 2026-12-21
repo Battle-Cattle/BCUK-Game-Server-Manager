@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
+import { Duplex } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isValidResponse } from '@gsm/contract';
@@ -381,6 +382,42 @@ describe('limits', () => {
     const [data] = (await once(raw, 'data')) as [Buffer];
     expect(data.toString()).toContain('413');
     raw.destroy();
+  });
+
+  it('survives a peer that hangs up before a CONNECT or an unparsable request is answered', async () => {
+    const { server } = await start();
+    /**
+     * Resolves when the connection closes (`once` would reject on its error event, which is what is under test).
+     * @param socket - The connection.
+     * @returns A promise of its close.
+     */
+    const closed = (socket: Duplex): Promise<void> =>
+      new Promise((resolve) => {
+        socket.on('close', resolve);
+      });
+    /**
+     * A connection whose writes fail, as the write to a peer that has gone away does.
+     * @returns The connection.
+     */
+    const broken = (): Duplex =>
+      new Duplex({
+        emitClose: true,
+        read: () => undefined,
+        write: (_chunk, _encoding, done) => {
+          done(new Error('EPIPE'));
+        },
+      });
+    for (const authorization of [`Bearer ${SECRET}`, 'Bearer wrong']) {
+      const socket = broken();
+      server.emit('connect', { headers: { authorization }, url: '/v1/health', method: 'CONNECT' }, socket);
+      await closed(socket);
+      expect(socket.destroyed).toBe(true);
+    }
+    const parsed = broken();
+    server.emit('clientError', Object.assign(new Error('bad'), { code: 'HPE_INVALID_METHOD' }), parsed);
+    await closed(parsed);
+    expect(parsed.destroyed).toBe(true);
+    expect((await call('/v1/health')).status).toBe(200);
   });
 
   it('refuses oversized headers with 431 and audits it', async () => {

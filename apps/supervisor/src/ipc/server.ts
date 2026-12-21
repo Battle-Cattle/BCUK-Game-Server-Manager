@@ -110,6 +110,9 @@ function unparsedCode(error: NodeJS.ErrnoException): ErrorCode {
 /**
  * Answers on a raw socket and destroys it once the answer is flushed. Ending only our side would
  * leave the read side open, so a peer that never closes could hold a connection slot for ever.
+ * Node removes its own socket error listener before it emits `connect`, so this installs one: a
+ * peer that hangs up before the answer is written would otherwise raise an unhandled `EPIPE`
+ * and end the supervisor.
  * @param socket - The connection.
  * @param status - The HTTP status to send.
  */
@@ -118,6 +121,9 @@ function closeWith(socket: Duplex, status: number): void {
     socket.destroy();
     return;
   }
+  socket.once('error', () => {
+    socket.destroy();
+  });
   socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`, () => {
     socket.destroy();
   });
