@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ConfigError, Secret, readCredential } from '../src/runtime/index.ts';
+import { ConfigError, Secret, readBearerCredential, readCredential } from '../src/runtime/index.ts';
 
 describe('Secret', () => {
   it('reveals its value only on request and never prints it', () => {
@@ -42,5 +42,39 @@ describe('readCredential', () => {
   it('fails on an empty credential', () => {
     writeFileSync(join(dir, 'empty'), '\n');
     expect(() => readCredential('empty', { CREDENTIALS_DIRECTORY: dir })).toThrow(/is empty/);
+  });
+});
+
+describe('readBearerCredential', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'gsm-bearer-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('accepts a token of visible ASCII characters', () => {
+    writeFileSync(join(dir, 'token'), 'aB3-_.~+/=!\n');
+    expect(readBearerCredential('token', { CREDENTIALS_DIRECTORY: dir }).reveal()).toBe('aB3-_.~+/=!');
+  });
+
+  it.each([
+    ['a space', 'two words'],
+    ['a tab', 'a\tb'],
+    ['an inner newline', 'a\nb'],
+    ['a non-ASCII character', 'caf\u00e9'],
+    ['a control character', 'a\u0001b'],
+  ])('refuses a credential with %s, naming it but never its value', (_label, value) => {
+    writeFileSync(join(dir, 'token'), value);
+    const attempt = (): unknown => readBearerCredential('token', { CREDENTIALS_DIRECTORY: dir });
+    expect(attempt).toThrow(/credential "token"/);
+    expect(attempt).not.toThrow(value);
+  });
+
+  it('still fails like readCredential when the credential is missing or empty', () => {
+    writeFileSync(join(dir, 'empty'), '\n');
+    expect(() => readBearerCredential('empty', { CREDENTIALS_DIRECTORY: dir })).toThrow(/is empty/);
+    expect(() => readBearerCredential('absent', { CREDENTIALS_DIRECTORY: dir })).toThrow(ConfigError);
   });
 });

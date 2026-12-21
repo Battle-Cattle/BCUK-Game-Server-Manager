@@ -25,6 +25,14 @@ describe('supervisor startup', () => {
     expect(config.ipcSecret.reveal()).toBe('bearer');
   });
 
+  it('refuses a secret the bearer header cannot carry, at startup and naming only the credential', async () => {
+    writeFileSync(join(dir, 'supervisor-secret'), 'two words\n');
+    const env = { CREDENTIALS_DIRECTORY: dir };
+    expect(() => loadSupervisorConfig(env)).toThrow(/supervisor-secret/);
+    expect(() => loadSupervisorConfig(env)).not.toThrow(/two words/);
+    expect(await run(env, new AbortController().signal)).toBe(78);
+  });
+
   it('rejects a socket path over the Unix limit', () => {
     const env = { CREDENTIALS_DIRECTORY: dir, GSM_SOCKET_PATH: `/run/${'x'.repeat(100)}.sock` };
     expect(() => loadSupervisorConfig(env)).toThrow(/GSM_SOCKET_PATH/);

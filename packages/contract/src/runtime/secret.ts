@@ -72,3 +72,23 @@ export function readCredential(name: string, env: NodeJS.ProcessEnv): Secret {
   }
   return new Secret(value);
 }
+
+/** Visible ASCII only: what can sit after `Bearer ` in an `Authorization` header and be read back exactly. */
+const BEARER_TOKEN = /^[\x21-\x7e]+$/;
+
+/**
+ * Reads a credential that travels as an `Authorization: Bearer` token, and refuses at startup one
+ * the header cannot carry (whitespace, control or non-ASCII characters). Without this check a
+ * service would start and then answer every request as unauthorised.
+ * @param name - The credential's file name, as for `readCredential`.
+ * @param env - The process environment.
+ * @returns The credential wrapped so it cannot be printed.
+ * @throws {ConfigError} As `readCredential`, or when the value is not a valid bearer token (the message names the credential, never its value).
+ */
+export function readBearerCredential(name: string, env: NodeJS.ProcessEnv): Secret {
+  const secret = readCredential(name, env);
+  if (!BEARER_TOKEN.test(secret.reveal())) {
+    throw new ConfigError([`credential "${name}": must be visible ASCII characters without whitespace (it travels in an Authorization header)`]);
+  }
+  return secret;
+}

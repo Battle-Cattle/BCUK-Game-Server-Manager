@@ -5,7 +5,7 @@ import {
   loadConfig,
   permittedDirectories,
   socketPathField,
-  readCredential,
+  readBearerCredential,
   type ConfigValues,
   type Secret,
 } from '@gsm/contract/runtime';
@@ -49,5 +49,5 @@ export type SupervisorConfig = ConfigValues<typeof supervisorSpec> & {
  */
 export function loadSupervisorConfig(env: NodeJS.ProcessEnv): SupervisorConfig {
   const values = loadConfig(supervisorSpec, env);
-  return { ...values, ipcSecret: readCredential('supervisor-secret', env) };
+  return { ...values, ipcSecret: readBearerCredential('supervisor-secret', env) };
 }

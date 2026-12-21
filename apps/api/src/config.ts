@@ -4,6 +4,7 @@ import {
   Port,
   loadConfig,
   permittedDirectories,
+  readBearerCredential,
   readCredential,
   socketPathField,
   type ConfigValues,
@@ -74,7 +75,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv): ApiConfig {
   const values = loadConfig(apiSpec, env);
   return {
     ...values,
-    supervisorSecret: readCredential('supervisor-secret', env),
+    supervisorSecret: readBearerCredential('supervisor-secret', env),
     managerClientSecret: readCredential('manager-client-secret', env),
   };
 }
