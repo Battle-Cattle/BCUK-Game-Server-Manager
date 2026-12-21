@@ -1,4 +1,4 @@
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, statSync } from 'node:fs';
 import { PROTOCOL_VERSION } from '@gsm/contract';
 
 /** The answer to `health` (the response schema of the contract). */
@@ -57,15 +57,17 @@ export function healthReport(sources: HealthSources): HealthReport {
 }
 
 /**
- * Whether a path exists at all (any kind), so a spool path that is a file counts as unavailable.
+ * Whether a directory entry exists at the path, of any kind and without following a link, so a spool
+ * path that is a file or a dangling symlink counts as unavailable: the audit writer cannot create it.
+ * Any lookup error other than "not there" also counts as present.
  * @param path - The path.
- * @returns True when it exists.
+ * @returns False only when nothing is at the path.
  */
 function pathExists(path: string): boolean {
   try {
-    accessSync(path, constants.F_OK);
+    lstatSync(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 }

@@ -133,13 +133,15 @@ function closeWith(socket: Duplex, status: number): void {
 function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: Duplex): void {
   const current = currentBySocket.get(socket);
   // Only a request still being received was interrupted by this error; a complete one belongs to an earlier request that audits itself.
-  if (current && !current.req.complete) {
-    if (audited.has(current.known)) return;
-    audited.add(current.known);
+  const interrupted = current && !current.req.complete ? current.known : undefined;
+  if (interrupted) {
+    if (audited.has(interrupted)) return;
+    audited.add(interrupted);
   }
   const code = unparsedCode(error);
   const status = code === 'too-large' ? 431 : STATUS[code];
-  audit.refused({ code, status, ...current?.known });
+  // The malformed request is not the earlier complete one, so it takes none of that request's operation.
+  audit.refused({ code, status, ...interrupted });
   closeWith(socket, status);
 }
 

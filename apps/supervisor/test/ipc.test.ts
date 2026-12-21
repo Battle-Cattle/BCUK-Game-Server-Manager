@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -222,6 +222,12 @@ describe('health', () => {
     expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'unavailable' });
   });
 
+  it('is degraded when the audit directory is a dangling symlink the writer cannot create', async () => {
+    symlinkSync(join(dir, 'nowhere'), join(dir, 'audit'));
+    await start();
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', spool: 'unavailable' });
+  });
+
   it('is degraded when an audit append failed, and recovers after one succeeds', async () => {
     await start({ auditDir: join(dir, 'missing', 'audit') });
     await call('/v1/exec');
@@ -408,6 +414,19 @@ describe('limits', () => {
     peer.write('POST /v1/health HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\nNOT HTTP\r\n\r\n');
     peer.on('error', () => undefined);
     await vi.waitFor(() => { expect(auditLines().map((l) => l.details['refusal']).sort()).toEqual(['bad-request', 'unauthorized']); });
+    peer.destroy();
+  });
+
+  it('does not give a malformed pipelined request the operation of the complete request before it', async () => {
+    await start();
+    const peer = connect(join(dir, 's.sock'));
+    peer.on('error', () => undefined);
+    peer.write('POST /v1/health HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\nNOT HTTP\r\n\r\n');
+    await vi.waitFor(() => {
+      const lines = auditLines().map((l) => l.details);
+      expect(lines).toContainEqual({ refusal: 'bad-request', status: 400 });
+      expect(lines).toContainEqual({ refusal: 'unauthorized', status: 401, operation: 'health' });
+    });
     peer.destroy();
   });
 
