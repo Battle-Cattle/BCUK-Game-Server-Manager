@@ -395,14 +395,23 @@ describe('limits', () => {
     for (const peer of peers) peer.destroy();
   });
 
-  it('answers and audits an unsupported Expect header once', async () => {
+  it('answers and audits an unsupported Expect header once, after authentication', async () => {
     await start();
-    const raw = connect(join(dir, 's.sock'));
-    raw.write(`POST /v1/health HTTP/1.1\r\nhost: x\r\nexpect: 200-ok\r\ncontent-length: 2\r\n\r\n`);
-    const [data] = (await once(raw, 'data')) as [Buffer];
-    expect(data.toString()).toContain('417');
-    raw.destroy();
-    expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'bad-request', status: 417, operation: 'health' }]);
+    const send = async (auth: string): Promise<string> => {
+      const raw = connect(join(dir, 's.sock'));
+      raw.write(`POST /v1/health HTTP/1.1\r\nhost: x\r\n${auth}expect: 200-ok\r\ncontent-length: 2\r\n\r\n`);
+      const [data] = (await once(raw, 'data')) as [Buffer];
+      raw.destroy();
+      return data.toString();
+    };
+    expect(await send('')).toContain('401');
+    expect(await send('authorization: Bearer wrong\r\n')).toContain('401');
+    expect(await send(`authorization: Bearer ${SECRET}\r\n`)).toContain('417');
+    expect(auditLines().map((l) => l.details)).toEqual([
+      { refusal: 'unauthorized', status: 401, operation: 'health' },
+      { refusal: 'unauthorized', status: 401, operation: 'health' },
+      { refusal: 'bad-request', status: 417, operation: 'health' },
+    ]);
   });
 
   it('answers and audits a CONNECT request', async () => {

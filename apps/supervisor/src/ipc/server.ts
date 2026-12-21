@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from 'node:stream';
 import { formatProtocol, PROTOCOL_HEADER, PROTOCOL_VERSION, type ErrorCode, type OperationName } from '@gsm/contract';
 import type { Logger, Secret } from '@gsm/contract/runtime';
+import { bearerMatches } from './auth.ts';
 import { createAuditSink, type AuditSink } from './audit.ts';
 import { DEFAULT_LIMITS, RateLimiter, StreamLimiter, type IpcLimits } from './limits.ts';
 import { errorBody, RefusedError, STATUS } from './refusal.ts';
@@ -170,8 +171,11 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   });
   // Node answers an unsupported Expect header itself, with no request event; answer and audit it once instead.
   server.on('checkExpectation', (req, res) => {
-    audit.refused({ code: 'bad-request', status: 417, operation: namedOperation(req) });
-    res.writeHead(417, { connection: 'close', 'content-length': 0, [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION) });
+    // Authentication still comes first: an unauthenticated peer is told so, whatever it sent.
+    const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'bad-request' : 'unauthorized';
+    const status = code === 'bad-request' ? 417 : STATUS[code];
+    audit.refused({ code, status, operation: namedOperation(req) });
+    res.writeHead(status, { connection: 'close', 'content-length': 0, [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION) });
     res.end();
   });
   // Node destroys a CONNECT silently when nothing listens for it; answer and audit it instead.
