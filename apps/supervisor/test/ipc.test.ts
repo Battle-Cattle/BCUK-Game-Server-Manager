@@ -584,6 +584,23 @@ describe('limits', () => {
       expect((await call('/v1/health')).status).toBe(200);
     });
 
+    it('answers an earlier pipelined request before a later parser or CONNECT refusal, in order', async () => {
+      await start();
+      const health = authed('health', 'content-length: 2\r\n\r\n{}');
+      const connectRequest = `CONNECT x:1 HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\n\r\n`;
+      for (const [later, status] of [['NOT HTTP\r\n\r\n', '400'], [connectRequest, '404']] as const) {
+        const answer = await exchange(health + later);
+        const first = answer.indexOf('HTTP/1.1 200');
+        const second = answer.indexOf(`HTTP/1.1 ${status}`);
+        expect(first).toBeGreaterThanOrEqual(0);
+        expect(second).toBeGreaterThan(first);
+      }
+      expect(auditLines().map((l) => l.details)).toEqual([
+        { refusal: 'bad-request', status: 400 },
+        { refusal: 'unknown-operation', status: 404 },
+      ]);
+    });
+
     it('audits two refusals in a row on a kept-alive connection', async () => {
       await start();
       const peer = connect(join(dir, 's.sock'));

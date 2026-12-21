@@ -64,7 +64,7 @@ function codeOf(error: unknown): ErrorCode {
 const audited = new WeakSet<Known>();
 
 /** The connection's latest request and what it was recognised as, for a timeout or parse error that cuts in. */
-const currentBySocket = new WeakMap<Duplex, { readonly known: Known; readonly req: IncomingMessage }>();
+const currentBySocket = new WeakMap<Duplex, { readonly known: Known; readonly req: IncomingMessage; readonly res: ServerResponse }>();
 
 /**
  * Handles one request: runs the pipeline, answers, and audits a refusal once.
@@ -76,7 +76,7 @@ const currentBySocket = new WeakMap<Duplex, { readonly known: Known; readonly re
  */
 async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<typeof route>[1], req: IncomingMessage, res: ServerResponse): Promise<void> {
   const known: Known = {};
-  const current = { known, req };
+  const current = { known, req, res };
   currentBySocket.set(req.socket, current);
   const releases: (() => void)[] = [];
   res.once('close', () => {
@@ -134,6 +134,20 @@ function closeWith(socket: Duplex, status?: number): void {
 }
 
 /**
+ * Runs a raw-socket answer after the response of an earlier, complete request on the same
+ * connection has been written, so a pipelining client gets its answers in the order it asked and a
+ * parser refusal never cuts off a response that is still being prepared. The request an error cut
+ * short is not waited for: it is answered by the caller.
+ * @param socket - The connection.
+ * @param run - What to do once nothing earlier is pending.
+ */
+function afterEarlierResponse(socket: Duplex, run: () => void): void {
+  const earlier = currentBySocket.get(socket);
+  if (earlier?.req.complete && !earlier.res.writableFinished && !earlier.res.destroyed) earlier.res.once('close', run);
+  else run();
+}
+
+/**
  * Answers a request Node could not parse or that timed out, and audits it. Without this handler
  * Node would close such connections silently. A connection the peer reset is only closed, not audited.
  * @param audit - The audit sink.
@@ -152,7 +166,9 @@ function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: 
   if (interrupted) {
     // Already answered and audited (by the pipeline or an Expect refusal): only close, never answer or audit it twice.
     if (audited.has(interrupted)) {
-      closeWith(socket);
+      afterEarlierResponse(socket, () => {
+        closeWith(socket);
+      });
       return;
     }
     audited.add(interrupted);
@@ -162,7 +178,9 @@ function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: 
   const status = code === 'too-large' ? 431 : STATUS[code];
   // The malformed request is not the earlier complete one, so it takes none of that request's operation.
   audit.refused({ code, status, ...interrupted });
-  closeWith(socket, status);
+  afterEarlierResponse(socket, () => {
+    closeWith(socket, status);
+  });
 }
 
 /**
@@ -211,7 +229,7 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
     // Registered like any request, so a framing error that follows in the same read neither audits nor answers it again.
     const operation = namedOperation(req);
     const known: Known = { refusal: code, ...(operation === undefined ? {} : { operation }) };
-    const entry = { known, req };
+    const entry = { known, req, res };
     currentBySocket.set(req.socket, entry);
     audited.add(known);
     res.once('close', () => {
@@ -230,7 +248,9 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   server.on('connect', (req, socket) => {
     const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'unknown-operation' : 'unauthorized';
     audit.refused({ code, status: STATUS[code], operation: namedOperation(req) });
-    closeWith(socket, STATUS[code]);
+    afterEarlierResponse(socket, () => {
+      closeWith(socket, STATUS[code]);
+    });
   });
   await listenOnSocket(server, options.socketPath, gid);
   // A failed accept (for example out of file descriptors) is a server 'error'; unhandled, it would end the process.
