@@ -376,11 +376,14 @@ describe('limits', () => {
 
   it('audits a request cut short by the timeout once, and frees the connection', async () => {
     await start({ limits: small({ headersTimeoutMs: 100, requestTimeoutMs: 150, timeoutCheckMs: 20 }) });
-    const stuck = connect(join(dir, 's.sock'));
+    // A client that never closes its own side: the server must release the connection itself.
+    const stuck = connect({ path: join(dir, 's.sock'), allowHalfOpen: true });
     stuck.write(`POST /v1/getState HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{`);
     const [data] = (await once(stuck, 'data')) as [Buffer];
     expect(data.toString()).toContain('408');
-    await once(stuck, 'close');
+    await once(stuck, 'end');
+    expect(stuck.destroyed).toBe(false);
+    stuck.destroy();
     expect(auditLines().map((l) => l.details['refusal'])).toEqual(['timeout']);
   });
 
