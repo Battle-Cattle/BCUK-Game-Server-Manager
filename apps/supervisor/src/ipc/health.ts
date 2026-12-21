@@ -12,13 +12,15 @@ export interface HealthReport {
 }
 
 /**
- * Whether a path is a directory this process can write and enter (a writable regular file is not one, and a directory without search permission cannot be opened into).
+ * Whether a path is a directory this process can read, write and enter: the audit writer creates
+ * files in it (write, search) and opens it to flush its entries (read), for the audit directory and
+ * for its parent alike. A regular file is not one.
  * @param dir - The path.
- * @returns True when it is a writable directory.
+ * @returns True when it is a directory the audit writer can use.
  */
 function writable(dir: string): boolean {
   try {
-    accessSync(dir, constants.W_OK | constants.X_OK);
+    accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK);
     return statSync(dir).isDirectory();
   } catch {
     return false;

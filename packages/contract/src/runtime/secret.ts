@@ -77,8 +77,15 @@ export function readCredential(name: string, env: NodeJS.ProcessEnv): Secret {
 const BEARER_TOKEN = /^[\x21-\x7e]+$/;
 
 /**
+ * The longest bearer credential accepted. The supervisor's interface refuses request headers over
+ * 8 KiB in total, so a longer token (with `Authorization: Bearer ` and the other headers) could never
+ * reach it intact; half of that budget is the most a token may take.
+ */
+export const MAX_BEARER_LENGTH = 4096;
+
+/**
  * Reads a credential that travels as an `Authorization: Bearer` token, and refuses at startup one
- * the header cannot carry (whitespace, control or non-ASCII characters). Without this check a
+ * the header cannot carry (whitespace, control or non-ASCII characters, or more than `MAX_BEARER_LENGTH` characters). Without this check a
  * service would start and then answer every request as unauthorised.
  * @param name - The credential's file name, as for `readCredential`.
  * @param env - The process environment.
@@ -87,8 +94,12 @@ const BEARER_TOKEN = /^[\x21-\x7e]+$/;
  */
 export function readBearerCredential(name: string, env: NodeJS.ProcessEnv): Secret {
   const secret = readCredential(name, env);
-  if (!BEARER_TOKEN.test(secret.reveal())) {
+  const value = secret.reveal();
+  if (!BEARER_TOKEN.test(value)) {
     throw new ConfigError([`credential "${name}": must be visible ASCII characters without whitespace (it travels in an Authorization header)`]);
+  }
+  if (value.length > MAX_BEARER_LENGTH) {
+    throw new ConfigError([`credential "${name}": is longer than ${String(MAX_BEARER_LENGTH)} characters (it must fit in a request header)`]);
   }
   return secret;
 }

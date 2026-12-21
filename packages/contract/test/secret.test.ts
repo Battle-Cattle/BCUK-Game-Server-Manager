@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ConfigError, Secret, readBearerCredential, readCredential } from '../src/runtime/index.ts';
+import { ConfigError, MAX_BEARER_LENGTH, Secret, readBearerCredential, readCredential } from '../src/runtime/index.ts';
 
 describe('Secret', () => {
   it('reveals its value only on request and never prints it', () => {
@@ -70,6 +70,13 @@ describe('readBearerCredential', () => {
     const attempt = (): unknown => readBearerCredential('token', { CREDENTIALS_DIRECTORY: dir });
     expect(attempt).toThrow(/credential "token"/);
     expect(attempt).not.toThrow(value);
+  });
+
+  it('accepts the longest token and refuses one character more, naming the credential only', () => {
+    writeFileSync(join(dir, 'longest'), 'a'.repeat(MAX_BEARER_LENGTH));
+    expect(readBearerCredential('longest', { CREDENTIALS_DIRECTORY: dir }).reveal()).toHaveLength(MAX_BEARER_LENGTH);
+    writeFileSync(join(dir, 'long'), 'a'.repeat(MAX_BEARER_LENGTH + 1));
+    expect(() => readBearerCredential('long', { CREDENTIALS_DIRECTORY: dir })).toThrow(/credential "long": is longer than/);
   });
 
   it('still fails like readCredential when the credential is missing or empty', () => {

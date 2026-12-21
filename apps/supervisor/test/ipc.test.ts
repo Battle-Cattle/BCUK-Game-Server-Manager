@@ -6,7 +6,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isValidResponse } from '@gsm/contract';
-import { Secret } from '@gsm/contract/runtime';
+import { MAX_BEARER_LENGTH, Secret } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bearerMatches } from '../src/ipc/auth.ts';
 import { DEFAULT_LIMITS, RateLimiter, StreamLimiter, type IpcLimits } from '../src/ipc/limits.ts';
@@ -191,6 +191,12 @@ describe('authentication', () => {
     expect(JSON.stringify(reply)).not.toContain(SECRET);
   });
 
+  it('accepts the longest secret the loaders allow, so no valid credential overflows the header limit', async () => {
+    const longest = 'k'.repeat(MAX_BEARER_LENGTH);
+    await start({ secret: new Secret(longest) });
+    expect((await call('/v1/health', { auth: `Bearer ${longest}` })).status).toBe(200);
+  });
+
   it('accepts the secret, case-insensitive scheme', async () => {
     await start();
     expect((await call('/v1/health', { auth: `bearer ${SECRET}` })).status).toBe(200);
@@ -222,6 +228,22 @@ describe('health', () => {
     const stateless = await start({ stateDir: join(dir, 'missing') });
     expect(stateless).toBeDefined();
     expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'unavailable' });
+  });
+
+  it.skipIf(process.getuid?.() === 0)('is degraded when a directory the writer must flush cannot be read, though it can be written', async () => {
+    await start();
+    await call('/v1/nope'); // creates the audit directory
+    chmodSync(join(dir, 'audit'), 0o300);
+    const audit = (await call('/v1/health')).json;
+    chmodSync(join(dir, 'audit'), 0o750);
+    expect(audit).toMatchObject({ status: 'degraded', stateDir: 'ok', spool: 'unavailable' });
+    const state = join(dir, 'state');
+    mkdirSync(state, { mode: 0o300 });
+    await ipc?.close();
+    ipc = undefined;
+    await start({ stateDir: state, auditDir: join(state, 'audit') });
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'unavailable' });
+    chmodSync(state, 0o700);
   });
 
   it('is degraded when the audit directory is a dangling symlink the writer cannot create', async () => {
