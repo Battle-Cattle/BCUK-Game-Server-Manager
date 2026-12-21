@@ -588,7 +588,9 @@ describe('limits', () => {
       await start();
       const health = authed('health', 'content-length: 2\r\n\r\n{}');
       const connectRequest = `CONNECT x:1 HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\n\r\n`;
-      for (const [later, status] of [['NOT HTTP\r\n\r\n', '400'], [connectRequest, '404']] as const) {
+      // The later request may also be a complete one whose body framing is broken: it replaces the earlier as the connection's latest request.
+      const brokenBody = authed('health', badFraming);
+      for (const [later, status] of [['NOT HTTP\r\n\r\n', '400'], [connectRequest, '404'], [brokenBody, '400']] as const) {
         const answer = await exchange(health + later);
         const first = answer.indexOf('HTTP/1.1 200');
         const second = answer.indexOf(`HTTP/1.1 ${status}`);
@@ -598,6 +600,7 @@ describe('limits', () => {
       expect(auditLines().map((l) => l.details)).toEqual([
         { refusal: 'bad-request', status: 400 },
         { refusal: 'unknown-operation', status: 404 },
+        { refusal: 'bad-request', status: 400, operation: 'health' },
       ]);
     });
 

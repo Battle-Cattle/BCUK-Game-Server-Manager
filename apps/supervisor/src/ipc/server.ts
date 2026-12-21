@@ -66,6 +66,23 @@ const audited = new WeakSet<Known>();
 /** The connection's latest request and what it was recognised as, for a timeout or parse error that cuts in. */
 const currentBySocket = new WeakMap<Duplex, { readonly known: Known; readonly req: IncomingMessage; readonly res: ServerResponse }>();
 
+/** Every response on a connection that is not yet written, however many requests are pipelined behind it. */
+const pendingBySocket = new WeakMap<Duplex, Set<ServerResponse>>();
+
+/**
+ * Records a response as pending on its connection until it closes.
+ * @param socket - The connection.
+ * @param res - The response.
+ */
+function trackResponse(socket: Duplex, res: ServerResponse): void {
+  const pending = pendingBySocket.get(socket) ?? new Set<ServerResponse>();
+  pendingBySocket.set(socket, pending);
+  pending.add(res);
+  res.once('close', () => {
+    pending.delete(res);
+  });
+}
+
 /**
  * Handles one request: runs the pipeline, answers, and audits a refusal once.
  * @param options - The interface's options.
@@ -78,6 +95,7 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
   const known: Known = {};
   const current = { known, req, res };
   currentBySocket.set(req.socket, current);
+  trackResponse(req.socket, res);
   const releases: (() => void)[] = [];
   res.once('close', () => {
     for (const release of releases) release();
@@ -134,17 +152,36 @@ function closeWith(socket: Duplex, status?: number): void {
 }
 
 /**
- * Runs a raw-socket answer after the response of an earlier, complete request on the same
- * connection has been written, so a pipelining client gets its answers in the order it asked and a
- * parser refusal never cuts off a response that is still being prepared. The request an error cut
- * short is not waited for: it is answered by the caller.
+ * Runs a raw-socket answer once every other response still pending on the connection has been
+ * written, so a pipelining client gets its answers in the order it asked and a parser refusal never
+ * cuts off a response that is still being prepared, whichever request the error belongs to.
  * @param socket - The connection.
- * @param run - What to do once nothing earlier is pending.
+ * @param own - The response of the request the answer is for, which is not waited for (none for a request that never reached a handler).
+ * @param run - What to do once nothing else is pending.
  */
-function afterEarlierResponse(socket: Duplex, run: () => void): void {
-  const earlier = currentBySocket.get(socket);
-  if (earlier?.req.complete && !earlier.res.writableFinished && !earlier.res.destroyed) earlier.res.once('close', run);
-  else run();
+function afterEarlierResponses(socket: Duplex, own: ServerResponse | undefined, run: () => void): void {
+  const waiting = [...(pendingBySocket.get(socket) ?? [])].filter((res) => res !== own && !res.writableFinished && !res.destroyed);
+  let remaining = waiting.length;
+  if (remaining === 0) {
+    run();
+    return;
+  }
+  for (const res of waiting) {
+    res.once('close', () => {
+      remaining -= 1;
+      if (remaining === 0) run();
+    });
+  }
+}
+
+/**
+ * Whether the peer has reset or closed the connection, so nothing more can be written to it.
+ * @param error - The error Node reported.
+ * @param socket - The connection.
+ * @returns True when the connection is gone.
+ */
+function peerGone(error: NodeJS.ErrnoException, socket: Duplex): boolean {
+  return error.code === 'ECONNRESET' || !socket.writable;
 }
 
 /**
@@ -156,29 +193,27 @@ function afterEarlierResponse(socket: Duplex, run: () => void): void {
  */
 function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: Duplex): void {
   // A peer that reset the connection sent nothing refusable and cannot be answered (Node's own default does the same).
-  if (error.code === 'ECONNRESET' || !socket.writable) {
+  if (peerGone(error, socket)) {
     socket.destroy();
     return;
   }
   const current = currentBySocket.get(socket);
   // Only a request still being received was interrupted by this error; a complete one belongs to an earlier request that audits itself.
-  const interrupted = current && !current.req.complete ? current.known : undefined;
-  if (interrupted) {
-    // Already answered and audited (by the pipeline or an Expect refusal): only close, never answer or audit it twice.
-    if (audited.has(interrupted)) {
-      afterEarlierResponse(socket, () => {
-        closeWith(socket);
-      });
-      return;
-    }
-    audited.add(interrupted);
+  const interrupted = current?.req.complete === false ? current : undefined;
+  // Already answered and audited (by the pipeline or an Expect refusal): only close, never answer or audit it twice.
+  if (interrupted && audited.has(interrupted.known)) {
+    afterEarlierResponses(socket, interrupted.res, () => {
+      closeWith(socket);
+    });
+    return;
   }
+  if (interrupted) audited.add(interrupted.known);
   // A refusal the pipeline had already chosen for this request (say `unauthorized`) outranks the framing error that cut in before it was written.
-  const code = interrupted?.refusal ?? unparsedCode(error);
+  const code = interrupted?.known.refusal ?? unparsedCode(error);
   const status = code === 'too-large' ? 431 : STATUS[code];
   // The malformed request is not the earlier complete one, so it takes none of that request's operation.
-  audit.refused({ code, status, ...interrupted });
-  afterEarlierResponse(socket, () => {
+  audit.refused({ code, status, ...interrupted?.known });
+  afterEarlierResponses(socket, interrupted?.res, () => {
     closeWith(socket, status);
   });
 }
@@ -231,6 +266,7 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
     const known: Known = { refusal: code, ...(operation === undefined ? {} : { operation }) };
     const entry = { known, req, res };
     currentBySocket.set(req.socket, entry);
+    trackResponse(req.socket, res);
     audited.add(known);
     res.once('close', () => {
       if (currentBySocket.get(req.socket) === entry) currentBySocket.delete(req.socket);
@@ -248,7 +284,7 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   server.on('connect', (req, socket) => {
     const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'unknown-operation' : 'unauthorized';
     audit.refused({ code, status: STATUS[code], operation: namedOperation(req) });
-    afterEarlierResponse(socket, () => {
+    afterEarlierResponses(socket, undefined, () => {
       closeWith(socket, STATUS[code]);
     });
   });
