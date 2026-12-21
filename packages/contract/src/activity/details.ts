@@ -1,6 +1,8 @@
 import Type, { type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { MAX_DETAILS_ENTRIES } from './redact.ts';
+import { ERROR_CODES } from '../protocol/errors.ts';
+import { OPERATION_NAMES } from '../protocol/operations.ts';
 import { ActivityEventSchema, type ActivityEvent, type ActivityEventType } from './events.ts';
 
 /**
@@ -69,6 +71,12 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
       stage: Type.Enum(['download', 'verify', 'extract', 'configure']),
       cause: Type.Enum(['network', 'checksum', 'disk_space', 'permission', 'unsupported', 'unknown']),
     },
+    { additionalProperties: false },
+  ),
+  // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the
+  // path named one. It is built from these fixed values, never from the request's headers, path or body.
+  'supervisor.request_refused': Type.Object(
+    { refusal: Type.Enum(ERROR_CODES), status: Type.Integer({ minimum: 400, maximum: 599 }), operation: Type.Optional(Type.Enum(OPERATION_NAMES)) },
     { additionalProperties: false },
   ),
   'auth.sign_in': Type.Object({ method: Type.Enum(['discord']) }, { additionalProperties: false }),

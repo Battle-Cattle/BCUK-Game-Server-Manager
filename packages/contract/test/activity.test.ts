@@ -77,6 +77,7 @@ describe('per-event-type details schemas', () => {
     'server.forced_termination': { reason: 'stop_timeout', graceSeconds: 30 },
     'server.config_changed': { fields: ['max_players'] },
     'server.install_failed': { stage: 'download', cause: 'network' },
+    'supervisor.request_refused': { refusal: 'unauthorized', status: 401, operation: 'health' },
     'auth.sign_in': { method: 'discord' },
     'auth.sign_in_failed': { reason: 'denied' },
     'auth.sign_out': {},

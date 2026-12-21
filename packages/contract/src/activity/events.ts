@@ -16,6 +16,7 @@ export const ACTIVITY_EVENT_TYPES = [
   'server.forced_termination',
   'server.config_changed',
   'server.install_failed',
+  'supervisor.request_refused',
   'auth.sign_in',
   'auth.sign_in_failed',
   'auth.sign_out',

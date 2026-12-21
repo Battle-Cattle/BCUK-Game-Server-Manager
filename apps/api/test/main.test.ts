@@ -27,6 +27,11 @@ describe('api startup', () => {
     expect(config.managerClientSecret.reveal()).toBe('s2');
   });
 
+  it('refuses a supervisor secret the bearer header cannot carry', () => {
+    writeFileSync(join(dir, 'supervisor-secret'), 'two words\n');
+    expect(() => loadApiConfig({ ...valid, CREDENTIALS_DIRECTORY: dir })).toThrow(/supervisor-secret/);
+  });
+
   it.each([
     ['a non-loopback host', { GSM_API_HOST: '0.0.0.0' }],
     ['an invalid IPv4 octet', { GSM_API_HOST: '127.999.999.999' }],

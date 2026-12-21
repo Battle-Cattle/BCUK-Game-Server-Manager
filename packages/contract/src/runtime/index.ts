@@ -3,6 +3,7 @@ export {
   AbsolutePath,
   LogLevel,
   Port,
+  SocketGroup,
   loadConfig,
   permittedDirectories,
   socketPathField,
@@ -12,5 +13,5 @@ export {
 } from './config.ts';
 export { createLogger, type Logger } from './logger.ts';
 export { EXIT_CONFIG, startService } from './service.ts';
-export { Secret, readCredential } from './secret.ts';
+export { MAX_BEARER_LENGTH, Secret, readBearerCredential, readCredential } from './secret.ts';
 export { appendAuditLine, spoolFileName } from '../activity/spool.ts';
