@@ -86,6 +86,20 @@ describe('operation set', () => {
   });
 });
 
+describe('registration bounds', () => {
+  const registered = (consoleFilter: unknown): boolean => ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: launch, consoleFilter } });
+  const long = 'x'.repeat(5000);
+  it('refuses an over-long console filter text, prefix or rule list', () => {
+    expect(registered({ refuseInput: [{ match: 'exact', text: long }], redactOutput: [] })).toBe(false);
+    expect(registered({ refuseInput: [], redactOutput: [{ afterPrefix: long }] })).toBe(false);
+    expect(registered({ refuseInput: Array.from({ length: 17 }, () => ({ match: 'exact', text: 'a' })), redactOutput: [] })).toBe(false);
+    expect(registered({ refuseInput: [{ match: 'exact', text: 'a' }], redactOutput: [{ afterPrefix: 'code: ' }] })).toBe(true);
+  });
+  it('refuses an over-long secret value', () => {
+    expect(ok('registerDefinition', { ...(valid.registerDefinition as object), secrets: { probe: long } })).toBe(false);
+  });
+});
+
 describe('applyUpdate', () => {
   it('is accepted on start and restart, and a request without it is valid', () => {
     for (const name of ['start', 'restart'] as const) {
