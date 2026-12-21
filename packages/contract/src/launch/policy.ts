@@ -20,6 +20,9 @@ const DEFAULT_CAPS = {
 export type Caps = Readonly<typeof DEFAULT_CAPS>;
 
 const Cap = Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
+/** The longest delay a Node timer can hold; a longer one fires almost at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+const TimeCap = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_TIMER_MS }));
 
 /** The policy file as written: every part may be left out. */
 const PolicyFileSchema = Type.Object(
@@ -36,10 +39,11 @@ const PolicyFileSchema = Type.Object(
           memoryMb: Cap,
           tasks: Cap,
           cpuWeight: Cap,
-          stopTimeoutMs: Cap,
-          probeRequestTimeoutMs: Cap,
-          probeMaxAgeMs: Cap,
-          probeCacheAllowanceMs: Cap,
+          stopTimeoutMs: TimeCap,
+          probeRequestTimeoutMs: TimeCap,
+          probeMaxAgeMs: TimeCap,
+          // Zero forbids any cache allowance.
+          probeCacheAllowanceMs: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_TIMER_MS })),
         },
         { additionalProperties: false },
       ),
@@ -137,6 +141,6 @@ function parsePolicy(text: string): { policy: Policy } | { reason: string } {
 export function loadPolicy(path: string, ownerUid = 0): Policy {
   const file = readTrusted(path, ownerUid);
   const result = 'reason' in file ? file : parsePolicy(file.text);
-  if ('reason' in result) throw new ConfigError([`the policy file ${result.reason}`]);
+  if ('reason' in result) throw new ConfigError([`GSM_POLICY_PATH: the policy file ${result.reason}`]);
   return result.policy;
 }

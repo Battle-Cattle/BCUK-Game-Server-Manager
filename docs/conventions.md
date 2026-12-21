@@ -51,7 +51,7 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 }
 ```
 
-Every part is optional. With no `runtimes` nothing can be registered, `environment` (the names a definition may set) is empty by default, and each cap defaults to the value shown.
+Every part is optional. With no `runtimes` nothing can be registered, `environment` (the names a definition may set) is empty by default, and each cap defaults to the value shown. The `Ms` caps go up to 2147483647 (the longest Node timer), and `probeCacheAllowanceMs` may be 0 to forbid any allowance. A probe must name a loopback TCP management or query port, as the adapter contract requires.
 
 ## Logging and errors
 

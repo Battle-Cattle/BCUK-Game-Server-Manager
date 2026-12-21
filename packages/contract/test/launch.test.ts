@@ -54,6 +54,8 @@ describe('validateRegistration', () => {
     [{ readiness: { kind: 'port-listening', port: 'query' } }, REFUSALS.readinessPort],
     [{ probe: { ...probe, port: 'query' } }, REFUSALS.probePort],
     [{ ports: [{ ...port, exposure: 'public' }] }, REFUSALS.probePort],
+    [{ ports: [{ ...port, protocol: 'udp' }] }, REFUSALS.probePort],
+    [{ ports: [{ ...port, purpose: 'game' }] }, REFUSALS.probePort],
     [{ probe: { ...probe, cacheAllowanceMs: 1 } }, REFUSALS.probeUnverified],
     [{ probe: { ...probe, cacheBypassRequest: '/fresh' } }, REFUSALS.probeUnverified],
     [{ environment: { PATH: '/tmp' } }, REFUSALS.environment],
@@ -112,6 +114,8 @@ describe('loadPolicy', () => {
   it('keeps configured values beside the remaining defaults', () => {
     write(JSON.stringify({ runtimes: { java: '/opt/java' }, environment: ['TZ'], caps: { memoryMb: 1 } }));
     expect(load()).toMatchObject({ runtimes: { java: '/opt/java' }, environment: ['TZ'], caps: { memoryMb: 1, tasks: 1024 } });
+    write('{"caps":{"probeCacheAllowanceMs":0}}');
+    expect(load().caps.probeCacheAllowanceMs).toBe(0);
   });
 
   it.each([
@@ -120,6 +124,7 @@ describe('loadPolicy', () => {
     ['an unknown field', '{"runtime":{}}', /schema/],
     ['an unknown cap', '{"caps":{"memory":1}}', /schema/],
     ['a zero cap', '{"caps":{"tasks":0}}', /schema/],
+    ['a time cap no timer can hold', '{"caps":{"stopTimeoutMs":2147483648}}', /schema/],
     ['a relative runtime path', '{"runtimes":{"java":"bin/java"}}', /schema/],
     ['a runtime path with ".."', '{"runtimes":{"java":"/opt/../java"}}', /schema/],
     ['a runtime named ".."', '{"runtimes":{"..":"/opt/java"}}', /schema/],
@@ -132,7 +137,7 @@ describe('loadPolicy', () => {
   });
 
   it('refuses a missing file, another owner, a writable file, a link, a directory and a FIFO', () => {
-    expect(() => load()).toThrow(/cannot be opened/);
+    expect(() => load()).toThrow(/GSM_POLICY_PATH: the policy file cannot be opened/);
     write('{}');
     expect(() => load(uid + 1)).toThrow(/owned/);
     for (const mode of [0o664, 0o646]) {

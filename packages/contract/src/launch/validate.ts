@@ -1,4 +1,5 @@
 import Value from 'typebox/value';
+import { probePortProblem, readinessPortProblem } from '../adapter/adapter.ts';
 import type { LaunchDefinition, ProbeDefinition } from '../adapter/launch.ts';
 import { RegistrationSchema, type Registration } from '../protocol/registration.ts';
 import type { Caps, Policy } from './policy.ts';
@@ -12,7 +13,7 @@ export const REFUSALS = {
   stopTimeout: 'the stop timeout is above its cap',
   duplicatePort: 'two ports have the same name',
   readinessPort: 'the readiness port is not declared',
-  probePort: 'the probe port is not a declared loopback port',
+  probePort: 'the probe port is not a declared loopback TCP management or query port',
   probeTiming: 'a probe time is above its cap',
   probeUnverified: 'a probe cache allowance or bypass request has no verification test',
 } as const;
@@ -81,15 +82,12 @@ const checkPortNames: Check = (definition) =>
   new Set(definition.ports.map((port) => port.name)).size === definition.ports.length ? undefined : REFUSALS.duplicatePort;
 
 /**
- * A port-listening readiness signal names a declared port. A log-line pattern needs no check: it is
- * matched as a literal and is never compiled as a regular expression.
+ * A port-listening readiness signal names a declared port (the adapter contract's own rule). A log-line
+ * pattern needs no check: it is matched as a literal and is never compiled as a regular expression.
  * @param definition - The launch definition.
  * @returns A refusal for an undeclared port.
  */
-const checkReadiness: Check = (definition) => {
-  const { readiness, ports } = definition;
-  return readiness.kind === 'port-listening' && !ports.some((port) => port.name === readiness.port) ? REFUSALS.readinessPort : undefined;
-};
+const checkReadiness: Check = (definition) => (readinessPortProblem(definition) === undefined ? undefined : REFUSALS.readinessPort);
 
 /**
  * Whether a probe's times are within their caps.
@@ -102,17 +100,18 @@ function probeTooSlow(probe: Exclude<ProbeDefinition, { kind: 'none' }>, caps: C
 }
 
 /**
- * The probe asks a declared loopback port, within its caps, and names the test behind any freshness claim
+ * The probe asks a port the adapter contract allows (declared, loopback, TCP, management or query), within
+ * its caps, and names the test behind any freshness claim
  * (ADR 0005 section 6).
  * @param definition - The launch definition.
  * @param policy - The policy.
  * @returns The first refusal that applies.
  */
 const checkProbe: Check = (definition, policy) => {
-  const { probe, ports } = definition;
+  const { probe } = definition;
   const { caps } = policy;
   if (probe.kind === 'none') return undefined;
-  if (!ports.some((port) => port.name === probe.port && port.exposure === 'loopback')) return REFUSALS.probePort;
+  if (probePortProblem(definition) !== undefined) return REFUSALS.probePort;
   if (probeTooSlow(probe, caps)) return REFUSALS.probeTiming;
   const claims = probe.cacheAllowanceMs > 0 || probe.cacheBypassRequest !== undefined;
   return claims && probe.verifiedBy === undefined ? REFUSALS.probeUnverified : undefined;
