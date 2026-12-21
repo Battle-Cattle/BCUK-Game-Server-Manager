@@ -5,6 +5,7 @@ import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isValidResponse } from '@gsm/contract';
 import { Secret } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bearerMatches } from '../src/ipc/auth.ts';
@@ -203,6 +204,7 @@ describe('health', () => {
     const reply = await call('/v1/health');
     expect(reply.status).toBe(200);
     expect(reply.headers['x-gsm-protocol']).toBe('1.0');
+    expect(isValidResponse('health', reply.json)).toBe(true);
     const { uptimeSeconds, ...rest } = reply.json as { uptimeSeconds: number };
     expect(rest).toEqual({ status: 'ok', protocol: { major: 1, minor: 0 }, servers: 0, stateDir: 'ok', spool: 'ok' });
     expect(Number.isInteger(uptimeSeconds) && uptimeSeconds >= 0).toBe(true);
@@ -475,9 +477,10 @@ describe('limits', () => {
       await start();
       const peer = connect(join(dir, 's.sock'));
       peer.on('error', () => undefined);
+      // A clean close (FIN) in the middle of the body, so the parser reports a truncated request, not a reset.
       peer.write(authed('getState', 'content-length: 50\r\n\r\n{"serverId"'));
       await new Promise((resolve) => setTimeout(resolve, 50));
-      peer.destroy();
+      peer.end();
       await vi.waitFor(() => { expect(auditLines().length).toBeGreaterThan(0); });
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'bad-request', status: 400, operation: 'getState' }]);
