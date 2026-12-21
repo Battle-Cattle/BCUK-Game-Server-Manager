@@ -546,6 +546,44 @@ describe('limits', () => {
       expect((await call('/v1/health')).status).toBe(200);
     });
 
+    /**
+     * Sends one write and collects everything the server answers until it closes the connection.
+     * @param text - The raw request bytes.
+     * @returns What the server wrote.
+     */
+    const exchange = async (text: string): Promise<string> => {
+      const peer = connect(join(dir, 's.sock'));
+      peer.on('error', () => undefined);
+      const chunks: Buffer[] = [];
+      peer.on('data', (c: Buffer) => chunks.push(c));
+      peer.write(text);
+      await Promise.race([once(peer, 'close'), new Promise((resolve) => setTimeout(resolve, 500))]);
+      peer.destroy();
+      return Buffer.concat(chunks).toString();
+    };
+    const badFraming = 'transfer-encoding: chunked\r\n\r\nZ\r\n';
+
+    it.each([
+      ['unauthorized', 401, 'health', `POST /v1/health HTTP/1.1\r\nhost: x\r\n${badFraming}`],
+      ['unknown-operation', 404, undefined, authed('nope', badFraming)],
+      ['unsupported-version', 426, 'health', authed('health', badFraming).replace('x-gsm-protocol: 1.0', 'x-gsm-protocol: 2.0')],
+    ] as const)('keeps the %s refusal the pipeline chose when a framing error arrives in the same read', async (refusal, status, operation, text) => {
+      await start();
+      const answer = await exchange(text);
+      expect(answer.match(/HTTP\/1\.1 /g)).toHaveLength(1);
+      expect(answer).toContain(`HTTP/1.1 ${String(status)}`);
+      expect(auditLines().map((l) => l.details)).toEqual([{ refusal, status, ...(operation === undefined ? {} : { operation }) }]);
+    });
+
+    it('answers and audits an unsupported Expect once when a framing error follows in the same read', async () => {
+      await start();
+      const answer = await exchange(authed('health', `expect: nonsense\r\n${badFraming}`));
+      expect(answer.match(/HTTP\/1\.1 /g)).toHaveLength(1);
+      expect(answer).toContain('HTTP/1.1 417');
+      expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'bad-request', status: 417, operation: 'health' }]);
+      expect((await call('/v1/health')).status).toBe(200);
+    });
+
     it('audits two refusals in a row on a kept-alive connection', async () => {
       await start();
       const peer = connect(join(dir, 's.sock'));

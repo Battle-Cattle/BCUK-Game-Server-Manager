@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import { isOperationName, isValidRequest, OPERATIONS, parseProtocol, PROTOCOL_HEADER, PROTOCOL_VERSION, type OperationName } from '@gsm/contract';
+import { isOperationName, isValidRequest, OPERATIONS, parseProtocol, PROTOCOL_HEADER, PROTOCOL_VERSION, type ErrorCode, type OperationName } from '@gsm/contract';
 import type { Secret } from '@gsm/contract/runtime';
 import { bearerMatches } from './auth.ts';
 import { readJsonBody } from './body.ts';
@@ -13,6 +13,8 @@ export type Handler = (request: Readonly<Record<string, unknown>>) => unknown;
 /** What the pipeline learned about a request, kept for the audit line of a refusal. */
 export interface Known {
   operation?: OperationName;
+  /** The refusal the synchronous checks (secret, operation, protocol) already chose, which the parser must keep if it cuts in before the answer is written. */
+  refusal?: ErrorCode;
   serverId?: string;
   requestId?: string;
 }
@@ -76,6 +78,30 @@ function noteIdentity(body: Readonly<Record<string, unknown>>, known: Known): vo
 }
 
 /**
+ * The checks that need no body: secret, operation, protocol version. A refusal is recorded in
+ * `known` before it is thrown, because the parser can report a framing error in the same read,
+ * before the caller's catch has run, and must not replace the refusal already chosen.
+ * @param req - The request.
+ * @param deps - The secret.
+ * @param known - Filled in as the request is understood.
+ * @returns The operation the request asks for.
+ * @throws {RefusedError} `unauthorized`, `unknown-operation`, `bad-request` or `unsupported-version`.
+ */
+function admit(req: IncomingMessage, deps: RouterDeps, known: Known): OperationName {
+  const named = namedOperation(req);
+  if (named !== undefined) known.operation = named;
+  try {
+    if (!bearerMatches(req.headers.authorization, deps.secret)) throw new RefusedError('unauthorized');
+    const operation = routeOf(req);
+    negotiate(req);
+    return operation;
+  } catch (error) {
+    if (error instanceof RefusedError) known.refusal = error.code;
+    throw error;
+  }
+}
+
+/**
  * Runs the checks in order: secret, operation, protocol version, body, schema, rate, stream cap,
  * then the handler. Authentication comes first so an unauthenticated peer learns nothing else.
  * @param req - The request.
@@ -86,11 +112,7 @@ function noteIdentity(body: Readonly<Record<string, unknown>>, known: Known): vo
  * @throws {RefusedError} For every refusal.
  */
 export async function route(req: IncomingMessage, deps: RouterDeps, known: Known, onClose: (release: () => void) => void): Promise<unknown> {
-  const named = namedOperation(req);
-  if (named !== undefined) known.operation = named;
-  if (!bearerMatches(req.headers.authorization, deps.secret)) throw new RefusedError('unauthorized');
-  const operation = routeOf(req);
-  negotiate(req);
+  const operation = admit(req, deps, known);
   const body = await readJsonBody(req, deps.limits.maxBodyBytes);
   if (!isValidRequest(operation, body)) throw new RefusedError('bad-request');
   const request = body as Readonly<Record<string, unknown>>;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ErrorCode, OperationName } from '@gsm/contract';
 import { appendAuditLine, type Logger } from '@gsm/contract/runtime';
 
-/** What is known about a refused request. Only fixed values: never a header, path or body. */
+/** What is known about a refused request. Fixed values, plus the server and request IDs of a validated body (schema-limited identifiers kept for attribution): never a header, path or body text. */
 interface RefusalRecord {
   readonly code: ErrorCode;
   readonly status: number;

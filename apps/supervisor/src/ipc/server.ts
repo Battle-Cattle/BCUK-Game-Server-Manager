@@ -89,6 +89,7 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
     // A parse-level refusal already answered and audited this request; a peer that hung up mid-body is not an internal fault.
     if (audited.has(known) || (code === 'internal' && req.socket.destroyed)) return;
     audit.refused({ code, status: STATUS[code], ...known });
+    audited.add(known);
     if (code === 'internal') options.log.error('request handler failed');
     send(res, STATUS[code], errorBody(code));
   } finally {
@@ -108,15 +109,16 @@ function unparsedCode(error: NodeJS.ErrnoException): ErrorCode {
 }
 
 /**
- * Answers on a raw socket and destroys it once the answer is flushed. Ending only our side would
- * leave the read side open, so a peer that never closes could hold a connection slot for ever.
+ * Answers on a raw socket (or, with no status, only closes it after what is queued is flushed) and
+ * destroys it. Ending only our side would leave the read side open, so a peer that never closes
+ * could hold a connection slot for ever.
  * Node removes its own socket error listener before it emits `connect`, so this installs one: a
  * peer that hangs up before the answer is written would otherwise raise an unhandled `EPIPE`
  * and end the supervisor.
  * @param socket - The connection.
- * @param status - The HTTP status to send.
+ * @param status - The HTTP status to send; none when the request was already answered.
  */
-function closeWith(socket: Duplex, status: number): void {
+function closeWith(socket: Duplex, status?: number): void {
   if (!socket.writable) {
     socket.destroy();
     return;
@@ -124,9 +126,11 @@ function closeWith(socket: Duplex, status: number): void {
   socket.once('error', () => {
     socket.destroy();
   });
-  socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`, () => {
+  const done = (): void => {
     socket.destroy();
-  });
+  };
+  if (status === undefined) socket.end(done);
+  else socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`, done);
 }
 
 /**
@@ -146,10 +150,15 @@ function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: 
   // Only a request still being received was interrupted by this error; a complete one belongs to an earlier request that audits itself.
   const interrupted = current && !current.req.complete ? current.known : undefined;
   if (interrupted) {
-    if (audited.has(interrupted)) return;
+    // Already answered and audited (by the pipeline or an Expect refusal): only close, never answer or audit it twice.
+    if (audited.has(interrupted)) {
+      closeWith(socket);
+      return;
+    }
     audited.add(interrupted);
   }
-  const code = unparsedCode(error);
+  // A refusal the pipeline had already chosen for this request (say `unauthorized`) outranks the framing error that cut in before it was written.
+  const code = interrupted?.refusal ?? unparsedCode(error);
   const status = code === 'too-large' ? 431 : STATUS[code];
   // The malformed request is not the earlier complete one, so it takes none of that request's operation.
   audit.refused({ code, status, ...interrupted });
@@ -199,7 +208,16 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
     // Authentication still comes first: an unauthenticated peer is told so, whatever it sent.
     const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'bad-request' : 'unauthorized';
     const status = code === 'bad-request' ? 417 : STATUS[code];
-    audit.refused({ code, status, operation: namedOperation(req) });
+    // Registered like any request, so a framing error that follows in the same read neither audits nor answers it again.
+    const operation = namedOperation(req);
+    const known: Known = { refusal: code, ...(operation === undefined ? {} : { operation }) };
+    const entry = { known, req };
+    currentBySocket.set(req.socket, entry);
+    audited.add(known);
+    res.once('close', () => {
+      if (currentBySocket.get(req.socket) === entry) currentBySocket.delete(req.socket);
+    });
+    audit.refused({ code, status, ...known });
     res.writeHead(status, { connection: 'close', 'content-length': 0, [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION) });
     res.end();
   });
