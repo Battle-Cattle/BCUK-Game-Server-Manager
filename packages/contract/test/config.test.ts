@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import Type from 'typebox';
-import { AbsolutePath, ConfigError, LogLevel, Port, loadConfig, socketPathField } from '../src/runtime/index.ts';
+import Value from 'typebox/value';
+import { AbsolutePath, ConfigError, LogLevel, Port, SocketGroup, loadConfig, socketPathField } from '../src/runtime/index.ts';
 
 const spec = {
   dir: { env: 'T_DIR', schema: AbsolutePath },
@@ -94,5 +95,12 @@ describe('defaults are validated', () => {
       dir: { env: 'T_DIR', schema: AbsolutePath },
     } as const;
     expect(() => loadConfig(bad, {})).toThrow(/T_PORT[\s\S]*T_DIR/);
+  });
+});
+
+describe('SocketGroup', () => {
+  it('accepts group names, machine accounts ending in $, and numeric IDs, and rejects the rest', () => {
+    for (const ok of ['gsm-ipc', 'machine$', 'a', '1000', 'x'.repeat(32), `${'x'.repeat(31)}$`]) expect(Value.Check(SocketGroup, ok), ok).toBe(true);
+    for (const bad of ['', '-lead', 'a$b', '$', 'two$$', 'x'.repeat(33), 'sp ace', 'a/b']) expect(Value.Check(SocketGroup, bad), bad).toBe(false);
   });
 });

@@ -63,6 +63,9 @@ function codeOf(error: unknown): ErrorCode {
 /** Sockets whose refusal is already audited, so a request cut short is not audited twice. */
 const audited = new WeakSet<Duplex>();
 
+/** What each connection's current request has already been recognised as, for a timeout that cuts it short. */
+const knownBySocket = new WeakMap<Duplex, Known>();
+
 /**
  * Handles one request: runs the pipeline, answers, and audits a refusal once.
  * @param options - The interface's options.
@@ -73,6 +76,7 @@ const audited = new WeakSet<Duplex>();
  */
 async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<typeof route>[1], req: IncomingMessage, res: ServerResponse): Promise<void> {
   const known: Known = {};
+  knownBySocket.set(req.socket, known);
   const releases: (() => void)[] = [];
   res.once('close', () => {
     for (const release of releases) release();
@@ -86,6 +90,8 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
     audit.refused({ code, status: STATUS[code], ...known });
     if (code === 'internal') options.log.error('request handler failed');
     send(res, STATUS[code], errorBody(code));
+  } finally {
+    knownBySocket.delete(req.socket);
   }
 }
 
@@ -127,7 +133,7 @@ function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: 
   audited.add(socket);
   const code = unparsedCode(error);
   const status = code === 'too-large' ? 431 : STATUS[code];
-  audit.refused({ code, status });
+  audit.refused({ code, status, ...knownBySocket.get(socket) });
   closeWith(socket, status);
 }
 
@@ -178,10 +184,16 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
     res.writeHead(status, { connection: 'close', 'content-length': 0, [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION) });
     res.end();
   });
-  // Node destroys a CONNECT silently when nothing listens for it; answer and audit it instead.
-  server.on('connect', (_req, socket) => {
-    audit.refused({ code: 'unknown-operation', status: STATUS['unknown-operation'] });
-    closeWith(socket, STATUS['unknown-operation']);
+  // Without a listener Node sends `100 Continue` before authentication; authenticate first, then let the normal pipeline answer.
+  server.on('checkContinue', (req, res) => {
+    if (bearerMatches(req.headers.authorization, options.secret)) res.writeContinue();
+    server.emit('request', req, res);
+  });
+  // Node destroys a CONNECT silently when nothing listens for it; answer and audit it instead, authentication first.
+  server.on('connect', (req, socket) => {
+    const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'unknown-operation' : 'unauthorized';
+    audit.refused({ code, status: STATUS[code] });
+    closeWith(socket, STATUS[code]);
   });
   await listenOnSocket(server, options.socketPath, gid);
   return {

@@ -381,10 +381,20 @@ describe('limits', () => {
     stuck.write(`POST /v1/getState HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{`);
     const [data] = (await once(stuck, 'data')) as [Buffer];
     expect(data.toString()).toContain('408');
-    await once(stuck, 'end');
-    expect(stuck.destroyed).toBe(false);
-    stuck.destroy();
-    expect(auditLines().map((l) => l.details['refusal'])).toEqual(['timeout']);
+    try {
+      await once(stuck, 'end');
+      expect(stuck.destroyed).toBe(false);
+      // The server must have released the connection itself, with the client still holding its side.
+      await vi.waitFor(async () => {
+        const open = await new Promise<number>((resolve, reject) => {
+          ipc?.server.getConnections((error, count) => { if (error) reject(error); else resolve(count); });
+        });
+        expect(open).toBe(0);
+      });
+    } finally {
+      stuck.destroy();
+    }
+    expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'timeout', status: 408, operation: 'getState' }]);
   });
 
   it('does not let peers that never close hold every connection slot', async () => {
@@ -417,14 +427,33 @@ describe('limits', () => {
     ]);
   });
 
-  it('answers and audits a CONNECT request', async () => {
+  it('answers and audits a CONNECT request, authentication first', async () => {
     await start();
-    const raw = connect(join(dir, 's.sock'));
-    raw.write('CONNECT example:80 HTTP/1.1\r\nhost: x\r\n\r\n');
-    const [data] = (await once(raw, 'data')) as [Buffer];
-    expect(data.toString()).toContain('404');
-    raw.destroy();
-    expect(auditLines()[0]?.details).toMatchObject({ refusal: 'unknown-operation', status: 404 });
+    const send = async (auth: string): Promise<string> => {
+      const raw = connect(join(dir, 's.sock'));
+      raw.write(`CONNECT example:80 HTTP/1.1\r\nhost: x\r\n${auth}\r\n`);
+      const [data] = (await once(raw, 'data')) as [Buffer];
+      raw.destroy();
+      return data.toString();
+    };
+    expect(await send('')).toContain('401');
+    expect(await send(`authorization: Bearer ${SECRET}\r\n`)).toContain('404');
+    expect(auditLines().map((l) => l.details['refusal'])).toEqual(['unauthorized', 'unknown-operation']);
+  });
+
+  it('does not send 100 Continue before authentication', async () => {
+    await start();
+    const send = async (auth: string): Promise<string> => {
+      const raw = connect(join(dir, 's.sock'));
+      raw.write(`POST /v1/getState HTTP/1.1\r\nhost: x\r\n${auth}expect: 100-continue\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n`);
+      const [data] = (await once(raw, 'data')) as [Buffer];
+      raw.destroy();
+      return data.toString();
+    };
+    const refused = await send('');
+    expect(refused).toContain('401');
+    expect(refused).not.toContain('100 Continue');
+    expect(await send(`authorization: Bearer ${SECRET}\r\n`)).toContain('100 Continue');
   });
 
   it('rate limits console input per server', async () => {
