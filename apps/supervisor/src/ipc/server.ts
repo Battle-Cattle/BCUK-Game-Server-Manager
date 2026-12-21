@@ -127,28 +127,48 @@ function unparsedCode(error: NodeJS.ErrnoException): ErrorCode {
 }
 
 /**
- * Answers on a raw socket (or, with no status, only closes it after what is queued is flushed) and
+ * Answers on a raw socket (or, with no code, only closes it after what is queued is flushed) and
  * destroys it. Ending only our side would leave the read side open, so a peer that never closes
- * could hold a connection slot for ever.
- * Node removes its own socket error listener before it emits `connect`, so this installs one: a
- * peer that hangs up before the answer is written would otherwise raise an unhandled `EPIPE`
- * and end the supervisor.
+ * could hold a connection slot for ever. The answer carries the same JSON body as an ordinary
+ * refusal, so `unsupported-version` still names the version the supervisor speaks.
  * @param socket - The connection.
- * @param status - The HTTP status to send; none when the request was already answered.
+ * @param code - The refusal to send; none when the request was already answered.
+ * @param status - The HTTP status to send, when it is not the code's own.
  */
-function closeWith(socket: Duplex, status?: number): void {
+function closeWith(socket: Duplex, code?: ErrorCode, status?: number): void {
   if (!socket.writable) {
     socket.destroy();
     return;
   }
-  socket.once('error', () => {
-    socket.destroy();
-  });
+  guardSocket(socket);
   const done = (): void => {
     socket.destroy();
   };
-  if (status === undefined) socket.end(done);
-  else socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`, done);
+  if (code === undefined) {
+    socket.end(done);
+    return;
+  }
+  const text = JSON.stringify(errorBody(code));
+  const head = [
+    `HTTP/1.1 ${String(status ?? STATUS[code])} Error`,
+    'connection: close',
+    'content-type: application/json',
+    `content-length: ${String(Buffer.byteLength(text))}`,
+    `${PROTOCOL_HEADER}: ${formatProtocol(PROTOCOL_VERSION)}`,
+  ];
+  socket.end(`${head.join('\r\n')}\r\n\r\n${text}`, done);
+}
+
+/**
+ * Gives a raw socket an error listener. Node removes its own before it emits `connect` (and after
+ * `clientError`), so a peer that resets the connection, or an earlier response whose write fails,
+ * while an answer is still waiting its turn would otherwise raise an unhandled error and end the supervisor.
+ * @param socket - The connection.
+ */
+function guardSocket(socket: Duplex): void {
+  socket.once('error', () => {
+    socket.destroy();
+  });
 }
 
 /**
@@ -214,7 +234,7 @@ function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: 
   // The malformed request is not the earlier complete one, so it takes none of that request's operation.
   audit.refused({ code, status, ...interrupted?.known });
   afterEarlierResponses(socket, interrupted?.res, () => {
-    closeWith(socket, status);
+    closeWith(socket, code, status);
   });
 }
 
@@ -284,8 +304,9 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   server.on('connect', (req, socket) => {
     const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'unknown-operation' : 'unauthorized';
     audit.refused({ code, status: STATUS[code], operation: namedOperation(req) });
+    guardSocket(socket);
     afterEarlierResponses(socket, undefined, () => {
-      closeWith(socket, STATUS[code]);
+      closeWith(socket, code);
     });
   });
   await listenOnSocket(server, options.socketPath, gid);

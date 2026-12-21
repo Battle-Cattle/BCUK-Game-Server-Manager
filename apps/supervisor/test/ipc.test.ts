@@ -604,6 +604,39 @@ describe('limits', () => {
       ]);
     });
 
+    it('names the supported version in a protocol refusal that a framing error did not displace', async () => {
+      await start();
+      const answer = await exchange(authed('health', badFraming).replace('x-gsm-protocol: 1.0', 'x-gsm-protocol: 2.0'));
+      expect(answer).toContain('HTTP/1.1 426');
+      expect(answer).toContain('"supported":{"major":1,"minor":0}');
+    });
+
+    it('keeps an error listener on a connection whose CONNECT refusal waits behind a pending response', async () => {
+      let open: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      await start({ handlers: { health: async () => { await gate; return {}; } } });
+      const accepted: Duplex[] = [];
+      ipc?.server.on('connection', (socket: Duplex) => accepted.push(socket));
+      const peer = connect(join(dir, 's.sock'));
+      peer.on('error', () => undefined);
+      peer.write(authed('health', 'content-length: 2\r\n\r\n{}') + `CONNECT x:1 HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\n\r\n`);
+      await vi.waitFor(() => { expect(auditLines()).toHaveLength(1); });
+      // Node removed its own listener before `connect`; without ours, a reset or failed write during the wait would end the process.
+      expect(() => accepted[0]?.emit('error', new Error('reset'))).not.toThrow();
+      open();
+      peer.destroy();
+      expect((await call('/v1/health')).status).toBe(200);
+    });
+
+    it('delivers the 413 for a chunked body that is still arriving', async () => {
+      await start({ limits: small({ maxBodyBytes: 64 }) });
+      const chunk = 'x'.repeat(200);
+      // No terminating chunk: the body is still open when the limit is passed.
+      const answer = await exchange(authed('health', `transfer-encoding: chunked\r\n\r\n${chunk.length.toString(16)}\r\n${chunk}\r\n`));
+      expect(answer).toContain('HTTP/1.1 413');
+      expect(answer).toContain('"too-large"');
+    });
+
     it('audits two refusals in a row on a kept-alive connection', async () => {
       await start();
       const peer = connect(join(dir, 's.sock'));
