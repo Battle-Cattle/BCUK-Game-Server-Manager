@@ -144,7 +144,7 @@ describe('loadPolicy', () => {
   it('refuses a missing file, another owner, a writable file, a link, a directory and a FIFO', () => {
     expect(() => load()).toThrow(/GSM_POLICY_PATH: the policy file cannot be opened/);
     write('{}');
-    expect(() => load(uid + 1)).toThrow(/owned/);
+    expect(() => load(uid === 1 ? 2 : 1)).toThrow(/owned/);
     for (const mode of [0o664, 0o646]) {
       chmodSync(path, mode);
       expect(() => load()).toThrow(/writable/);

@@ -59,6 +59,6 @@ describe('supervisor startup', () => {
     writeFileSync(env.GSM_SOCKET_PATH, 'not a socket');
     expect(await run(env, stop.signal, uid)).toBe(69);
     expect(await run({ ...env, GSM_POLICY_PATH: join(dir, 'none.json') }, stop.signal, uid)).toBe(78);
-    expect(await run(env, stop.signal, uid + 1)).toBe(78);
+    expect(await run(env, stop.signal, uid === 1 ? 2 : 1)).toBe(78);
   });
 });
