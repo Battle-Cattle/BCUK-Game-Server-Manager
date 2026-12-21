@@ -60,11 +60,11 @@ function codeOf(error: unknown): ErrorCode {
   return error instanceof RefusedError ? error.code : 'internal';
 }
 
-/** Sockets whose refusal is already audited, so a request cut short is not audited twice. */
-const audited = new WeakSet<Duplex>();
+/** Requests whose refusal the parser path already audited, so one cut short is not audited twice. Per request, never per socket: a malformed pipelined request must not hide an earlier request's refusal. */
+const audited = new WeakSet<Known>();
 
-/** What each connection's current request has already been recognised as, for a timeout that cuts it short. */
-const knownBySocket = new WeakMap<Duplex, Known>();
+/** The connection's latest request and what it was recognised as, for a timeout or parse error that cuts in. */
+const currentBySocket = new WeakMap<Duplex, { readonly known: Known; readonly req: IncomingMessage }>();
 
 /**
  * Handles one request: runs the pipeline, answers, and audits a refusal once.
@@ -76,7 +76,8 @@ const knownBySocket = new WeakMap<Duplex, Known>();
  */
 async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<typeof route>[1], req: IncomingMessage, res: ServerResponse): Promise<void> {
   const known: Known = {};
-  knownBySocket.set(req.socket, known);
+  const current = { known, req };
+  currentBySocket.set(req.socket, current);
   const releases: (() => void)[] = [];
   res.once('close', () => {
     for (const release of releases) release();
@@ -85,14 +86,14 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
     send(res, 200, await route(req, deps, known, (release) => releases.push(release)));
   } catch (error) {
     const code = codeOf(error);
-    // A parse-level refusal already answered and audited this socket; a peer that hung up mid-body is not an internal fault.
-    if (audited.has(req.socket) || (code === 'internal' && req.socket.destroyed)) return;
+    // A parse-level refusal already answered and audited this request; a peer that hung up mid-body is not an internal fault.
+    if (audited.has(known) || (code === 'internal' && req.socket.destroyed)) return;
     audit.refused({ code, status: STATUS[code], ...known });
     if (code === 'internal') options.log.error('request handler failed');
     send(res, STATUS[code], errorBody(code));
   } finally {
     // A pipelined request may already have replaced this entry; only drop our own.
-    if (knownBySocket.get(req.socket) === known) knownBySocket.delete(req.socket);
+    if (currentBySocket.get(req.socket) === current) currentBySocket.delete(req.socket);
   }
 }
 
@@ -130,11 +131,15 @@ function closeWith(socket: Duplex, status: number): void {
  * @param socket - The connection.
  */
 function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: Duplex): void {
-  if (audited.has(socket)) return;
-  audited.add(socket);
+  const current = currentBySocket.get(socket);
+  // Only a request still being received was interrupted by this error; a complete one belongs to an earlier request that audits itself.
+  if (current && !current.req.complete) {
+    if (audited.has(current.known)) return;
+    audited.add(current.known);
+  }
   const code = unparsedCode(error);
   const status = code === 'too-large' ? 431 : STATUS[code];
-  audit.refused({ code, status, ...knownBySocket.get(socket) });
+  audit.refused({ code, status, ...current?.known });
   closeWith(socket, status);
 }
 

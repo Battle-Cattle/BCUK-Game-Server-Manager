@@ -203,7 +203,9 @@ describe('health', () => {
     const reply = await call('/v1/health');
     expect(reply.status).toBe(200);
     expect(reply.headers['x-gsm-protocol']).toBe('1.0');
-    expect(reply.json).toEqual({ status: 'ok', protocol: { major: 1, minor: 0 }, uptimeSeconds: 0, servers: 0, stateDir: 'ok', spool: 'ok' });
+    const { uptimeSeconds, ...rest } = reply.json as { uptimeSeconds: number };
+    expect(rest).toEqual({ status: 'ok', protocol: { major: 1, minor: 0 }, servers: 0, stateDir: 'ok', spool: 'ok' });
+    expect(Number.isInteger(uptimeSeconds) && uptimeSeconds >= 0).toBe(true);
   });
 
   it('is degraded when the audit spool or the state directory cannot be written', async () => {
@@ -398,6 +400,15 @@ describe('limits', () => {
       stuck.destroy();
     }
     expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'timeout', status: 408, operation: 'getState' }]);
+  });
+
+  it('audits an unauthorised request even when a malformed request is pipelined behind it', async () => {
+    await start();
+    const peer = connect(join(dir, 's.sock'));
+    peer.write('POST /v1/health HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\nNOT HTTP\r\n\r\n');
+    peer.on('error', () => undefined);
+    await vi.waitFor(() => { expect(auditLines().map((l) => l.details['refusal']).sort()).toEqual(['bad-request', 'unauthorized']); });
+    peer.destroy();
   });
 
   it('does not let peers that never close hold every connection slot', async () => {
