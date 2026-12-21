@@ -50,6 +50,9 @@ export function socketPathField(env: string, defaultPath: string): ConfigField<t
   };
 }
 
+/** A group name (letters, digits, `_`, `-`, `.`) or a numeric ID, for the group that may use a local socket. */
+export const SocketGroup = Type.String({ pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$', description: 'a group name or numeric ID' });
+
 /** A TCP port an unprivileged service may bind. */
 export const Port = Type.Integer({ minimum: 1024, maximum: 65535, description: 'an integer from 1024 to 65535' });
 

@@ -3,6 +3,7 @@ export {
   AbsolutePath,
   LogLevel,
   Port,
+  SocketGroup,
   loadConfig,
   permittedDirectories,
   socketPathField,

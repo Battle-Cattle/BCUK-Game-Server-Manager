@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ describe('supervisor startup', () => {
     const config = loadSupervisorConfig({ CREDENTIALS_DIRECTORY: dir });
     expect(config.stateDir).toBe('/var/lib/gsm-supervisor');
     expect(config.socketPath).toBe('/run/gsm/supervisor.sock');
+    expect(config.socketGroup).toBe('gsm-ipc');
     expect(config.ipcSecret.reveal()).toBe('bearer');
   });
 
@@ -29,9 +30,21 @@ describe('supervisor startup', () => {
     expect(() => loadSupervisorConfig(env)).toThrow(/GSM_SOCKET_PATH/);
   });
 
-  it('exits 0 on valid configuration and 78 on invalid configuration', () => {
-    expect(run({ CREDENTIALS_DIRECTORY: dir })).toBe(0);
-    expect(run({ CREDENTIALS_DIRECTORY: dir, GSM_LOG_LEVEL: 'loud' })).toBe(78);
-    expect(run({})).toBe(78);
+  it('serves until stopped, then exits 0; invalid configuration is 78; a bad socket path is 69', async () => {
+    const env = {
+      CREDENTIALS_DIRECTORY: dir,
+      GSM_STATE_DIR: dir,
+      GSM_SOCKET_PATH: join(dir, 's.sock'),
+      GSM_SOCKET_GROUP: String(process.getgid?.() ?? 0),
+    };
+    const stop = new AbortController();
+    const running = run(env, stop.signal);
+    await vi.waitFor(() => { expect(existsSync(env.GSM_SOCKET_PATH)).toBe(true); });
+    stop.abort();
+    expect(await running).toBe(0);
+    expect(await run({ ...env, GSM_LOG_LEVEL: 'loud' }, stop.signal)).toBe(78);
+    expect(await run({}, stop.signal)).toBe(78);
+    writeFileSync(env.GSM_SOCKET_PATH, 'not a socket');
+    expect(await run(env, stop.signal)).toBe(69);
   });
 });

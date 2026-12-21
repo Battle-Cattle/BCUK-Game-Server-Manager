@@ -1,20 +1,66 @@
-import { startService } from '@gsm/contract/runtime';
+import { ConfigError, createLogger, EXIT_CONFIG } from '@gsm/contract/runtime';
+import { join } from 'node:path';
 import { loadSupervisorConfig } from './config.ts';
+import { startIpcServer } from './ipc/server.ts';
+import { SocketError } from './ipc/socket.ts';
+
+/** The exit code when the local interface cannot start (`EX_UNAVAILABLE`). */
+const EXIT_UNAVAILABLE = 69;
 
 /**
- * Starts the supervisor. For now it validates its configuration and reports ready; the local
- * interface (#22), identity (#23) and lifecycle (#24) are added by later parts.
+ * Resolves when a signal aborts.
+ * @param signal - The stop signal.
+ * @returns A promise that settles on abort.
+ */
+function stopped(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', () => { resolve(); }, { once: true });
+  });
+}
+
+/**
+ * Runs the supervisor: validates its configuration, serves the local interface on its Unix socket
+ * until the stop signal, then closes. The supervisor runs on its own, with no dependency on the API
+ * or the web app (ADR 0002). Process control, identity and lifecycle arrive in later parts.
  * @param env - The process environment.
+ * @param signal - Aborted on SIGTERM or SIGINT.
  * @returns The process exit code.
  */
-export function run(env: NodeJS.ProcessEnv): number {
-  return startService(
-    'gsm-supervisor',
-    () => loadSupervisorConfig(env),
-    (config) => ({ stateDir: config.stateDir, socketPath: config.socketPath }),
-  );
+export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<number> {
+  const bootLog = createLogger('gsm-supervisor', 'info');
+  try {
+    const config = loadSupervisorConfig(env);
+    const log = createLogger('gsm-supervisor', config.logLevel);
+    const ipc = await startIpcServer({
+      socketPath: config.socketPath,
+      socketGroup: config.socketGroup,
+      stateDir: config.stateDir,
+      auditDir: join(config.stateDir, 'audit'),
+      secret: config.ipcSecret,
+      log,
+    });
+    log.info({ stateDir: config.stateDir, socketPath: config.socketPath }, 'listening on the local socket');
+    await stopped(signal);
+    await ipc.close();
+    return 0;
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      bootLog.fatal({ problems: error.problems }, 'invalid configuration');
+      return EXIT_CONFIG;
+    }
+    if (error instanceof SocketError) {
+      bootLog.fatal({ reason: error.message }, 'the local socket cannot be started');
+      return EXIT_UNAVAILABLE;
+    }
+    throw error;
+  }
 }
 
 if (import.meta.main) {
-  process.exitCode = run(process.env);
+  const stop = new AbortController();
+  for (const name of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(name, () => { stop.abort(); });
+  }
+  process.exitCode = await run(process.env, stop.signal);
 }

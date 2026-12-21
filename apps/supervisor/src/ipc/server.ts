@@ -1,0 +1,157 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { formatProtocol, PROTOCOL_HEADER, PROTOCOL_VERSION, type ErrorCode, type OperationName } from '@gsm/contract';
+import type { Logger, Secret } from '@gsm/contract/runtime';
+import { auditRefusal } from './audit.ts';
+import { DEFAULT_LIMITS, RateLimiter, StreamLimiter, type IpcLimits } from './limits.ts';
+import { errorBody, RefusedError, STATUS } from './refusal.ts';
+import { route, type Handler, type Known } from './router.ts';
+import { listenOnSocket, resolveGroup } from './socket.ts';
+import { healthReport } from './health.ts';
+
+/** What the local interface needs to start. */
+export interface IpcOptions {
+  readonly socketPath: string;
+  /** The group that may connect: a name or a numeric ID. */
+  readonly socketGroup: string;
+  readonly stateDir: string;
+  readonly auditDir: string;
+  readonly secret: Secret;
+  readonly log: Logger;
+  /** Overrides for the operations a later part implements; `health` is built in. */
+  readonly handlers?: Readonly<Partial<Record<OperationName, Handler>>>;
+  readonly limits?: IpcLimits;
+  /** The group file, replaceable in tests. */
+  readonly groupFile?: string;
+}
+
+/** A running local interface. */
+export interface IpcServer {
+  readonly server: Server;
+  /** Stops listening, closes every connection and removes the socket. */
+  close(): Promise<void>;
+}
+
+/**
+ * Sends a JSON response and closes the connection after an error, so a half-read request is dropped.
+ * @param res - The response.
+ * @param status - The HTTP status.
+ * @param body - The JSON body.
+ */
+function send(res: ServerResponse, status: number, body: unknown): void {
+  if (res.headersSent) return;
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'content-length': Buffer.byteLength(text),
+    [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION),
+    ...(status >= 400 ? { connection: 'close' } : {}),
+  });
+  res.end(text);
+}
+
+/**
+ * Turns a failure into an error code: a refusal keeps its code, anything else is `internal`.
+ * @param error - What was thrown.
+ * @returns The error code.
+ */
+function codeOf(error: unknown): ErrorCode {
+  return error instanceof RefusedError ? error.code : 'internal';
+}
+
+/**
+ * Handles one request: runs the pipeline, answers, and audits a refusal once.
+ * @param options - The interface's options.
+ * @param deps - The pipeline's dependencies.
+ * @param req - The request.
+ * @param res - The response.
+ */
+async function handle(options: IpcOptions, deps: Parameters<typeof route>[1], req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const known: Known = {};
+  const releases: (() => void)[] = [];
+  res.once('close', () => {
+    for (const release of releases) release();
+  });
+  try {
+    send(res, 200, await route(req, deps, known, (release) => releases.push(release)));
+  } catch (error) {
+    const code = codeOf(error);
+    auditRefusal(options.auditDir, options.log, { code, status: STATUS[code], ...known });
+    if (code === 'internal') options.log.error('request handler failed');
+    send(res, STATUS[code], errorBody(code));
+  }
+}
+
+/**
+ * The error code for a request Node could not parse or that timed out.
+ * @param error - The parser or timeout error.
+ * @returns `timeout`, `too-large` (oversized headers) or `bad-request`.
+ */
+function unparsedCode(error: NodeJS.ErrnoException): ErrorCode {
+  if (error.code === 'ERR_HTTP_REQUEST_TIMEOUT') return 'timeout';
+  return error.code === 'HPE_HEADER_OVERFLOW' ? 'too-large' : 'bad-request';
+}
+
+/**
+ * Answers a request Node could not parse or that timed out, and audits it. Without this handler
+ * Node would close such connections silently.
+ * @param options - The interface's options.
+ * @param error - The parser or timeout error.
+ * @param socket - The connection.
+ */
+function refuseUnparsed(options: IpcOptions, error: NodeJS.ErrnoException, socket: Duplex): void {
+  const code = unparsedCode(error);
+  const status = code === 'too-large' ? 431 : STATUS[code];
+  auditRefusal(options.auditDir, options.log, { code, status });
+  if (socket.writable) socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+  else socket.destroy();
+}
+
+/**
+ * Starts the supervisor's local interface on its Unix socket. No TCP listener is opened, and nothing
+ * here depends on the API or the web app.
+ * @param options - Socket, secret, audit directory and handlers.
+ * @returns The running interface.
+ * @throws {SocketError} When the socket cannot be prepared or bound.
+ */
+export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
+  const limits = options.limits ?? DEFAULT_LIMITS;
+  const gid = resolveGroup(options.socketGroup, options.groupFile);
+  const startedAt = Date.now();
+  const handlers: Partial<Record<OperationName, Handler>> = {
+    health: () =>
+      healthReport({
+        stateDir: options.stateDir,
+        auditDir: options.auditDir,
+        uptimeSeconds: () => Math.floor((Date.now() - startedAt) / 1000),
+        serverCount: () => 0,
+      }),
+    ...options.handlers,
+  };
+  const deps = {
+    secret: options.secret,
+    limits,
+    handlers,
+    streams: new StreamLimiter(limits.maxStreams),
+    consoleRate: new RateLimiter(limits.consoleInputMax, limits.consoleInputWindowMs),
+  };
+  const server = createServer(
+    { maxHeaderSize: limits.maxHeaderBytes, headersTimeout: limits.headersTimeoutMs, requestTimeout: limits.requestTimeoutMs, connectionsCheckingInterval: limits.timeoutCheckMs },
+    (req, res) => void handle(options, deps, req, res),
+  );
+  server.maxConnections = limits.maxConnections;
+  server.on('clientError', (error, socket) => {
+    refuseUnparsed(options, error, socket);
+  });
+  await listenOnSocket(server, options.socketPath, gid);
+  return {
+    server,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+        server.closeAllConnections();
+      }),
+  };
+}

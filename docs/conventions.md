@@ -15,7 +15,7 @@ apps/supervisor   own process and unit; imports only packages/contract
 apps/api          manager API (the HTTP server arrives in #27)
 packages/contract schemas and types shared by every app
   src/index.ts     browser-safe exports (protocol version; the schemas of ADR 0005 land here)
-  src/protocol     the supervisor protocol: 17 operation schemas, error model, version helpers (#120)
+  src/protocol     the supervisor protocol: 17 operation schemas, error model, version helpers (#120), request validation helpers (#121)
   src/runtime      Node-only helpers: typed config, credentials, logger
   src/testing      the mock adapter and conformance suite (#20)
 ```
@@ -27,6 +27,17 @@ packages/contract schemas and types shared by every app
 - Settings are typed `ConfigSpec` objects loaded with `loadConfig` from the environment (the unit's `EnvironmentFile=`). Missing, malformed or out-of-range values fail at startup, all at once, naming the variable and **never its value**. A service that cannot configure itself exits with code **78** (`EX_CONFIG`).
 - Secrets are **never** environment variables or files in a checkout: they are systemd credentials (`LoadCredential=`) read with `readCredential` into a `Secret`, which prints as `[redacted]` and is shown only by an explicit `reveal()`.
 - Permitted directories (installs, backups, logs) are configuration. Defaults follow the host assessment's suggested layout (`/srv/gsm/...`, `/var/lib/gsm-*`); the deployment parts (#26, #69) may change them.
+
+## Supervisor local interface (#121)
+
+The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ipc` on the Unix socket `GSM_SOCKET_PATH` (default `/run/gsm/supervisor.sock`), and **opens no TCP listener**.
+
+- **Socket.** The path length is checked at configuration. At start a socket nobody listens on (connection refused) is removed, a live socket or a non-socket file stops the start (exit 69). The socket is bound under a `0177` umask, then set to mode `0660` and the group from `GSM_SOCKET_GROUP` (a name from `/etc/group` or a numeric ID; default `gsm-ipc`).
+- **Authentication.** Every request carries `Authorization: Bearer <secret>`, the `supervisor-secret` systemd credential, compared in constant time. Node cannot read the peer's user, so this is **defence in depth with the socket's mode and group**, not per-user authentication. The check runs first, so an unauthenticated peer learns nothing else.
+- **Protocol.** `x-gsm-protocol: major.minor` is required; an unknown major is refused with `unsupported-version` and the supported version. `health` reports the supervisor's own version, uptime, server count and the state directory and audit spool status (`degraded` when either cannot be written).
+- **Limits** (`ipc/limits.ts`): body 64 KiB, headers 8 KiB, header timeout 5 s, request timeout 15 s, 64 connections, 16 concurrent streams, console input 20 lines per server per 10 s (plus the schema's length limit). Requests Node cannot parse, or that time out, are answered and audited too.
+- **Operations.** Only `health` is implemented; every other valid request gets `not-implemented` until parts 3 to 5 register handlers.
+- **Audit.** Each refusal writes one `supervisor.request_refused` line to `<state dir>/audit/` with the error code, the HTTP status and, when the path named one, the operation. Never a header, a request body or a secret. A failed audit write is logged and the client still gets its answer.
 
 ## Logging and errors
 

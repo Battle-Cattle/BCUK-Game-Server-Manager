@@ -1,0 +1,365 @@
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { request, type IncomingHttpHeaders } from 'node:http';
+import { createServer, connect, type Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Secret } from '@gsm/contract/runtime';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bearerMatches } from '../src/ipc/auth.ts';
+import { DEFAULT_LIMITS, RateLimiter, StreamLimiter, type IpcLimits } from '../src/ipc/limits.ts';
+import { startIpcServer, type IpcOptions, type IpcServer } from '../src/ipc/server.ts';
+import { clearStaleSocket, resolveGroup, SocketError } from '../src/ipc/socket.ts';
+
+const SECRET = 'correct-horse-battery-staple-secret';
+const gid = process.getgid?.() ?? 0;
+const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
+
+interface Reply {
+  status: number;
+  headers: IncomingHttpHeaders;
+  json: unknown;
+}
+
+let dir: string;
+let ipc: IpcServer | undefined;
+const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
+
+/**
+ * Sends one request over the socket.
+ * @param path - The URL path.
+ * @param init - Body, extra headers, method and the Authorization value (`null` omits it).
+ * @param init.body - The request body.
+ * @param init.headers - Headers that replace the defaults.
+ * @param init.method - The HTTP method.
+ * @param init.auth - The Authorization header value.
+ * @returns The reply.
+ */
+async function call(path: string, init: { body?: string; headers?: Record<string, string>; method?: string; auth?: string | null } = {}): Promise<Reply> {
+  const auth = init.auth === undefined ? `Bearer ${SECRET}` : init.auth;
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'x-gsm-protocol': '1.0',
+    ...(auth === null ? {} : { authorization: auth }),
+    ...init.headers,
+  };
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath: join(dir, 's.sock'), path, method: init.method ?? 'POST', headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, json: text === '' ? undefined : JSON.parse(text) });
+      });
+    });
+    req.on('error', reject);
+    req.end(init.body ?? '{}');
+  });
+}
+
+/**
+ * Starts the interface in the temporary directory.
+ * @param extra - Option overrides.
+ * @returns The running interface.
+ */
+async function start(extra: Partial<IpcOptions> = {}): Promise<IpcServer> {
+  ipc = await startIpcServer({
+    socketPath: join(dir, 's.sock'),
+    socketGroup: String(gid),
+    stateDir: dir,
+    auditDir: join(dir, 'audit'),
+    secret: new Secret(SECRET),
+    log: log as never,
+    ...extra,
+  });
+  return ipc;
+}
+
+/**
+ * Reads every audit line written so far.
+ * @returns The parsed events.
+ */
+function auditLines(): { details: Record<string, unknown>; outcome: string; serverId?: string; requestId?: string }[] {
+  const audit = join(dir, 'audit');
+  if (!existsSync(audit)) return [];
+  return readdirSync(audit).flatMap((file) =>
+    readFileSync(join(audit, file), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as never),
+  );
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'gsm-ipc-'));
+  vi.clearAllMocks();
+});
+afterEach(async () => {
+  await ipc?.close();
+  ipc = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('socket', () => {
+  it('has mode 0660 and the configured group, and opens no TCP port', async () => {
+    const running = await start();
+    const info = statSync(join(dir, 's.sock'));
+    expect(info.mode & 0o777).toBe(0o660);
+    expect(info.gid).toBe(gid);
+    expect(running.server.address()).toBe(join(dir, 's.sock'));
+  });
+
+  it('removes the socket when closed', async () => {
+    const running = await start();
+    await running.close();
+    ipc = undefined;
+    expect(existsSync(join(dir, 's.sock'))).toBe(false);
+  });
+
+  it('replaces a stale socket but refuses a live one and a non-socket', async () => {
+    const stale: Server = createServer();
+    await new Promise<void>((resolve) => stale.listen(join(dir, 's.sock'), resolve));
+    // Kill the listener without unlinking, as a crash does.
+    (stale as unknown as { _handle: { close(): void } })._handle.close();
+    await start();
+    await expect(startIpcServer({ socketPath: join(dir, 's.sock'), socketGroup: String(gid), stateDir: dir, auditDir: join(dir, 'a'), secret: new Secret('x'), log: log as never })).rejects.toThrow(/another supervisor/);
+    await ipc?.close();
+    ipc = undefined;
+    writeFileSync(join(dir, 's.sock'), 'x');
+    await expect(clearStaleSocket(join(dir, 's.sock'))).rejects.toThrow(/not a socket/);
+  });
+
+  it('fails startup for an unknown group, a missing group file and a bind that cannot happen', async () => {
+    writeFileSync(join(dir, 'group'), 'root:x:0:\ngsm-ipc:x:987:\nbroken:x:abc:\n');
+    expect(resolveGroup('gsm-ipc', join(dir, 'group'))).toBe(987);
+    expect(resolveGroup('12')).toBe(12);
+    expect(() => resolveGroup('nope', join(dir, 'group'))).toThrow(SocketError);
+    expect(() => resolveGroup('broken', join(dir, 'group'))).toThrow(/does not exist/);
+    expect(() => resolveGroup('x', join(dir, 'missing'))).toThrow(/cannot be read/);
+    await expect(start({ socketPath: join(dir, 'no', 'such', 's.sock') })).rejects.toThrow(SocketError);
+  });
+
+  it('refuses a socket path that is too long (checked at configuration)', async () => {
+    const { loadSupervisorConfig } = await import('../src/config.ts');
+    writeFileSync(join(dir, 'supervisor-secret'), 's');
+    expect(() => loadSupervisorConfig({ CREDENTIALS_DIRECTORY: dir, GSM_SOCKET_PATH: `/run/${'x'.repeat(120)}` })).toThrow(/GSM_SOCKET_PATH/);
+  });
+});
+
+describe('authentication', () => {
+  it.each([
+    ['missing', null],
+    ['wrong scheme', `Basic ${SECRET}`],
+    ['malformed', 'Bearer'],
+    ['wrong secret', 'Bearer wrong'],
+    ['secret prefix', `Bearer ${SECRET.slice(0, 10)}`],
+    ['secret plus more', `Bearer ${SECRET}x`],
+  ])('refuses a %s secret, with one audit line that holds no secret', async (_name, auth) => {
+    await start();
+    const reply = await call('/v1/health', { auth });
+    expect(reply.status).toBe(401);
+    expect(reply.json).toEqual({ error: { code: 'unauthorized', message: 'The request is not authorised.' } });
+    const lines = auditLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.outcome).toBe('denied');
+    expect(JSON.stringify(lines)).not.toContain(SECRET);
+    expect(JSON.stringify(reply)).not.toContain(SECRET);
+  });
+
+  it('accepts the secret, case-insensitive scheme', async () => {
+    await start();
+    expect((await call('/v1/health', { auth: `bearer ${SECRET}` })).status).toBe(200);
+    expect(bearerMatches(undefined, new Secret('a'))).toBe(false);
+  });
+});
+
+describe('health', () => {
+  it('reports version, uptime, server count, state directory and spool', async () => {
+    await start();
+    const reply = await call('/v1/health');
+    expect(reply.status).toBe(200);
+    expect(reply.headers['x-gsm-protocol']).toBe('1.0');
+    expect(reply.json).toEqual({ status: 'ok', protocol: { major: 1, minor: 0 }, uptimeSeconds: 0, servers: 0, stateDir: 'ok', spool: 'ok' });
+  });
+
+  it('is degraded when the audit spool or the state directory cannot be written', async () => {
+    await start();
+    await call('/v1/nope'); // creates the audit directory
+    chmodSync(join(dir, 'audit'), 0o500);
+    const spool = (await call('/v1/health')).json as { status: string; spool: string };
+    chmodSync(join(dir, 'audit'), 0o750);
+    if (process.getuid?.() !== 0) expect(spool).toMatchObject({ status: 'degraded', spool: 'unavailable' });
+    await ipc?.close();
+    ipc = undefined;
+    const stateless = await start({ stateDir: join(dir, 'missing') });
+    expect(stateless).toBeDefined();
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'unavailable' });
+  });
+
+  it('keeps answering while another request is stuck', async () => {
+    await start();
+    const stuck = connect(join(dir, 's.sock'));
+    stuck.write(`POST /v1/health HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-length: 10\r\n\r\n{`);
+    expect((await call('/v1/health')).status).toBe(200);
+    stuck.destroy();
+  });
+});
+
+describe('request validation', () => {
+  it('answers not-implemented for a valid request to an operation without a handler', async () => {
+    await start();
+    const reply = await call('/v1/getState', { body: JSON.stringify({ serverId: 'alpha' }) });
+    expect(reply.status).toBe(501);
+    const [line] = auditLines();
+    expect(line?.details).toEqual({ refusal: 'not-implemented', status: 501, operation: 'getState' });
+    expect(line?.serverId).toBe('alpha');
+  });
+
+  it('records the request ID of an attributed request', async () => {
+    await start();
+    await call('/v1/start', { body: JSON.stringify({ serverId: 'alpha', actor }) });
+    expect(auditLines()[0]?.requestId).toBe('req-1');
+  });
+
+  it.each([
+    ['unknown field', '/v1/getState', JSON.stringify({ serverId: 'alpha', extra: 1 }), 400, 'bad-request'],
+    ['bad server ID', '/v1/getState', JSON.stringify({ serverId: '../etc' }), 400, 'bad-request'],
+    ['invalid JSON', '/v1/getState', '{nope', 400, 'bad-request'],
+    ['unknown operation', '/v1/exec', '{}', 404, 'unknown-operation'],
+    ['prototype name', '/v1/constructor', '{}', 404, 'unknown-operation'],
+    ['no version prefix', '/health', '{}', 404, 'unknown-operation'],
+  ])('refuses %s with one audit line', async (_name, path, body, status, code) => {
+    await start();
+    const reply = await call(path, { body });
+    expect(reply.status).toBe(status);
+    expect((reply.json as { error: { code: string } }).error.code).toBe(code);
+    expect(auditLines()).toHaveLength(1);
+  });
+
+  it('refuses another method, a missing or malformed version and an unknown major', async () => {
+    await start();
+    expect((await call('/v1/health', { method: 'GET', body: '' })).status).toBe(404);
+    expect((await call('/v1/health', { headers: { 'x-gsm-protocol': 'abc' } })).status).toBe(400);
+    const major = await call('/v1/health', { headers: { 'x-gsm-protocol': '2.0' } });
+    expect(major.status).toBe(426);
+    expect(major.json).toMatchObject({ error: { code: 'unsupported-version', supported: { major: 1, minor: 0 } } });
+    expect(auditLines()).toHaveLength(3);
+  });
+
+  it('refuses a non-JSON content type', async () => {
+    await start();
+    const reply = await call('/v1/getState', { body: '{"serverId":"alpha"}', headers: { 'content-type': 'text/plain' } });
+    expect(reply.status).toBe(400);
+  });
+
+  it('turns a failing handler into internal, without its message', async () => {
+    await start({
+      handlers: {
+        listStates: () => {
+          throw new Error(`boom ${SECRET}`);
+        },
+      },
+    });
+    const reply = await call('/v1/listStates');
+    expect(reply.status).toBe(500);
+    expect(JSON.stringify(reply.json)).not.toContain('boom');
+    expect(log.error).toHaveBeenCalledWith('request handler failed');
+  });
+
+  it('runs a registered handler', async () => {
+    await start({ handlers: { listStates: () => ({ servers: [] }) } });
+    expect(await call('/v1/listStates')).toMatchObject({ status: 200, json: { servers: [] } });
+    expect(auditLines()).toHaveLength(0);
+  });
+
+  it('still answers when the audit line cannot be written', async () => {
+    await start({ auditDir: join(dir, 'missing', 'audit') });
+    expect((await call('/v1/exec')).status).toBe(404);
+    expect(log.error).toHaveBeenCalledWith({ code: 'unknown-operation' }, 'audit line could not be written');
+  });
+});
+
+describe('limits', () => {
+  const small = (over: Partial<IpcLimits>): IpcLimits => ({ ...DEFAULT_LIMITS, ...over });
+
+  it('refuses an oversized body, declared or streamed', async () => {
+    await start({ limits: small({ maxBodyBytes: 64 }) });
+    const big = JSON.stringify({ serverId: 'a'.repeat(200) });
+    expect((await call('/v1/getState', { body: big })).status).toBe(413);
+    const raw = connect(join(dir, 's.sock'));
+    raw.write(`POST /v1/getState HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n${(200).toString(16)}\r\n${'x'.repeat(200)}\r\n0\r\n\r\n`);
+    const [data] = (await once(raw, 'data')) as [Buffer];
+    expect(data.toString()).toContain('413');
+    raw.destroy();
+  });
+
+  it('refuses oversized headers with 431 and audits it', async () => {
+    await start({ limits: small({ maxHeaderBytes: 1024 }) });
+    const raw = connect(join(dir, 's.sock'));
+    raw.write(`POST /v1/health HTTP/1.1\r\nhost: x\r\nx-pad: ${'a'.repeat(2000)}\r\n\r\n`);
+    const [data] = (await once(raw, 'data')) as [Buffer];
+    expect(data.toString()).toContain('431');
+    raw.destroy();
+    expect(auditLines()[0]?.details).toMatchObject({ refusal: 'too-large', status: 431 });
+  });
+
+  it('times out slow headers (408) and malformed requests get 400', async () => {
+    await start({ limits: small({ headersTimeoutMs: 100, requestTimeoutMs: 200, timeoutCheckMs: 20 }) });
+    const slow = connect(join(dir, 's.sock'));
+    slow.write('POST /v1/health HTTP/1.1\r\nhost: x\r\nx-slow: ');
+    const [data] = (await once(slow, 'data')) as [Buffer];
+    expect(data.toString()).toContain('408');
+    slow.destroy();
+    const bad = connect(join(dir, 's.sock'));
+    bad.write('NOT HTTP\r\n\r\n');
+    const [reply] = (await once(bad, 'data')) as [Buffer];
+    expect(reply.toString()).toContain('400');
+    bad.destroy();
+    await vi.waitFor(() => { expect(auditLines().map((l) => l.details['refusal'])).toEqual(expect.arrayContaining(['timeout', 'bad-request'])); });
+    expect(JSON.stringify(auditLines())).not.toContain('x-slow');
+  });
+
+  it('rate limits console input per server', async () => {
+    await start({ limits: small({ consoleInputMax: 2 }) });
+    const send = (id: string) => call('/v1/sendConsoleInput', { body: JSON.stringify({ serverId: id, actor, text: 'say hi' }) });
+    expect((await send('alpha')).status).toBe(501);
+    expect((await send('alpha')).status).toBe(501);
+    expect((await send('alpha')).status).toBe(429);
+    expect((await send('beta')).status).toBe(501);
+  });
+
+  it('refuses console input over its length', async () => {
+    await start();
+    const reply = await call('/v1/sendConsoleInput', { body: JSON.stringify({ serverId: 'alpha', actor, text: 'x'.repeat(2000) }) });
+    expect(reply.status).toBe(400);
+  });
+
+  it('caps concurrent streams and frees a slot when the stream ends', async () => {
+    const open: (() => void)[] = [];
+    await start({
+      limits: small({ maxStreams: 1 }),
+      handlers: { streamEvents: () => new Promise((resolve) => { open.push(() => { resolve({}); }); }) },
+    });
+    const first = call('/v1/streamEvents');
+    await vi.waitFor(() => { expect(open).toHaveLength(1); });
+    expect((await call('/v1/streamEvents')).status).toBe(503);
+    open[0]?.();
+    await first;
+    const third = call('/v1/streamEvents');
+    await vi.waitFor(() => { expect(open).toHaveLength(2); });
+    open[1]?.();
+    expect((await third).status).toBe(200);
+  });
+
+  it('limiter units', () => {
+    const streams = new StreamLimiter(1);
+    const release = streams.acquire();
+    expect(streams.acquire()).toBeUndefined();
+    release?.();
+    release?.();
+    expect(streams.acquire()).toBeDefined();
+    let now = 0;
+    const rate = new RateLimiter(1, 100, () => now);
+    expect(rate.allow('a')).toBe(true);
+    expect(rate.allow('a')).toBe(false);
+    now = 200;
+    expect(rate.allow('a')).toBe(true);
+  });
+});

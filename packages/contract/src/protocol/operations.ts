@@ -111,7 +111,18 @@ export const OPERATIONS = {
   ),
   health: op(
     Type.Object({}, strict),
-    Type.Object({ status: Type.Union([Type.Literal('ok'), Type.Literal('degraded')]), protocol: ProtocolVersionSchema, servers: Type.Integer({ minimum: 0 }) }, strict),
+    Type.Object(
+      {
+        status: Type.Union([Type.Literal('ok'), Type.Literal('degraded')]),
+        protocol: ProtocolVersionSchema,
+        uptimeSeconds: Type.Integer({ minimum: 0 }),
+        servers: Type.Integer({ minimum: 0 }),
+        /** Whether the supervisor can write its state directory and its audit spool; `degraded` when either is not `ok`. */
+        stateDir: Type.Union([Type.Literal('ok'), Type.Literal('unavailable')]),
+        spool: Type.Union([Type.Literal('ok'), Type.Literal('unavailable')]),
+      },
+      strict,
+    ),
   ),
   'inactivity.hold': op(
     Type.Object({ ...OnServer, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: 600_000 }) }, strict),

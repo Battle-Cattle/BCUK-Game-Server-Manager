@@ -1,6 +1,7 @@
 import {
   AbsolutePath,
   LogLevel,
+  SocketGroup,
   loadConfig,
   permittedDirectories,
   socketPathField,
@@ -14,6 +15,8 @@ const supervisorSpec = {
   ...permittedDirectories,
   stateDir: { env: 'GSM_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-supervisor' },
   socketPath: socketPathField('GSM_SOCKET_PATH', '/run/gsm/supervisor.sock'),
+  /** The group that may connect to the socket: a name from the group file or a numeric ID (ADR 0002 section 7). */
+  socketGroup: { env: 'GSM_SOCKET_GROUP', schema: SocketGroup, default: 'gsm-ipc' },
   logLevel: { env: 'GSM_LOG_LEVEL', schema: LogLevel, default: 'info' },
 } as const;
 
