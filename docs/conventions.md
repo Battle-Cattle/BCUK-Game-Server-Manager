@@ -43,6 +43,8 @@ Strict type-checked `typescript-eslint`, `no-floating-promises`, `no-misused-pro
 
 **Coverage floor:** at least 80% for a PR's new and changed lines and for the project overall (decided 2026-12-19). It is a minimum, not a goal of 100%; test behaviour that matters rather than lines for their own sake. Exemptions are named in the PR description. Qlty reports the figures.
 
+**Security review in a cloud session (decided 2026-12-21):** the `/security-review` skill diffs against `origin/HEAD`, which a fresh cloud clone may not have, and it then fails with `fatal: ambiguous argument 'origin/HEAD...'`. Run `git remote set-head origin main` first (local only, nothing is pushed). The skill is not built to catch audit-correctness or other stateful-bookkeeping bugs, so it does not replace walking the request and file states the code handles.
+
 ## Release artifacts
 
 `npm run release:supervisor` and `npm run release:api` (after `npm ci` and `npm run build`) stage `release/<app>/`: the app's `dist/`, the compiled contract package and that app's production dependencies, copied from the locked install (`npm ls` over `node_modules`), so the artifact carries exactly the versions `package-lock.json` pins, resolves nothing afresh and runs no install script. Nothing is built on the host (ADR 0001 D3). CI starts a copy of each artifact outside the checkout. How an artifact reaches the host is #26 and #69.
