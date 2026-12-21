@@ -387,7 +387,7 @@ describe('limits', () => {
       // The server must have released the connection itself, with the client still holding its side.
       await vi.waitFor(async () => {
         const open = await new Promise<number>((resolve, reject) => {
-          ipc?.server.getConnections((error, count) => { if (error) reject(error); else resolve(count); });
+          ipc?.server.getConnections((error, count) => { if (error) reject(new Error(error.message)); else resolve(count); });
         });
         expect(open).toBe(0);
       });
