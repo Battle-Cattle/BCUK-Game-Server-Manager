@@ -193,7 +193,7 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   // Node destroys a CONNECT silently when nothing listens for it; answer and audit it instead, authentication first.
   server.on('connect', (req, socket) => {
     const code: ErrorCode = bearerMatches(req.headers.authorization, options.secret) ? 'unknown-operation' : 'unauthorized';
-    audit.refused({ code, status: STATUS[code] });
+    audit.refused({ code, status: STATUS[code], operation: namedOperation(req) });
     closeWith(socket, STATUS[code]);
   });
   await listenOnSocket(server, options.socketPath, gid);

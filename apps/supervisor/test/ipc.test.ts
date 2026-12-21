@@ -155,6 +155,9 @@ describe('socket', () => {
     expect(() => resolveGroup('99999999999999999999')).toThrow(/out of range/);
     expect(() => resolveGroup('nope', join(dir, 'group'))).toThrow(SocketError);
     expect(() => resolveGroup('broken', join(dir, 'group'))).toThrow(/does not exist/);
+    writeFileSync(join(dir, 'group'), 'sentinel:x:4294967295:\nbig:x:99999999999999999999:\n');
+    expect(() => resolveGroup('sentinel', join(dir, 'group'))).toThrow(/out of range/);
+    expect(() => resolveGroup('big', join(dir, 'group'))).toThrow(/out of range/);
     expect(() => resolveGroup('x', join(dir, 'missing'))).toThrow(/cannot be read/);
     await expect(start({ socketPath: join(dir, 'no', 'such', 's.sock') })).rejects.toThrow(SocketError);
   });
@@ -465,6 +468,13 @@ describe('limits', () => {
     expect(await send('')).toContain('401');
     expect(await send(`authorization: Bearer ${SECRET}\r\n`)).toContain('404');
     expect(auditLines().map((l) => l.details['refusal'])).toEqual(['unauthorized', 'unknown-operation']);
+    // The authority form names no operation; a path-form target that names one records it.
+    expect(auditLines().map((l) => l.details['operation'])).toEqual([undefined, undefined]);
+    const named = connect(join(dir, 's.sock'));
+    named.write('CONNECT /v1/health HTTP/1.1\r\nhost: x\r\n\r\n');
+    await once(named, 'data');
+    named.destroy();
+    expect(auditLines().at(-1)?.details).toEqual({ refusal: 'unauthorized', status: 401, operation: 'health' });
   });
 
   it('does not send 100 Continue before authentication', async () => {

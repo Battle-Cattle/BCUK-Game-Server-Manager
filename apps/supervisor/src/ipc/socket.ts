@@ -19,22 +19,29 @@ function readGroupFile(groupFile: string): string {
 }
 
 /**
- * Finds a group's numeric ID: a number is used as it is, a name is looked up in the group file.
+ * Checks a numeric group ID, whether configured or read from the group file.
+ * @param text - The decimal digits.
+ * @returns The group ID.
+ * @throws {SocketError} When it does not fit a GID: 0xffffffff means "no change" to chown, so it would silently keep the wrong group.
+ */
+function checkedGid(text: string): number {
+  const id = Number(text);
+  if (!Number.isSafeInteger(id) || id > 0xfffffffe) throw new SocketError('the socket group ID is out of range');
+  return id;
+}
+
+/**
+ * Finds a group's numeric ID: a number is used as it is, a name is looked up in the group file. Both paths apply the same range check.
  * @param group - A group name or numeric ID.
  * @param groupFile - The group database (replaceable in tests).
  * @returns The group ID.
- * @throws {SocketError} When the name is not in the file.
+ * @throws {SocketError} When the name is not in the file or an ID is out of range.
  */
 export function resolveGroup(group: string, groupFile = '/etc/group'): number {
-  if (/^\d+$/.test(group)) {
-    const id = Number(group);
-    // 0xffffffff means "no change" to chown, so it would silently keep the wrong group.
-    if (!Number.isSafeInteger(id) || id > 0xfffffffe) throw new SocketError('the socket group ID is out of range');
-    return id;
-  }
+  if (/^\d+$/.test(group)) return checkedGid(group);
   for (const line of readGroupFile(groupFile).split('\n')) {
     const [name, , gid] = line.split(':');
-    if (name === group && gid !== undefined && /^\d+$/.test(gid)) return Number(gid);
+    if (name === group && gid !== undefined && /^\d+$/.test(gid)) return checkedGid(gid);
   }
   throw new SocketError('the socket group does not exist');
 }
