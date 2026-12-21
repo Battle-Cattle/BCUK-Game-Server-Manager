@@ -426,6 +426,14 @@ describe('limits', () => {
     }
   });
 
+  it('survives a server error after start, such as a failed accept', async () => {
+    await start();
+    const failure = Object.assign(new Error('accept failed'), { code: 'EMFILE' });
+    expect(() => ipc?.server.emit('error', failure)).not.toThrow();
+    expect(log.error).toHaveBeenCalledWith({ code: 'EMFILE' }, 'the local socket reported an error');
+    expect((await call('/v1/health')).status).toBe(200);
+  });
+
   it('answers and audits an unsupported Expect header once, after authentication', async () => {
     await start();
     const send = async (auth: string): Promise<string> => {

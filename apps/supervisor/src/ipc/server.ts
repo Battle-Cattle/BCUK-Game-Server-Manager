@@ -197,6 +197,10 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
     closeWith(socket, STATUS[code]);
   });
   await listenOnSocket(server, options.socketPath, gid);
+  // A failed accept (for example out of file descriptors) is a server 'error'; unhandled, it would end the process.
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    options.log.error({ code: error.code }, 'the local socket reported an error');
+  });
   return {
     server,
     close: () =>
