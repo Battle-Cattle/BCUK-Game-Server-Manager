@@ -41,7 +41,7 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 
 ## Launch policy (#137)
 
-`@gsm/contract/launch` validates a registration (`validateRegistration`) for the supervisor now and the holder later (#24). What it allows comes from one root-owned JSON file, `GSM_POLICY_PATH` (default `/etc/gsm/policy.json`), never from the data being checked. The supervisor refuses to start (exit 78) unless the file exists, is a regular file (not a symbolic link) owned by root, is not group or other writable, is at most 64 KiB and matches the schema.
+`@gsm/contract/launch` validates a registration (`validateRegistration`) for the supervisor now and the holder later (#24). What it allows comes from one root-owned JSON file, `GSM_POLICY_PATH` (default `/etc/gsm/policy.json`), never from the data being checked. The supervisor refuses to start (exit 78) unless the file exists, is a regular file (not a symbolic link) owned by root, is not group or other writable, is at most 64 KiB and matches the schema. Only the file itself is checked, so it must sit in directories that only root can write to, as `/etc/gsm` does.
 
 ```json
 {

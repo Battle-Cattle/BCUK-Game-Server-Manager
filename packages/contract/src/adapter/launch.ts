@@ -10,6 +10,9 @@ const ArgumentName = Type.String({ pattern: '^-{0,2}[A-Za-z][A-Za-z0-9_-]{0,31}$
 const NoNul = Type.String({ pattern: '^[^\\0]*$', maxLength: MAX_TEXT });
 const Text = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^[^\\0]*$' });
 
+/** One line written to the game's input: a line break would send a second command. */
+const Line = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^[^\\0\\r\\n]*$' });
+
 /** A port with its protocol, so conflicts are checked per protocol and bind address (ADR 0005 section 5). */
 export const PortDefinitionSchema = Type.Object(
   {
@@ -32,7 +35,7 @@ export const ReadinessSignalSchema = Type.Union([
 
 /** Stop strategies, closed set. `none` means no graceful stop is known (ADR 0002 section 8). */
 export const StopStrategySchema = Type.Union([
-  Type.Object({ kind: Type.Literal('stdin-command'), command: Text, timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('stdin-command'), command: Line, timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
   Type.Object(
     { kind: Type.Literal('signal'), signal: Type.Union([Type.Literal('SIGTERM'), Type.Literal('SIGINT')]), timeoutMs: Type.Integer({ minimum: 1 }) },
     { additionalProperties: false },

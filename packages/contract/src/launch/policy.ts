@@ -2,7 +2,6 @@ import { closeSync, constants, fstatSync, openSync, readSync, type Stats } from 
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { ConfigError } from '../runtime/config-error.ts';
-import { AbsolutePath } from '../runtime/config.ts';
 
 /** The largest policy file that is read. */
 const MAX_POLICY_BYTES = 64 * 1024;
@@ -24,12 +23,15 @@ const Cap = Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_IN
 const MAX_TIMER_MS = 2_147_483_647;
 const TimeCap = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_TIMER_MS }));
 
+/** An absolute, normalised path to a file, so never `/` or one that ends in a slash. */
+const FilePath = Type.String({ maxLength: 4096, pattern: String.raw`^(?![\s\S]*(?:^|/)\.\.?(?:/|$))/(?:[^/\0]+/)*[^/\0]+$` });
+
 /** The policy file as written: every part may be left out. */
 const PolicyFileSchema = Type.Object(
   {
     /** Runtime name, as a launch definition's `executable` uses it, to the absolute path that is run. */
     runtimes: Type.Optional(
-      Type.Record(Type.String({ pattern: '^(?!\\.\\.?$)[^\\0/]{1,255}$' }), AbsolutePath, { additionalProperties: false }),
+      Type.Record(Type.String({ pattern: '^(?!\\.\\.?$)[^\\0/]{1,255}$' }), FilePath, { additionalProperties: false }),
     ),
     /** The environment names a launch definition may set. */
     environment: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$' }))),
@@ -38,7 +40,8 @@ const PolicyFileSchema = Type.Object(
         {
           memoryMb: Cap,
           tasks: Cap,
-          cpuWeight: Cap,
+          // The range of the cgroup `cpu.weight` file.
+          cpuWeight: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000 })),
           stopTimeoutMs: TimeCap,
           probeRequestTimeoutMs: TimeCap,
           probeMaxAgeMs: TimeCap,
