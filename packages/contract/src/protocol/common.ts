@@ -30,7 +30,7 @@ export const SecretValueSchema = Type.String({ minLength: 1, maxLength: 1024, pa
 
 /** The `major.minor` protocol version (ADR 0002 section 7). */
 export const ProtocolVersionSchema = Type.Object(
-  { major: Type.Integer({ minimum: 1 }), minor: Type.Integer({ minimum: 0 }) },
+  { major: Type.Integer({ minimum: 1, maximum: 9999 }), minor: Type.Integer({ minimum: 0, maximum: 9999 }) },
   { additionalProperties: false },
 );
 export type ProtocolVersion = Static<typeof ProtocolVersionSchema>;

@@ -4,6 +4,9 @@ import type { ProtocolVersion } from './common.ts';
 /** The request header that carries the client's `major.minor`. */
 export const PROTOCOL_HEADER = 'x-gsm-protocol';
 
+/** The major this contract speaks (the same as `PROTOCOL_VERSION.major`, kept here so the module has no cycle). */
+const CONTRACT_MAJOR = 1;
+
 /**
  * Render a version for the header.
  * @param version - The version to send.
@@ -31,12 +34,13 @@ export const FIELD_MINORS: FieldMinors = {};
 
 /**
  * Whether a supervisor that reports `supervisor` has an operation, so a client does not send one it lacks.
+ * Additive compatibility holds within one major only, so a different major has none.
  * @param name - The operation.
  * @param supervisor - The version the supervisor reported in `health`.
  * @returns True when the operation can be sent.
  */
 export function isOperationAvailable(name: OperationName, supervisor: ProtocolVersion): boolean {
-  return OPERATIONS[name].sinceMinor <= supervisor.minor;
+  return supervisor.major === CONTRACT_MAJOR && OPERATIONS[name].sinceMinor <= supervisor.minor;
 }
 
 /**
@@ -59,6 +63,6 @@ export function availableOperations(supervisor: ProtocolVersion): readonly Opera
  */
 export function stripNewerFields(name: OperationName, request: Readonly<Record<string, unknown>>, supervisor: ProtocolVersion, minors: FieldMinors = FIELD_MINORS): Record<string, unknown> {
   const added = minors[name] ?? {};
-  return Object.fromEntries(Object.entries(request).filter(([field]) => (added[field] ?? 0) <= supervisor.minor));
+  return Object.fromEntries(Object.entries(request).filter(([field]) => (Object.hasOwn(added, field) ? (added[field] ?? 0) : 0) <= supervisor.minor));
 }
 

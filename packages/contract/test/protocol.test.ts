@@ -7,6 +7,7 @@ import {
   OPERATIONS,
   OPERATION_NAMES,
   PROTOCOL_VERSION,
+  ProtocolVersionSchema,
   availableOperations,
   formatProtocol,
   isOperationAvailable,
@@ -40,7 +41,7 @@ const valid: Record<OperationName, unknown> = {
   sendConsoleInput: { serverId: 'alpha', actor, text: 'say hi' },
   getState: { serverId: 'alpha' },
   listStates: {},
-  streamEvents: {},
+  streamEvents: { serverId: 'alpha' },
   streamConsole: { serverId: 'alpha' },
   setInactivityPolicy: { serverId: 'alpha', actor, policy: { enabled: false, graceMinutes: 10, recovery: { kind: 'report-only' } } },
   getInactivityState: { serverId: 'alpha' },
@@ -71,11 +72,16 @@ describe('operation set', () => {
       expect(ok(name, { ...request, serverId: 'a'.repeat(41) })).toBe(false);
       expect(ok(name, { ...request, serverId: 5 })).toBe(false);
     });
-    it('refuses an over-long string', () => {
+    it('refuses an over-long string in every bounded field, nested ones included', () => {
       const request = valid[name] as Record<string, unknown>;
-      const text = ['reason', 'text', 'confirmation'].find((key) => key in request);
-      if (text === undefined) return;
-      expect(ok(name, { ...request, [text]: 'x'.repeat(5000) })).toBe(false);
+      const long = 'x'.repeat(5000);
+      const bounded = ['reason', 'text', 'confirmation', 'toolId'].filter((key) => key in request);
+      for (const key of bounded) expect(ok(name, { ...request, [key]: long })).toBe(false);
+      if ('actor' in request) {
+        for (const key of ['userId', 'role', 'requestId']) expect(ok(name, { ...request, actor: { ...actor, [key]: long } })).toBe(false);
+      }
+      if ('arguments' in request) expect(ok(name, { ...request, arguments: [long] })).toBe(false);
+      if ('registeredCommands' in request) expect(ok(name, { ...request, registeredCommands: [long] })).toBe(false);
     });
   });
 });
@@ -122,6 +128,10 @@ describe('no command string, no echoed secret', () => {
 describe('versioning', () => {
   it('formats and parses the header', () => {
     expect(parseProtocol(formatProtocol(PROTOCOL_VERSION))).toEqual(PROTOCOL_VERSION);
+    const edge = { major: 1, minor: 9999 };
+    expect(parseProtocol(formatProtocol(edge))).toEqual(edge);
+    expect(Value.Check(ProtocolVersionSchema, edge)).toBe(true);
+    expect(Value.Check(ProtocolVersionSchema, { major: 1, minor: 10000 })).toBe(false);
     expect(parseProtocol('0.1')).toBeUndefined();
     expect(parseProtocol('1')).toBeUndefined();
     expect(parseProtocol(undefined)).toBeUndefined();
@@ -133,6 +143,16 @@ describe('versioning', () => {
     expect(stripNewerFields('start', request, { major: 1, minor: 1 }, minors)).toEqual(request);
     expect(stripNewerFields('start', request, { major: 1, minor: 0 })).toEqual(request);
     expect(FIELD_MINORS).toEqual({});
+  });
+  it('keeps undeclared keys, even ones named like Object members', () => {
+    const request = { serverId: 'alpha', constructor: 1 };
+    expect(stripNewerFields('start', request, { major: 1, minor: 0 }, { start: {} })).toEqual(request);
+    expect(stripNewerFields('start', request, { major: 1, minor: 0 })).toEqual(request);
+  });
+  it('offers nothing to a supervisor of another major', () => {
+    expect(isOperationAvailable('start', { major: PROTOCOL_VERSION.major + 1, minor: 0 })).toBe(false);
+    expect(isOperationAvailable('start', PROTOCOL_VERSION)).toBe(true);
+    expect(availableOperations({ major: 2, minor: 9 })).toEqual([]);
   });
   it('lists the operations available at a minor', () => {
     expect(isOperationAvailable('start', PROTOCOL_VERSION)).toBe(true);
