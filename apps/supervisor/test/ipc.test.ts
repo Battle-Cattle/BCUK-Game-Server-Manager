@@ -1,7 +1,8 @@
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
-import { createServer, connect, type Server } from 'node:net';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Secret } from '@gsm/contract/runtime';
@@ -76,6 +77,19 @@ async function start(extra: Partial<IpcOptions> = {}): Promise<IpcServer> {
 }
 
 /**
+ * Leaves a socket file nobody listens on, as a crash does: a child process listens and is killed
+ * with SIGKILL, so nothing removes the file (closing a server in-process would).
+ * @param path - The socket path.
+ */
+async function leaveStaleSocket(path: string): Promise<void> {
+  const child = spawn(process.execPath, ['-e', "require('node:net').createServer().listen(process.argv[1], () => console.log('up'))", path], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await once(child.stdout, 'data');
+  child.kill('SIGKILL');
+  await once(child, 'exit');
+  expect(existsSync(path)).toBe(true);
+}
+
+/**
  * Reads every audit line written so far.
  * @returns The parsed events.
  */
@@ -114,10 +128,7 @@ describe('socket', () => {
   });
 
   it('replaces a stale socket but refuses a live one and a non-socket', async () => {
-    const stale: Server = createServer();
-    await new Promise<void>((resolve) => stale.listen(join(dir, 's.sock'), resolve));
-    // Kill the listener without unlinking, as a crash does.
-    (stale as unknown as { _handle: { close(): void } })._handle.close();
+    await leaveStaleSocket(join(dir, 's.sock'));
     await start();
     await expect(startIpcServer({ socketPath: join(dir, 's.sock'), socketGroup: String(gid), stateDir: dir, auditDir: join(dir, 'a'), secret: new Secret('x'), log: log as never })).rejects.toThrow(/another supervisor/);
     await ipc?.close();
@@ -127,9 +138,7 @@ describe('socket', () => {
   });
 
   it.skipIf(process.getuid?.() === 0)('reports a stale socket that cannot be removed as a start failure', async () => {
-    const stale: Server = createServer();
-    await new Promise<void>((resolve) => stale.listen(join(dir, 's.sock'), resolve));
-    (stale as unknown as { _handle: { close(): void } })._handle.close();
+    await leaveStaleSocket(join(dir, 's.sock'));
     chmodSync(dir, 0o500);
     try {
       await expect(clearStaleSocket(join(dir, 's.sock'))).rejects.toThrow(/cannot be removed/);
