@@ -1,0 +1,151 @@
+import Value from 'typebox/value';
+import { describe, expect, it } from 'vitest';
+import {
+  ERROR_CODES,
+  ErrorResponseSchema,
+  FIELD_MINORS,
+  OPERATIONS,
+  OPERATION_NAMES,
+  PROTOCOL_VERSION,
+  availableOperations,
+  formatProtocol,
+  isOperationAvailable,
+  parseProtocol,
+  stripNewerFields,
+  type OperationName,
+} from '../src/index.ts';
+
+const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
+const launch = {
+  executable: 'java',
+  arguments: ['-jar', 'server.jar'],
+  workingDirectory: 'alpha',
+  environment: {},
+  limits: {},
+  ports: [],
+  readiness: { kind: 'log-line', pattern: 'Done', anchored: false },
+  stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 30000 },
+  expectedRestartExitCodes: [],
+  preStart: { kind: 'none' },
+  probe: { kind: 'none' },
+};
+const valid: Record<OperationName, unknown> = {
+  registerDefinition: { serverId: 'alpha', actor, registration: { definition: launch, consoleFilter: { refuseInput: [], redactOutput: [] } } },
+  removeDefinition: { serverId: 'alpha', actor },
+  start: { serverId: 'alpha', actor },
+  gracefulStop: { serverId: 'alpha', actor },
+  restart: { serverId: 'alpha', actor },
+  requestForceKill: { serverId: 'alpha', actor },
+  confirmForceKill: { serverId: 'alpha', actor, confirmation: 'tok', reason: 'stuck' },
+  sendConsoleInput: { serverId: 'alpha', actor, text: 'say hi' },
+  getState: { serverId: 'alpha' },
+  listStates: {},
+  streamEvents: {},
+  streamConsole: { serverId: 'alpha' },
+  setInactivityPolicy: { serverId: 'alpha', actor, policy: { enabled: false, graceMinutes: 10, recovery: { kind: 'report-only' } } },
+  getInactivityState: { serverId: 'alpha' },
+  health: {},
+  'inactivity.hold': { serverId: 'alpha', actor, reason: 'backup', ttlMs: 30000 },
+  runJob: { serverId: 'alpha', actor, toolId: 'downloader', arguments: ['--x'], registeredCommands: ['/auth login device'], timeoutMs: 60000 },
+};
+const ok = (name: OperationName, request: unknown): boolean => Value.Check(OPERATIONS[name].request, request);
+
+describe('operation set', () => {
+  it('is the 15 operations of ADR 0002 plus the hold and the job', () => {
+    expect(OPERATION_NAMES).toHaveLength(17);
+    expect(Object.keys(valid).sort()).toEqual([...OPERATION_NAMES].sort());
+  });
+
+  describe.each(OPERATION_NAMES)('%s', (name) => {
+    it('accepts a valid request', () => {
+      expect(ok(name, valid[name])).toBe(true);
+    });
+    it('refuses an unknown field and a wrong type', () => {
+      expect(ok(name, { ...(valid[name] as object), extra: 1 })).toBe(false);
+      expect(ok(name, 'x')).toBe(false);
+    });
+    it('refuses a bad server ID and an over-long one', () => {
+      const request = valid[name] as Record<string, unknown>;
+      if (!('serverId' in request)) return;
+      expect(ok(name, { ...request, serverId: 'Bad_ID' })).toBe(false);
+      expect(ok(name, { ...request, serverId: 'a'.repeat(41) })).toBe(false);
+      expect(ok(name, { ...request, serverId: 5 })).toBe(false);
+    });
+    it('refuses an over-long string', () => {
+      const request = valid[name] as Record<string, unknown>;
+      const text = ['reason', 'text', 'confirmation'].find((key) => key in request);
+      if (text === undefined) return;
+      expect(ok(name, { ...request, [text]: 'x'.repeat(5000) })).toBe(false);
+    });
+  });
+});
+
+describe('applyUpdate', () => {
+  it('is accepted on start and restart, and a request without it is valid', () => {
+    for (const name of ['start', 'restart'] as const) {
+      expect(ok(name, { ...(valid[name] as object), applyUpdate: true })).toBe(true);
+      expect(ok(name, valid[name])).toBe(true);
+      expect(ok(name, { ...(valid[name] as object), applyUpdate: 'yes' })).toBe(false);
+    }
+  });
+  it('is refused on every other operation', () => {
+    for (const name of OPERATION_NAMES.filter((n) => n !== 'start' && n !== 'restart')) {
+      expect(ok(name, { ...(valid[name] as object), applyUpdate: true })).toBe(false);
+    }
+  });
+});
+
+describe('no command string, no echoed secret', () => {
+  it('refuses a command, shell or path field on every operation', () => {
+    for (const name of OPERATION_NAMES) {
+      for (const field of ['command', 'shell', 'cmd', 'path', 'executable']) {
+        expect(ok(name, { ...(valid[name] as object), [field]: 'rm -rf /' })).toBe(false);
+      }
+    }
+  });
+  it('refuses newlines in console input', () => {
+    expect(ok('sendConsoleInput', { ...(valid.sendConsoleInput as object), text: 'a\nstop' })).toBe(false);
+  });
+  it('keeps secret-annotated fields out of every response schema, and has one in registration', () => {
+    const has = (schema: unknown): boolean => JSON.stringify(schema).includes('x-secret');
+    for (const name of OPERATION_NAMES) expect(has(OPERATIONS[name].response)).toBe(false);
+    expect(has(OPERATIONS.registerDefinition.request)).toBe(true);
+    expect(ok('registerDefinition', { ...(valid.registerDefinition as object), secrets: { probe: 's3cret' } })).toBe(true);
+    expect(ok('registerDefinition', { ...(valid.registerDefinition as object), secrets: { 'Bad Name': 's' } })).toBe(false);
+  });
+  it('refuses the filter with an unknown rule kind', () => {
+    const registration = { definition: launch, consoleFilter: { refuseInput: [{ match: 'regex', text: '.*' }], redactOutput: [] } };
+    expect(ok('registerDefinition', { ...(valid.registerDefinition as object), registration })).toBe(false);
+  });
+});
+
+describe('versioning', () => {
+  it('formats and parses the header', () => {
+    expect(parseProtocol(formatProtocol(PROTOCOL_VERSION))).toEqual(PROTOCOL_VERSION);
+    expect(parseProtocol('0.1')).toBeUndefined();
+    expect(parseProtocol('1')).toBeUndefined();
+    expect(parseProtocol(undefined)).toBeUndefined();
+  });
+  it('strips fields a supervisor of an older minor does not declare', () => {
+    const minors = { start: { applyUpdate: 1 } };
+    const request = { serverId: 'alpha', actor, applyUpdate: true };
+    expect(stripNewerFields('start', request, { major: 1, minor: 0 }, minors)).toEqual({ serverId: 'alpha', actor });
+    expect(stripNewerFields('start', request, { major: 1, minor: 1 }, minors)).toEqual(request);
+    expect(stripNewerFields('start', request, { major: 1, minor: 0 })).toEqual(request);
+    expect(FIELD_MINORS).toEqual({});
+  });
+  it('lists the operations available at a minor', () => {
+    expect(isOperationAvailable('start', PROTOCOL_VERSION)).toBe(true);
+    expect(availableOperations(PROTOCOL_VERSION)).toEqual(OPERATION_NAMES);
+  });
+});
+
+describe('error model', () => {
+  it('includes not-implemented and unsupported-version, and rejects an unknown code', () => {
+    expect(ERROR_CODES).toContain('not-implemented');
+    expect(ERROR_CODES).toContain('unsupported-version');
+    expect(Value.Check(ErrorResponseSchema, { error: { code: 'unsupported-version', message: 'x', supported: { major: 1, minor: 0 } } })).toBe(true);
+    expect(Value.Check(ErrorResponseSchema, { error: { code: 'boom', message: 'x' } })).toBe(false);
+    expect(Value.Check(ErrorResponseSchema, { error: { code: 'internal', message: 'x', stack: 's' } })).toBe(false);
+  });
+});

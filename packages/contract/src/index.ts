@@ -11,3 +11,4 @@ export * from './adapter/player-count.ts';
 export * from './activity/details.ts';
 export * from './activity/events.ts';
 export * from './activity/redact.ts';
+export * from './protocol/index.ts';

@@ -15,6 +15,7 @@ apps/supervisor   own process and unit; imports only packages/contract
 apps/api          manager API (the HTTP server arrives in #27)
 packages/contract schemas and types shared by every app
   src/index.ts     browser-safe exports (protocol version; the schemas of ADR 0005 land here)
+  src/protocol     the supervisor protocol: 17 operation schemas, error model, version helpers (#120)
   src/runtime      Node-only helpers: typed config, credentials, logger
   src/testing      the mock adapter and conformance suite (#20)
 ```
