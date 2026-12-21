@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { createServer, connect, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -126,10 +126,24 @@ describe('socket', () => {
     await expect(clearStaleSocket(join(dir, 's.sock'))).rejects.toThrow(/not a socket/);
   });
 
+  it.skipIf(process.getuid?.() === 0)('reports a stale socket that cannot be removed as a start failure', async () => {
+    const stale: Server = createServer();
+    await new Promise<void>((resolve) => stale.listen(join(dir, 's.sock'), resolve));
+    (stale as unknown as { _handle: { close(): void } })._handle.close();
+    chmodSync(dir, 0o500);
+    try {
+      await expect(clearStaleSocket(join(dir, 's.sock'))).rejects.toThrow(/cannot be removed/);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
   it('fails startup for an unknown group, a missing group file and a bind that cannot happen', async () => {
     writeFileSync(join(dir, 'group'), 'root:x:0:\ngsm-ipc:x:987:\nbroken:x:abc:\n');
     expect(resolveGroup('gsm-ipc', join(dir, 'group'))).toBe(987);
     expect(resolveGroup('12')).toBe(12);
+    expect(() => resolveGroup('4294967295')).toThrow(/out of range/);
+    expect(() => resolveGroup('99999999999999999999')).toThrow(/out of range/);
     expect(() => resolveGroup('nope', join(dir, 'group'))).toThrow(SocketError);
     expect(() => resolveGroup('broken', join(dir, 'group'))).toThrow(/does not exist/);
     expect(() => resolveGroup('x', join(dir, 'missing'))).toThrow(/cannot be read/);
@@ -140,6 +154,7 @@ describe('socket', () => {
     const { loadSupervisorConfig } = await import('../src/config.ts');
     writeFileSync(join(dir, 'supervisor-secret'), 's');
     expect(() => loadSupervisorConfig({ CREDENTIALS_DIRECTORY: dir, GSM_SOCKET_PATH: `/run/${'x'.repeat(120)}` })).toThrow(/GSM_SOCKET_PATH/);
+    expect(() => loadSupervisorConfig({ CREDENTIALS_DIRECTORY: dir, GSM_SOCKET_GROUP: '4294967295' })).toThrow(/GSM_SOCKET_GROUP/);
   });
 });
 
@@ -191,6 +206,26 @@ describe('health', () => {
     const stateless = await start({ stateDir: join(dir, 'missing') });
     expect(stateless).toBeDefined();
     expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'unavailable' });
+  });
+
+  it('is degraded when an audit append failed, and recovers after one succeeds', async () => {
+    await start({ auditDir: join(dir, 'missing', 'audit') });
+    await call('/v1/exec');
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', spool: 'unavailable', stateDir: 'ok' });
+    mkdirSync(join(dir, 'missing'));
+    await call('/v1/exec');
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'ok', spool: 'ok' });
+  });
+
+  it('does not count a regular file as the audit directory or the state directory', async () => {
+    writeFileSync(join(dir, 'audit'), 'x');
+    await start();
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', spool: 'unavailable' });
+    await ipc?.close();
+    ipc = undefined;
+    writeFileSync(join(dir, 'state-file'), 'x');
+    await start({ stateDir: join(dir, 'state-file') });
+    expect((await call('/v1/health')).json).toMatchObject({ stateDir: 'unavailable' });
   });
 
   it('keeps answering while another request is stuck', async () => {
@@ -312,8 +347,39 @@ describe('limits', () => {
     const [reply] = (await once(bad, 'data')) as [Buffer];
     expect(reply.toString()).toContain('400');
     bad.destroy();
-    await vi.waitFor(() => { expect(auditLines().map((l) => l.details['refusal'])).toEqual(expect.arrayContaining(['timeout', 'bad-request'])); });
+    await vi.waitFor(() => { expect(auditLines().map((l) => l.details['refusal'])).toEqual(['timeout', 'bad-request']); });
     expect(JSON.stringify(auditLines())).not.toContain('x-slow');
+  });
+
+  it('audits a request cut short by the timeout once, and frees the connection', async () => {
+    await start({ limits: small({ headersTimeoutMs: 100, requestTimeoutMs: 150, timeoutCheckMs: 20 }) });
+    const stuck = connect(join(dir, 's.sock'));
+    stuck.write(`POST /v1/getState HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{`);
+    const [data] = (await once(stuck, 'data')) as [Buffer];
+    expect(data.toString()).toContain('408');
+    await once(stuck, 'close');
+    expect(auditLines().map((l) => l.details['refusal'])).toEqual(['timeout']);
+  });
+
+  it('does not let peers that never close hold every connection slot', async () => {
+    await start({ limits: small({ maxConnections: 3 }) });
+    const peers = [0, 1, 2].map(() => connect(join(dir, 's.sock')));
+    for (const peer of peers) {
+      peer.write('NOT HTTP\r\n\r\n');
+      await once(peer, 'data');
+    }
+    await vi.waitFor(async () => { expect((await call('/v1/health')).status).toBe(200); });
+    for (const peer of peers) peer.destroy();
+  });
+
+  it('answers and audits a CONNECT request', async () => {
+    await start();
+    const raw = connect(join(dir, 's.sock'));
+    raw.write('CONNECT example:80 HTTP/1.1\r\nhost: x\r\n\r\n');
+    const [data] = (await once(raw, 'data')) as [Buffer];
+    expect(data.toString()).toContain('404');
+    raw.destroy();
+    expect(auditLines()[0]?.details).toMatchObject({ refusal: 'unknown-operation', status: 404 });
   });
 
   it('rate limits console input per server', async () => {
@@ -361,5 +427,10 @@ describe('limits', () => {
     expect(rate.allow('a')).toBe(false);
     now = 200;
     expect(rate.allow('a')).toBe(true);
+    // Idle keys are swept after a window, and a swept key starts fresh.
+    expect(rate.allow('b')).toBe(true);
+    now = 400;
+    expect(rate.allow('c')).toBe(true);
+    expect(rate.allow('b')).toBe(true);
   });
 });

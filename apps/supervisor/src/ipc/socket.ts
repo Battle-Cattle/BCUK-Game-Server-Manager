@@ -26,7 +26,12 @@ function readGroupFile(groupFile: string): string {
  * @throws {SocketError} When the name is not in the file.
  */
 export function resolveGroup(group: string, groupFile = '/etc/group'): number {
-  if (/^\d+$/.test(group)) return Number(group);
+  if (/^\d+$/.test(group)) {
+    const id = Number(group);
+    // 0xffffffff means "no change" to chown, so it would silently keep the wrong group.
+    if (!Number.isSafeInteger(id) || id > 0xfffffffe) throw new SocketError('the socket group ID is out of range');
+    return id;
+  }
   for (const line of readGroupFile(groupFile).split('\n')) {
     const [name, , gid] = line.split(':');
     if (name === group && gid !== undefined && /^\d+$/.test(gid)) return Number(gid);
@@ -70,7 +75,11 @@ export async function clearStaleSocket(path: string): Promise<void> {
   }
   if (!isSocket) throw new SocketError('the socket path exists and is not a socket');
   if ((await probe(path)) === 'live') throw new SocketError('another supervisor is listening on the socket');
-  unlinkSync(path);
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new SocketError('the stale socket cannot be removed');
+  }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { PROTOCOL_VERSION } from '@gsm/contract';
 
 /** The answer to `health` (the response schema of the contract). */
@@ -12,14 +12,14 @@ export interface HealthReport {
 }
 
 /**
- * Whether a directory can be written by this process.
- * @param dir - The directory.
- * @returns True when it exists and is writable.
+ * Whether a path is a directory this process can write (a writable regular file is not one).
+ * @param dir - The path.
+ * @returns True when it is a writable directory.
  */
 function writable(dir: string): boolean {
   try {
     accessSync(dir, constants.W_OK);
-    return true;
+    return statSync(dir).isDirectory();
   } catch {
     return false;
   }
@@ -33,6 +33,8 @@ export interface HealthSources {
   readonly uptimeSeconds: () => number;
   /** How many servers are registered; registration arrives in a later part. */
   readonly serverCount: () => number;
+  /** Whether the last audit append failed, which directory checks cannot show. */
+  readonly auditFailing: () => boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ export interface HealthSources {
  */
 export function healthReport(sources: HealthSources): HealthReport {
   const stateOk = writable(sources.stateDir);
-  const spoolOk = stateOk && (writable(sources.auditDir) || !pathExists(sources.auditDir));
+  const spoolOk = stateOk && !sources.auditFailing() && (writable(sources.auditDir) || !pathExists(sources.auditDir));
   return {
     status: stateOk && spoolOk ? 'ok' : 'degraded',
     protocol: { ...PROTOCOL_VERSION },

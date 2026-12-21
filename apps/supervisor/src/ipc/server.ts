@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from 'node:stream';
 import { formatProtocol, PROTOCOL_HEADER, PROTOCOL_VERSION, type ErrorCode, type OperationName } from '@gsm/contract';
 import type { Logger, Secret } from '@gsm/contract/runtime';
-import { auditRefusal } from './audit.ts';
+import { createAuditSink, type AuditSink } from './audit.ts';
 import { DEFAULT_LIMITS, RateLimiter, StreamLimiter, type IpcLimits } from './limits.ts';
 import { errorBody, RefusedError, STATUS } from './refusal.ts';
 import { route, type Handler, type Known } from './router.ts';
@@ -59,14 +59,18 @@ function codeOf(error: unknown): ErrorCode {
   return error instanceof RefusedError ? error.code : 'internal';
 }
 
+/** Sockets whose refusal is already audited, so a request cut short is not audited twice. */
+const audited = new WeakSet<Duplex>();
+
 /**
  * Handles one request: runs the pipeline, answers, and audits a refusal once.
  * @param options - The interface's options.
+ * @param audit - The audit sink.
  * @param deps - The pipeline's dependencies.
  * @param req - The request.
  * @param res - The response.
  */
-async function handle(options: IpcOptions, deps: Parameters<typeof route>[1], req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<typeof route>[1], req: IncomingMessage, res: ServerResponse): Promise<void> {
   const known: Known = {};
   const releases: (() => void)[] = [];
   res.once('close', () => {
@@ -76,7 +80,9 @@ async function handle(options: IpcOptions, deps: Parameters<typeof route>[1], re
     send(res, 200, await route(req, deps, known, (release) => releases.push(release)));
   } catch (error) {
     const code = codeOf(error);
-    auditRefusal(options.auditDir, options.log, { code, status: STATUS[code], ...known });
+    // A parse-level refusal already answered and audited this socket; a peer that hung up mid-body is not an internal fault.
+    if (audited.has(req.socket) || (code === 'internal' && req.socket.destroyed)) return;
+    audit.refused({ code, status: STATUS[code], ...known });
     if (code === 'internal') options.log.error('request handler failed');
     send(res, STATUS[code], errorBody(code));
   }
@@ -93,18 +99,35 @@ function unparsedCode(error: NodeJS.ErrnoException): ErrorCode {
 }
 
 /**
+ * Answers on a raw socket and destroys it once the answer is flushed. Ending only our side would
+ * leave the read side open, so a peer that never closes could hold a connection slot for ever.
+ * @param socket - The connection.
+ * @param status - The HTTP status to send.
+ */
+function closeWith(socket: Duplex, status: number): void {
+  if (!socket.writable) {
+    socket.destroy();
+    return;
+  }
+  socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`, () => {
+    socket.destroy();
+  });
+}
+
+/**
  * Answers a request Node could not parse or that timed out, and audits it. Without this handler
  * Node would close such connections silently.
- * @param options - The interface's options.
+ * @param audit - The audit sink.
  * @param error - The parser or timeout error.
  * @param socket - The connection.
  */
-function refuseUnparsed(options: IpcOptions, error: NodeJS.ErrnoException, socket: Duplex): void {
+function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: Duplex): void {
+  if (audited.has(socket)) return;
+  audited.add(socket);
   const code = unparsedCode(error);
   const status = code === 'too-large' ? 431 : STATUS[code];
-  auditRefusal(options.auditDir, options.log, { code, status });
-  if (socket.writable) socket.end(`HTTP/1.1 ${String(status)} Error\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
-  else socket.destroy();
+  audit.refused({ code, status });
+  closeWith(socket, status);
 }
 
 /**
@@ -125,9 +148,11 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
         auditDir: options.auditDir,
         uptimeSeconds: () => Math.floor((Date.now() - startedAt) / 1000),
         serverCount: () => 0,
+        auditFailing: () => audit.failing(),
       }),
     ...options.handlers,
   };
+  const audit = createAuditSink(options.auditDir, options.log);
   const deps = {
     secret: options.secret,
     limits,
@@ -137,11 +162,16 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   };
   const server = createServer(
     { maxHeaderSize: limits.maxHeaderBytes, headersTimeout: limits.headersTimeoutMs, requestTimeout: limits.requestTimeoutMs, connectionsCheckingInterval: limits.timeoutCheckMs },
-    (req, res) => void handle(options, deps, req, res),
+    (req, res) => void handle(options, audit, deps, req, res),
   );
   server.maxConnections = limits.maxConnections;
   server.on('clientError', (error, socket) => {
-    refuseUnparsed(options, error, socket);
+    refuseUnparsed(audit, error, socket);
+  });
+  // Node destroys a CONNECT silently when nothing listens for it; answer and audit it instead.
+  server.on('connect', (_req, socket) => {
+    audit.refused({ code: 'unknown-operation', status: STATUS['unknown-operation'] });
+    closeWith(socket, STATUS['unknown-operation']);
   });
   await listenOnSocket(server, options.socketPath, gid);
   return {

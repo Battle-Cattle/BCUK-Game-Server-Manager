@@ -65,6 +65,7 @@ export class RateLimiter {
   readonly #windowMs: number;
   readonly #now: () => number;
   readonly #seen = new Map<string, number[]>();
+  #sweptAt = 0;
 
   /**
    * @param max - The most events per key in the window.
@@ -84,6 +85,7 @@ export class RateLimiter {
    */
   allow(key: string): boolean {
     const now = this.#now();
+    this.#sweep(now);
     const recent = (this.#seen.get(key) ?? []).filter((at) => now - at < this.#windowMs);
     if (recent.length >= this.#max) {
       this.#seen.set(key, recent);
@@ -92,5 +94,18 @@ export class RateLimiter {
     recent.push(now);
     this.#seen.set(key, recent);
     return true;
+  }
+
+  /**
+   * Drops keys with no event in the window, at most once per window, so memory follows recent
+   * activity and not every ID ever sent.
+   * @param now - The current time.
+   */
+  #sweep(now: number): void {
+    if (now - this.#sweptAt < this.#windowMs) return;
+    this.#sweptAt = now;
+    for (const [key, times] of this.#seen) {
+      if (times.every((at) => now - at >= this.#windowMs)) this.#seen.delete(key);
+    }
   }
 }
