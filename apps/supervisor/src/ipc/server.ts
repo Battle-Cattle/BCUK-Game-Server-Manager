@@ -125,12 +125,17 @@ function closeWith(socket: Duplex, status: number): void {
 
 /**
  * Answers a request Node could not parse or that timed out, and audits it. Without this handler
- * Node would close such connections silently.
+ * Node would close such connections silently. A connection the peer reset is only closed, not audited.
  * @param audit - The audit sink.
  * @param error - The parser or timeout error.
  * @param socket - The connection.
  */
 function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: Duplex): void {
+  // A peer that reset the connection sent nothing refusable and cannot be answered (Node's own default does the same).
+  if (error.code === 'ECONNRESET' || !socket.writable) {
+    socket.destroy();
+    return;
+  }
   const current = currentBySocket.get(socket);
   // Only a request still being received was interrupted by this error; a complete one belongs to an earlier request that audits itself.
   const interrupted = current && !current.req.complete ? current.known : undefined;

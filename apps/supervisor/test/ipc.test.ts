@@ -430,6 +430,71 @@ describe('limits', () => {
     peer.destroy();
   });
 
+  it('audits a peer that keeps sending after a malformed request once', async () => {
+    await start();
+    const peer = connect({ path: join(dir, 's.sock'), allowHalfOpen: true });
+    peer.on('error', () => undefined);
+    peer.write('NOT HTTP\r\n\r\n');
+    peer.write('MORE NOT HTTP\r\n\r\n');
+    peer.write('AND MORE\r\n\r\n');
+    await vi.waitFor(() => { expect(auditLines()).toHaveLength(1); });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    peer.destroy();
+    expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'bad-request', status: 400 }]);
+  });
+
+  describe('audit lines by request state', () => {
+    const noAuth = (op: string): string => `POST /v1/${op} HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n`;
+    const authed = (op: string, extra = ''): string =>
+      `POST /v1/${op} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\n${extra}`;
+
+    it('audits every refusal of requests pipelined on one connection, each with its own operation', async () => {
+      await start();
+      const peer = connect(join(dir, 's.sock'));
+      peer.on('error', () => undefined);
+      peer.write(noAuth('health') + noAuth('getState'));
+      await vi.waitFor(() => { expect(auditLines()).toHaveLength(2); });
+      peer.destroy();
+      expect(auditLines().map((l) => l.details)).toEqual([
+        { refusal: 'unauthorized', status: 401, operation: 'health' },
+        { refusal: 'unauthorized', status: 401, operation: 'getState' },
+      ]);
+    });
+
+    it('audits a refusal once even when the peer hangs up before the answer', async () => {
+      await start();
+      const peer = connect(join(dir, 's.sock'));
+      peer.on('error', () => undefined);
+      peer.write(noAuth('health'), () => { peer.destroy(); });
+      await vi.waitFor(() => { expect(auditLines().length).toBeGreaterThan(0); });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'unauthorized', status: 401, operation: 'health' }]);
+    });
+
+    it('audits a body cut short by the peer once, as a bad request that names the operation', async () => {
+      await start();
+      const peer = connect(join(dir, 's.sock'));
+      peer.on('error', () => undefined);
+      peer.write(authed('getState', 'content-length: 50\r\n\r\n{"serverId"'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      peer.destroy();
+      await vi.waitFor(() => { expect(auditLines().length).toBeGreaterThan(0); });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'bad-request', status: 400, operation: 'getState' }]);
+      expect((await call('/v1/health')).status).toBe(200);
+    });
+
+    it('audits two refusals in a row on a kept-alive connection', async () => {
+      await start();
+      const peer = connect(join(dir, 's.sock'));
+      peer.on('error', () => undefined);
+      peer.write(authed('nope', 'content-length: 2\r\n\r\n{}'));
+      await vi.waitFor(() => { expect(auditLines()).toHaveLength(1); });
+      peer.destroy();
+      expect(auditLines().map((l) => l.details['refusal'])).toEqual(['unknown-operation']);
+    });
+  });
+
   it('does not let peers that never close hold every connection slot', async () => {
     await start({ limits: small({ maxConnections: 3 }) });
     const peers = [0, 1, 2].map(() => connect(join(dir, 's.sock')));
