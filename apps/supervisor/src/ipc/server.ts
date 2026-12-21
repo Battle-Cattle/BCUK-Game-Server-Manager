@@ -91,7 +91,8 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
     if (code === 'internal') options.log.error('request handler failed');
     send(res, STATUS[code], errorBody(code));
   } finally {
-    knownBySocket.delete(req.socket);
+    // A pipelined request may already have replaced this entry; only drop our own.
+    if (knownBySocket.get(req.socket) === known) knownBySocket.delete(req.socket);
   }
 }
 

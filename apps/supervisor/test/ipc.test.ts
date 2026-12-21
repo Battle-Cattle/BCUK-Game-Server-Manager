@@ -408,6 +408,24 @@ describe('limits', () => {
     for (const peer of peers) peer.destroy();
   });
 
+  it('keeps the operation of a pipelined request that times out while an earlier one finishes', async () => {
+    const slow = new Promise<unknown>((resolve) => { setTimeout(() => { resolve({}); }, 60); });
+    await start({
+      limits: small({ headersTimeoutMs: 100, requestTimeoutMs: 150, timeoutCheckMs: 20 }),
+      handlers: { getState: () => slow },
+    });
+    const raw = connect({ path: join(dir, 's.sock'), allowHalfOpen: true });
+    const head = (op: string, length: number): string =>
+      `POST /v1/${op} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${SECRET}\r\nx-gsm-protocol: 1.0\r\ncontent-type: application/json\r\ncontent-length: ${String(length)}\r\n\r\n`;
+    const body = JSON.stringify({ serverId: 'alpha' });
+    raw.write(head('getState', body.length) + body + head('health', 2) + '{');
+    try {
+      await vi.waitFor(() => { expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'timeout', status: 408, operation: 'health' }]); });
+    } finally {
+      raw.destroy();
+    }
+  });
+
   it('answers and audits an unsupported Expect header once, after authentication', async () => {
     await start();
     const send = async (auth: string): Promise<string> => {
