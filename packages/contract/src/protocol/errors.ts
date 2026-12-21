@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { MAX_TEXT } from './common.ts';
+import { MAX_TEXT, ProtocolVersionSchema } from './common.ts';
 
 /** The closed error set. A client acts on the code, never on the message. */
 export const ERROR_CODES = [
@@ -27,7 +27,7 @@ export const ErrorResponseSchema = Type.Object(
         code: Type.Enum(ERROR_CODES),
         message: Type.String({ maxLength: MAX_TEXT }),
         /** Set on `unsupported-version`: the versions the supervisor speaks, so the client can report them. */
-        supported: Type.Optional(Type.Object({ major: Type.Integer({ minimum: 1 }), minor: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
+        supported: Type.Optional(ProtocolVersionSchema),
       },
       { additionalProperties: false },
     ),

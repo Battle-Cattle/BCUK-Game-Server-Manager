@@ -100,12 +100,30 @@ describe('registration bounds', () => {
   });
 });
 
+describe('launch definition bounds in a registration', () => {
+  const long = 'x'.repeat(5000);
+  const withLaunch = (change: object): boolean => ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: { ...launch, ...change }, consoleFilter: { refuseInput: [], redactOutput: [] } } });
+  it('refuses over-long or over-many launch values', () => {
+    expect(withLaunch({ arguments: [long] })).toBe(false);
+    expect(withLaunch({ arguments: Array.from({ length: 257 }, () => 'a') })).toBe(false);
+    expect(withLaunch({ environment: { KEY: long } })).toBe(false);
+    expect(withLaunch({ environment: { ['K'.repeat(200)]: 'v' } })).toBe(false);
+    expect(withLaunch({ workingDirectory: long })).toBe(false);
+    expect(withLaunch({ executable: 'j'.repeat(300) })).toBe(false);
+    expect(withLaunch({ readiness: { kind: 'log-line', pattern: long, anchored: false } })).toBe(false);
+    expect(withLaunch({ stop: { kind: 'stdin-command', command: long, timeoutMs: 1000 } })).toBe(false);
+    expect(withLaunch({ probe: { kind: 'http-json', port: 'query', request: long, extractor: 'number-field', requestTimeoutMs: 1, maxAgeMs: 1, cacheAllowanceMs: 0 } })).toBe(false);
+    expect(withLaunch({ arguments: ['a'.repeat(1024)] })).toBe(true);
+  });
+});
+
 describe('applyUpdate', () => {
   it('is accepted on start and restart, and a request without it is valid', () => {
     for (const name of ['start', 'restart'] as const) {
       expect(ok(name, { ...(valid[name] as object), applyUpdate: true })).toBe(true);
       expect(ok(name, valid[name])).toBe(true);
       expect(ok(name, { ...(valid[name] as object), applyUpdate: 'yes' })).toBe(false);
+      expect(ok(name, { ...(valid[name] as object), applyUpdate: false })).toBe(false);
     }
   });
   it('is refused on every other operation', () => {
@@ -179,6 +197,7 @@ describe('error model', () => {
     expect(ERROR_CODES).toContain('not-implemented');
     expect(ERROR_CODES).toContain('unsupported-version');
     expect(Value.Check(ErrorResponseSchema, { error: { code: 'unsupported-version', message: 'x', supported: { major: 1, minor: 0 } } })).toBe(true);
+    expect(Value.Check(ErrorResponseSchema, { error: { code: 'unsupported-version', message: 'x', supported: { major: 10000, minor: 0 } } })).toBe(false);
     expect(Value.Check(ErrorResponseSchema, { error: { code: 'boom', message: 'x' } })).toBe(false);
     expect(Value.Check(ErrorResponseSchema, { error: { code: 'internal', message: 'x', stack: 's' } })).toBe(false);
   });

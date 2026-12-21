@@ -79,9 +79,9 @@ export const OPERATIONS = {
     Type.Object({ serverId: ServerIdSchema, definitionHash: Type.String({ minLength: 1, maxLength: 128 }) }, strict),
   ),
   removeDefinition: op(Type.Object(OnServer, strict), Ack),
-  start: op(Type.Object({ ...OnServer, applyUpdate: Type.Optional(Type.Boolean()) }, strict), ServerStateSchema),
+  start: op(Type.Object({ ...OnServer, applyUpdate: Type.Optional(Type.Literal(true)) }, strict), ServerStateSchema),
   gracefulStop: op(Type.Object(OnServer, strict), ServerStateSchema),
-  restart: op(Type.Object({ ...OnServer, applyUpdate: Type.Optional(Type.Boolean()) }, strict), ServerStateSchema),
+  restart: op(Type.Object({ ...OnServer, applyUpdate: Type.Optional(Type.Literal(true)) }, strict), ServerStateSchema),
   requestForceKill: op(
     Type.Object(OnServer, strict),
     Type.Object({ confirmation: Type.String({ minLength: 1, maxLength: 128 }), expiresInMs: Type.Integer({ minimum: 1 }), runId: Type.String({ minLength: 1, maxLength: 64 }) }, strict),
