@@ -32,6 +32,8 @@ const supervisorSpec = {
     default: 'gsm-ipc',
     validate: checkGroupId,
   },
+  /** The root-owned policy file: runtimes, allowed environment names and caps (#137). */
+  policyPath: { env: 'GSM_POLICY_PATH', schema: AbsolutePath, default: '/etc/gsm/policy.json' },
   logLevel: { env: 'GSM_LOG_LEVEL', schema: LogLevel, default: 'info' },
 } as const;
 

@@ -1,4 +1,5 @@
 import { ConfigError, createLogger, EXIT_CONFIG } from '@gsm/contract/runtime';
+import { loadPolicy } from '@gsm/contract/launch';
 import { join } from 'node:path';
 import { loadSupervisorConfig } from './config.ts';
 import { startIpcServer } from './ipc/server.ts';
@@ -25,13 +26,16 @@ function stopped(signal: AbortSignal): Promise<void> {
  * or the web app (ADR 0002). Process control, identity and lifecycle arrive in later parts.
  * @param env - The process environment.
  * @param signal - Aborted on SIGTERM or SIGINT.
+ * @param policyOwner - The user that must own the policy file; only tests change it from root.
  * @returns The process exit code.
  */
-export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<number> {
+export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwner = 0): Promise<number> {
   const bootLog = createLogger('gsm-supervisor', 'info');
   try {
     const config = loadSupervisorConfig(env);
     const log = createLogger('gsm-supervisor', config.logLevel);
+    // Loaded now so a bad policy stops the start; the registration handlers of #140 are its first user.
+    loadPolicy(config.policyPath, policyOwner);
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,

@@ -39,6 +39,20 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 - **Operations.** Only `health` is implemented; every other valid request gets `not-implemented` until parts 3 to 5 register handlers.
 - **Audit.** Each refusal writes one `supervisor.request_refused` line to `<state dir>/audit/` with the error code, the HTTP status and, when the path named one, the operation. Never a header, body text or a secret. For an authenticated request whose body validated it also keeps the server ID and request ID, which the schema limits to a short set of characters and which exist for attribution (ADR 0002). A failed audit write is logged and the client still gets its answer.
 
+## Launch policy (#137)
+
+`@gsm/contract/launch` validates a registration (`validateRegistration`) for the supervisor now and the holder later (#24). What it allows comes from one root-owned JSON file, `GSM_POLICY_PATH` (default `/etc/gsm/policy.json`), never from the data being checked. The supervisor refuses to start (exit 78) unless the file exists, is a regular file (not a symbolic link) owned by root, is not group or other writable, is at most 64 KiB and matches the schema.
+
+```json
+{
+  "runtimes": { "java": "/usr/lib/jvm/java-25-openjdk-amd64/bin/java" },
+  "environment": [],
+  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000 }
+}
+```
+
+Every part is optional. With no `runtimes` nothing can be registered, `environment` (the names a definition may set) is empty by default, and each cap defaults to the value shown.
+
 ## Logging and errors
 
 - `createLogger(service, level)`: pino JSON lines on stdout for journald, with secret keys redacted. No `console` (lint rule).
