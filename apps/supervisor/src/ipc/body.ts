@@ -17,7 +17,8 @@ export async function readJsonBody(req: IncomingMessage, maxBytes: number): Prom
   let size = 0;
   for await (const chunk of req) {
     const bytes = chunk as Buffer;
-    size += bytes.length;
+    const length: number = bytes.length;
+    size += length;
     if (size > maxBytes) throw new RefusedError('too-large');
     chunks.push(bytes);
   }
