@@ -12,13 +12,13 @@ export interface HealthReport {
 }
 
 /**
- * Whether a path is a directory this process can write (a writable regular file is not one).
+ * Whether a path is a directory this process can write and enter (a writable regular file is not one, and a directory without search permission cannot be opened into).
  * @param dir - The path.
  * @returns True when it is a writable directory.
  */
 function writable(dir: string): boolean {
   try {
-    accessSync(dir, constants.W_OK);
+    accessSync(dir, constants.W_OK | constants.X_OK);
     return statSync(dir).isDirectory();
   } catch {
     return false;

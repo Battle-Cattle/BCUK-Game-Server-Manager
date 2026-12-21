@@ -27,15 +27,26 @@ export interface RouterDeps {
 }
 
 /**
+ * The operation a path names, whatever the method, so a refusal can say which operation it was for.
+ * Only names of the closed set are returned: an unknown name or a raw path is never recorded.
+ * @param req - The request.
+ * @returns The operation name, or undefined when the path names none.
+ */
+export function namedOperation(req: IncomingMessage): OperationName | undefined {
+  const path = (req.url ?? '').split('?')[0] ?? '';
+  const name = path.startsWith('/v1/') ? path.slice(4) : '';
+  return isOperationName(name) ? name : undefined;
+}
+
+/**
  * The operation a path names: `POST /v1/<operation>` only.
  * @param req - The request.
  * @returns The operation name.
  * @throws {RefusedError} `unknown-operation` for any other method, path or name.
  */
 function routeOf(req: IncomingMessage): OperationName {
-  const path = (req.url ?? '').split('?')[0] ?? '';
-  const name = path.startsWith('/v1/') ? path.slice(4) : '';
-  if (req.method !== 'POST' || !isOperationName(name)) throw new RefusedError('unknown-operation');
+  const name = namedOperation(req);
+  if (req.method !== 'POST' || name === undefined) throw new RefusedError('unknown-operation');
   return name;
 }
 
@@ -75,9 +86,10 @@ function noteIdentity(body: Readonly<Record<string, unknown>>, known: Known): vo
  * @throws {RefusedError} For every refusal.
  */
 export async function route(req: IncomingMessage, deps: RouterDeps, known: Known, onClose: (release: () => void) => void): Promise<unknown> {
+  const named = namedOperation(req);
+  if (named !== undefined) known.operation = named;
   if (!bearerMatches(req.headers.authorization, deps.secret)) throw new RefusedError('unauthorized');
   const operation = routeOf(req);
-  known.operation = operation;
   negotiate(req);
   const body = await readJsonBody(req, deps.limits.maxBodyBytes);
   if (!isValidRequest(operation, body)) throw new RefusedError('bad-request');

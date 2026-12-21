@@ -237,6 +237,12 @@ describe('health', () => {
     expect((await call('/v1/health')).json).toMatchObject({ stateDir: 'unavailable' });
   });
 
+  it.skipIf(process.getuid?.() === 0)('is degraded when the state directory cannot be entered', async () => {
+    mkdirSync(join(dir, 'closed'), { mode: 0o600 });
+    await start({ stateDir: join(dir, 'closed') });
+    expect((await call('/v1/health')).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable' });
+  });
+
   it('keeps answering while another request is stuck', async () => {
     await start();
     const stuck = connect(join(dir, 's.sock'));
@@ -254,6 +260,14 @@ describe('request validation', () => {
     const [line] = auditLines();
     expect(line?.details).toEqual({ refusal: 'not-implemented', status: 501, operation: 'getState' });
     expect(line?.serverId).toBe('alpha');
+  });
+
+  it('names the operation in a refusal even when the secret or the method is wrong', async () => {
+    await start();
+    await call('/v1/health', { auth: 'Bearer wrong' });
+    await call('/v1/health', { method: 'GET', body: '' });
+    await call('/v1/notanoperation');
+    expect(auditLines().map((l) => l.details['operation'])).toEqual(['health', 'health', undefined]);
   });
 
   it('records the request ID of an attributed request', async () => {
@@ -379,6 +393,16 @@ describe('limits', () => {
     }
     await vi.waitFor(async () => { expect((await call('/v1/health')).status).toBe(200); });
     for (const peer of peers) peer.destroy();
+  });
+
+  it('answers and audits an unsupported Expect header once', async () => {
+    await start();
+    const raw = connect(join(dir, 's.sock'));
+    raw.write(`POST /v1/health HTTP/1.1\r\nhost: x\r\nexpect: 200-ok\r\ncontent-length: 2\r\n\r\n`);
+    const [data] = (await once(raw, 'data')) as [Buffer];
+    expect(data.toString()).toContain('417');
+    raw.destroy();
+    expect(auditLines().map((l) => l.details)).toEqual([{ refusal: 'bad-request', status: 417, operation: 'health' }]);
   });
 
   it('answers and audits a CONNECT request', async () => {

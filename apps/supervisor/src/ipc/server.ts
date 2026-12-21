@@ -5,7 +5,7 @@ import type { Logger, Secret } from '@gsm/contract/runtime';
 import { createAuditSink, type AuditSink } from './audit.ts';
 import { DEFAULT_LIMITS, RateLimiter, StreamLimiter, type IpcLimits } from './limits.ts';
 import { errorBody, RefusedError, STATUS } from './refusal.ts';
-import { route, type Handler, type Known } from './router.ts';
+import { namedOperation, route, type Handler, type Known } from './router.ts';
 import { listenOnSocket, resolveGroup } from './socket.ts';
 import { healthReport } from './health.ts';
 
@@ -140,13 +140,13 @@ function refuseUnparsed(audit: AuditSink, error: NodeJS.ErrnoException, socket: 
 export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   const limits = options.limits ?? DEFAULT_LIMITS;
   const gid = resolveGroup(options.socketGroup, options.groupFile);
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const handlers: Partial<Record<OperationName, Handler>> = {
     health: () =>
       healthReport({
         stateDir: options.stateDir,
         auditDir: options.auditDir,
-        uptimeSeconds: () => Math.floor((Date.now() - startedAt) / 1000),
+        uptimeSeconds: () => Math.floor((performance.now() - startedAt) / 1000),
         serverCount: () => 0,
         auditFailing: () => audit.failing(),
       }),
@@ -167,6 +167,12 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
   server.maxConnections = limits.maxConnections;
   server.on('clientError', (error, socket) => {
     refuseUnparsed(audit, error, socket);
+  });
+  // Node answers an unsupported Expect header itself, with no request event; answer and audit it once instead.
+  server.on('checkExpectation', (req, res) => {
+    audit.refused({ code: 'bad-request', status: 417, operation: namedOperation(req) });
+    res.writeHead(417, { connection: 'close', 'content-length': 0, [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION) });
+    res.end();
   });
   // Node destroys a CONNECT silently when nothing listens for it; answer and audit it instead.
   server.on('connect', (_req, socket) => {
