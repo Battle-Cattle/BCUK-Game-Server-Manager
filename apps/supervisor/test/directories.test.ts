@@ -106,6 +106,13 @@ describe('verifyDirectoryIdentity', () => {
     await expectRefused(record, 'changed');
   });
 
+  it("refuses a server whose directory may now hold another server's moved one", async () => {
+    const record = await registered('alpha');
+    await registered('beta');
+    renameSync(root('beta'), root('alpha/child'));
+    await expectRefused(record, 'claimed');
+  });
+
   it('refuses a directory that another registration now reaches, and ignores a record that cannot be read', async () => {
     const record = await registered('alpha');
     await registered('beta');

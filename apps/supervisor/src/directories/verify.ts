@@ -1,7 +1,7 @@
 import type { StateRecord } from '@gsm/contract/launch';
 import type { AuditSink, DirectoryRefusalRecord } from '../ipc/audit.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
-import { claimedByOther, identifyDirectories, sameDirectories } from './identity.ts';
+import { claimedByOther, hasMoved, identifyDirectories, sameDirectories } from './identity.ts';
 
 /** A registered directory that must not be used. The message is fixed text. */
 export class DirectoryError extends Error {
@@ -36,12 +36,14 @@ async function problemWith(deps: VerifyDeps, record: StateRecord): Promise<Direc
   // A record that cannot be read claims nothing here: it cannot start, and registration refuses while it exists.
   const { records } = await deps.store.list();
   const others = records.filter((other) => other.serverId !== record.serverId);
-  return claimedByOther(now, others) ? 'claimed' : undefined;
+  // As at registration: a moved directory could now be inside one of these, so none of them can be shown to be unclaimed.
+  return others.some((other) => hasMoved(other)) || claimedByOther(now, others) ? 'claimed' : undefined;
 }
 
 /**
  * Checks again, immediately before use, that a server's directories are the ones registered: the same
- * paths, the same objects, no link on the way, and claimed by no other registration. It narrows but
+ * paths, the same objects, no link on the way, claimed by no other registration,
+ * and no other registration's directory missing from where it was recorded. It narrows but
  * cannot close the window up to the use: the holder opens each one with `O_DIRECTORY | O_NOFOLLOW` and
  * works through that handle (#24).
  * @param deps - What the check works with.
