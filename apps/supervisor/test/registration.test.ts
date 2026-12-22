@@ -241,6 +241,16 @@ describe('registerDefinition and removeDefinition', () => {
     expect(changes()).toHaveLength(2);
   });
 
+  it('records a failed repeat only when it repaired the files', async () => {
+    await register();
+    fault.rename = join('servers', 'alpha.json');
+    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toHaveLength(1);
+    rmSync(launchFile());
+    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toMatchObject([{ outcome: 'success' }, { type: 'server.register', outcome: 'failure' }]);
+  });
+
   it('records a removal that failed after unregistering, and the repeat clears what is left', async () => {
     await register();
     fault.unlink = join('launch', 'alpha.json');

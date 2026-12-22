@@ -65,9 +65,19 @@ function changeOf(type: 'server.register' | 'server.remove', request: RemoveRequ
 }
 
 /**
+ * The definition a start would use.
+ * @param store - The store.
+ * @param serverId - The server.
+ * @returns Its hash, or undefined when there is none or the files cannot be read.
+ */
+function startableHash(store: DefinitionStore, serverId: string): Promise<string | undefined> {
+  return store.loadForStart(serverId).then((loaded) => (loaded.ok ? loaded.definitionHash : undefined), () => undefined);
+}
+
+/**
  * Stores a definition, unless the server's state forbids changing it, and records it. A save can fail
- * after it has already committed the new definition, and repeating it then changes nothing, so that
- * case is recorded here.
+ * after it has already taken effect (committed a new definition, or repaired the files of the same one),
+ * and repeating it then changes nothing, so that case is recorded here.
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param registration - The validated registration.
@@ -81,11 +91,12 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, regi
   // An identical definition is accepted in any state: it rewrites the files, which repairs a lost launch file.
   const changes = existing?.definitionHash !== hash;
   if (changes && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
+  const before = await startableHash(deps.store, serverId);
   try {
     await stored(deps.log, serverId, () => deps.store.save(serverId, registration));
   } catch (error) {
-    const committed = await deps.store.read(serverId).then((left) => left?.definitionHash === hash, () => false);
-    if (changes && committed) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
+    const tookEffect = before !== hash && (await startableHash(deps.store, serverId)) === hash;
+    if (tookEffect) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
     throw error;
   }
   deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'success' });
