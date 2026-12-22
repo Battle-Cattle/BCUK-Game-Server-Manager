@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import type { Registration } from '@gsm/contract';
 import type { StateRecord } from '@gsm/contract/launch';
 import { canonicalDirectory, pathsOverlap } from '@gsm/contract/runtime';
@@ -23,13 +23,17 @@ function identityAt(path: string): DirectoryIdentity | undefined {
   }
 }
 
+/** What Node puts in a string for a file name byte that is not UTF-8. */
+const UNDECODABLE = '\uFFFD';
+
 /**
  * The directory a path names when it is already canonical, so no component of it is a link.
  * @param path - The path.
  * @returns Its identity, or undefined when it is missing, not a directory or reached through a link.
  */
 function identify(path: string): DirectoryIdentity | undefined {
-  return canonicalDirectory(path) === path ? identityAt(path) : undefined;
+  // With an undecodable name, a link can resolve to text equal to the path, so canonicality cannot be shown.
+  return !path.includes(UNDECODABLE) && canonicalDirectory(path) === path ? identityAt(path) : undefined;
 }
 
 /**
@@ -86,19 +90,36 @@ function resolvedNow(path: string): DirectoryIdentity | undefined {
 }
 
 /**
+ * A directory and every directory it lies in, as objects.
+ * @param path - A canonical path.
+ * @returns Their identities.
+ */
+function lineage(path: string): DirectoryIdentity[] {
+  const parent = dirname(path);
+  const own = identityAt(path);
+  return [...(own === undefined ? [] : [own]), ...(parent === path ? [] : lineage(parent))];
+}
+
+/**
  * Whether another registration claims a server's install or data directory: its recorded path, or where
- * that path leads now, is the same as, inside or around one of them. The working directory is inside the
- * install root, so it needs no check of its own.
+ * that path leads now, is the same as, inside or around one of them, or one of them is, or is inside, the
+ * directory registered there, wherever it has been moved. The working directory is inside the install
+ * root, so it needs no check of its own.
  * @param mine - The server's directories.
  * @param others - The other registrations.
  * @returns True when one of them claims a directory.
  */
 export function claimedByOther(mine: DirectorySet, others: readonly StateRecord[]): boolean {
-  const theirs = others.flatMap(({ directories }) => [directories.install.path, directories.data.path]);
-  return [mine.install, mine.data].some((own) =>
-    theirs.some((path) => {
-      const now = resolvedNow(path);
-      return pathsOverlap(own.path, path) || (now !== undefined && (pathsOverlap(own.path, now.path) || sameObject(own, now)));
-    }),
-  );
+  const theirs = others.flatMap(({ directories }) => [directories.install, directories.data]);
+  return [mine.install, mine.data].some((own) => {
+    const objects = lineage(own.path);
+    return theirs.some((recorded) => {
+      const now = resolvedNow(recorded.path);
+      return (
+        pathsOverlap(own.path, recorded.path) ||
+        (now !== undefined && (pathsOverlap(own.path, now.path) || sameObject(own, now))) ||
+        objects.some((object) => sameObject(object, recorded))
+      );
+    });
+  });
 }

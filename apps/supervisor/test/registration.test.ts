@@ -440,6 +440,21 @@ describe('registered directories (#123)', () => {
     expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject(refusal(409, 'conflict'));
   });
 
+  it('refuses the directory of another server, or one inside it, after it was renamed', async () => {
+    mkdirSync(join(root(), 'a', 'world'));
+    await register();
+    renameSync(join(root(), 'a'), join(root(), 'moved'));
+    expect(await registerAs('beta', at(rootsOf('moved')))).toMatchObject(refusal(409, 'conflict'));
+    const inside = join(root(), 'moved', 'world');
+    mkdirSync(join(inside, 'alpha'));
+    expect(await registerAs('beta', at({ install: inside, data: inside }))).toMatchObject(refusal(409, 'conflict'));
+  });
+
+  it('refuses a name that may not be UTF-8', async () => {
+    makeInstall('a\uFFFD');
+    expect(await register(at(rootsOf('a\uFFFD')))).toMatchObject(refusal(403, 'refused'));
+  });
+
   it('lets one of two concurrent registrations claim a directory', async () => {
     const answers = await Promise.all([registerAs('alpha', registration), registerAs('beta', registration)]);
     expect(answers.map((answer) => answer.status).sort((a, b) => a - b)).toEqual([200, 409]);
