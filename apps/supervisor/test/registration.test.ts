@@ -477,6 +477,14 @@ describe('registered directories (#123)', () => {
     expect(log.error).toHaveBeenCalledWith({ serverId: 'alpha', unreadable: ['beta'] }, expect.any(String));
   });
 
+  it('repairs a registration that claims nothing new while the record of another server cannot be read', async () => {
+    await register();
+    writeFileSync(join(dir, 'servers', 'beta.json'), 'not json');
+    rmSync(launchFile());
+    expect(await register()).toMatchObject({ status: 200 });
+    expect(existsSync(launchFile())).toBe(true);
+  });
+
   it('treats the same paths naming other directories as a change', async () => {
     await register();
     const before = recorded()['install']?.inode;

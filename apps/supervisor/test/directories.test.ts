@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
@@ -78,7 +78,7 @@ async function expectRefused(record: StateRecord, reason: DirectoryError['reason
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-dirs-')));
   const audit = createAuditSink(join(dir, 'audit'), logger);
-  deps = { store: createDefinitionStore(dir, policy), installRoot: root(), audit };
+  deps = { store: createDefinitionStore(dir, policy), installRoot: root(), audit, log: logger };
 });
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
@@ -120,6 +120,14 @@ describe('verifyDirectoryIdentity', () => {
     rmSync(join(dir, 'servers', 'beta.json'));
     mkdirSync(join(dir, 'servers', 'beta.json'));
     await expectRefused(record, 'claimed');
+  });
+
+  it('audits the refusal when the records cannot be listed', async () => {
+    const record = await registered('alpha');
+    rmSync(join(dir, 'servers'), { recursive: true });
+    writeFileSync(join(dir, 'servers'), '');
+    await expectRefused(record, 'claimed');
+    expect(log.error).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'alpha' }), expect.any(String));
   });
 
   it('refuses a directory that another registration now reaches', async () => {

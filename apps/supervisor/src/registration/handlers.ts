@@ -109,7 +109,8 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, clai
 
 /**
  * The directories a registration may claim. Calls must not overlap, so that two servers cannot claim
- * one directory at once.
+ * one directory at once. The claim a server already holds is not checked against the others again: it is
+ * checked before every use.
  * @param deps - What the operations work with.
  * @param serverId - The server.
  * @param registration - The validated registration.
@@ -121,6 +122,9 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, clai
 async function claimDirectories(deps: RegistrationDeps, serverId: string, registration: Registration): Promise<DirectorySet> {
   const directories = identifyDirectories(registration, deps.installRoot);
   if (directories === undefined) throw new RefusedError('refused');
+  const existing = await stored(deps.log, serverId, () => deps.store.read(serverId));
+  // Asking again for the claim it already holds grants nothing, so another server's fault does not stop the repair.
+  if (existing !== undefined && sameDirectories(existing.directories, directories)) return directories;
   const { records, unreadable } = await deps.store.list();
   // Its own unreadable record is left for the save, which refuses it.
   const unknown = unreadable.filter((id) => id !== serverId);
