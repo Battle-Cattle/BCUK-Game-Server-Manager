@@ -33,6 +33,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       fault.state.onStat?.();
       return real.stat(path);
     },
+    chmod: stepped(real.chmod),
     mkdir: stepped(real.mkdir),
     rename: stepped(real.rename),
     unlink: stepped(real.unlink),
@@ -223,13 +224,14 @@ describe('definition store', () => {
   it('sets the mode of a new directory even when its creation was interrupted before', async () => {
     const mask = process.umask(0o777);
     try {
-      // mkdir succeeds and the step after it fails.
-      for (let step = 1; step <= 8; step += 1) {
+      // Among these steps: mkdir succeeds and the chmod after it fails.
+      // Far enough to reach the creation of both directories.
+      for (let step = 1; step <= 14; step += 1) {
         fault.state.countdown = step;
         await store.save('alpha', registration).catch(() => undefined);
         fault.state.countdown = 0;
         await store.save('alpha', registration);
-        expect(statSync(join(dir, 'launch')).mode & 0o777).toBe(0o750);
+        expect([statSync(join(dir, 'launch')).mode & 0o777, statSync(join(dir, 'servers')).mode & 0o777]).toEqual([0o750, 0o700]);
         rmSync(join(dir, 'launch'), { recursive: true });
         rmSync(join(dir, 'servers'), { recursive: true });
       }
