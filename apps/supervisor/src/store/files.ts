@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { chmod, mkdir, open, readdir, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 /** The largest stored file that is read: far above what a request body of 64 KiB can produce. */
 const MAX_FILE_BYTES = 1024 * 1024;
+
+/** The set-group-ID mode bit, which `node:fs` has no constant for. */
+const SET_GROUP_ID = 0o2000;
 
 /** A file that is absent, one that cannot be a record, or its text. */
 export type ReadResult = { readonly kind: 'absent' } | { readonly kind: 'unusable' } | { readonly kind: 'text'; readonly text: string };
@@ -32,19 +35,33 @@ async function syncDirectory(dir: string): Promise<void> {
 }
 
 /**
- * Creates a directory under an existing one if it is missing. An existing one keeps its owner and mode,
- * which the installation sets.
+ * Creates a directory under an existing one if it is missing, with the mode asked for whatever the
+ * process's umask is. An existing one keeps its owner and mode, which the installation sets.
  * @param dir - The directory.
  * @param mode - The mode of a new one.
  */
 export async function ensureDirectory(dir: string, mode: number): Promise<void> {
   try {
     await mkdir(dir, { mode });
+    // A set-group-ID bit inherited from the parent is kept.
+    await chmod(dir, mode | ((await stat(dir)).mode & SET_GROUP_ID));
   } catch (error) {
     if (codeOf(error) !== 'EEXIST') throw error;
   }
   // Synced even when it existed: an earlier run may have stopped between the two steps.
   await syncDirectory(dirname(dir));
+}
+
+/**
+ * Removes the temporary files an interrupted write of this file left behind (a kill or a power cut).
+ * The caller is the only writer of the file.
+ * @param path - The file.
+ */
+async function removeLeftovers(path: string): Promise<void> {
+  const dir = dirname(path);
+  const prefix = `${basename(path)}.`;
+  const left = (await readdir(dir)).filter((name) => name.startsWith(prefix) && name.endsWith('.tmp'));
+  await Promise.all(left.map((name) => unlink(join(dir, name))));
 }
 
 /**
@@ -55,6 +72,7 @@ export async function ensureDirectory(dir: string, mode: number): Promise<void> 
  * @param mode - The file's mode, whatever the process's umask is.
  */
 export async function writeFileAtomically(path: string, text: string, mode: number): Promise<void> {
+  await removeLeftovers(path);
   const temporary = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temporary, 'wx', mode);
   try {
@@ -79,6 +97,7 @@ export async function writeFileAtomically(path: string, text: string, mode: numb
  * @param path - The file.
  */
 export async function removeFile(path: string): Promise<void> {
+  await removeLeftovers(path);
   try {
     await unlink(path);
   } catch (error) {
@@ -107,7 +126,7 @@ async function readBounded(handle: FileHandle): Promise<Buffer> {
 /**
  * Reads a stored file through one handle. A symbolic link is not followed and a FIFO does not block.
  * @param path - The file.
- * @returns Its text, that it is absent, or that it cannot be a record (a link, not a file, or too large).
+ * @returns Its text, that it is absent, or that it cannot be a record (a link, not a regular file, or too large).
  * @throws {Error} When the file cannot be read for another reason.
  */
 export async function readStoredFile(path: string): Promise<ReadResult> {
@@ -116,7 +135,8 @@ export async function readStoredFile(path: string): Promise<ReadResult> {
     handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if (codeOf(error) === 'ENOENT') return { kind: 'absent' };
-    if (codeOf(error) === 'ELOOP') return { kind: 'unusable' };
+    // A symbolic link, or a socket.
+    if (codeOf(error) === 'ELOOP' || codeOf(error) === 'ENXIO') return { kind: 'unusable' };
     throw error;
   }
   try {

@@ -16,7 +16,7 @@ import { ensureDirectory, readStoredFile, removeFile, writeFileAtomically } from
 /** Why a stored file cannot be used. */
 export type StoreProblem = 'corrupt' | 'newer-version';
 
-/** A stored state file that must be left as it is. The message is fixed text. */
+/** A stored file that must be left as it is. The message is fixed text. */
 export class StoreError extends Error {
   readonly problem: StoreProblem;
 
@@ -47,7 +47,7 @@ export interface DefinitionStore {
    * @param serverId - The server.
    * @param registration - A registration that passed `validateRegistration`.
    * @returns The definition hash.
-   * @throws {StoreError} When the existing state file is corrupt or newer; nothing is written.
+   * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
    */
   save(serverId: string, registration: Registration): Promise<string>;
   /**
@@ -60,7 +60,7 @@ export interface DefinitionStore {
    * Removes a server. The state file goes first, which unregisters it.
    * @param serverId - The server.
    * @returns False when it was not registered.
-   * @throws {StoreError} When the state file is corrupt or newer; nothing is removed.
+   * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is removed.
    */
   remove(serverId: string): Promise<boolean>;
   /**
@@ -127,10 +127,23 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     return parsed.record;
   };
 
+  /**
+   * The state record of a server whose files may be replaced or removed.
+   * @param serverId - The server.
+   * @returns The record, or undefined when the server is not registered.
+   * @throws {StoreError} When a file must be left as it is. A corrupt launch file is derived data and may be replaced.
+   */
+  const changeable = async (serverId: string): Promise<StateRecord | undefined> => {
+    const existing = await read(serverId);
+    const stored = await readRecord(parseLaunchRecord, launch, serverId);
+    if (stored?.kind === 'newer-version') throw new StoreError(stored.kind);
+    return existing;
+  };
+
   return {
     read,
     async save(serverId, registration) {
-      const existing = await read(serverId);
+      const existing = await changeable(serverId);
       const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
       await ensureDirectory(launch, 0o750);
       await ensureDirectory(servers, 0o700);
@@ -140,7 +153,7 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
       return record.definitionHash;
     },
     async remove(serverId) {
-      const existing = await read(serverId);
+      const existing = await changeable(serverId);
       await ensureDirectory(launch, 0o750);
       await ensureDirectory(servers, 0o700);
       await removeFile(fileIn(servers, serverId));

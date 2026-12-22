@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type * as Fs from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
@@ -90,6 +91,7 @@ describe('definition store', () => {
     } finally {
       process.umask(mask);
     }
+    expect([statSync(join(dir, 'servers')).mode & 0o777, statSync(join(dir, 'launch')).mode & 0o777]).toEqual([0o700, 0o750]);
     const hash = definitionHash(registration);
     expect(json(stateFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration, lifecycle: 'stopped' });
     expect(json(launchFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration });
@@ -164,6 +166,36 @@ describe('definition store', () => {
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'corrupt' });
     await store.save('alpha', registration);
     expect(await store.loadForStart('alpha')).toMatchObject({ ok: true });
+  });
+
+  it('leaves a launch file from a newer version as it is', async () => {
+    await store.save('alpha', registration);
+    change(launchFile(), { schemaVersion: 2 });
+    const before = readFileSync(launchFile(), 'utf8');
+    await expect(store.save('alpha', other)).rejects.toMatchObject({ problem: 'newer-version' });
+    await expect(store.remove('alpha')).rejects.toMatchObject({ problem: 'newer-version' });
+    expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'newer-version' });
+    expect(readFileSync(launchFile(), 'utf8')).toBe(before);
+  });
+
+  it('clears the temporary files an interrupted write left, and no other server\u2019s', async () => {
+    await store.save('alpha', registration);
+    const leftovers = [`${launchFile()}.dead.tmp`, `${stateFile()}.dead.tmp`, `${launchFile('alpha-2')}.dead.tmp`];
+    for (const path of leftovers) writeFileSync(path, 'partial');
+    await store.save('alpha', registration);
+    expect(readdirSync(join(dir, 'launch')).sort()).toEqual(['alpha-2.json.dead.tmp', 'alpha.json']);
+    expect(readdirSync(join(dir, 'servers'))).toEqual(['alpha.json']);
+    writeFileSync(`${launchFile()}.dead.tmp`, 'partial');
+    await store.remove('alpha');
+    expect(readdirSync(join(dir, 'launch'))).toEqual(['alpha-2.json.dead.tmp']);
+  });
+
+  it('reports a socket at a record path as corrupt', async () => {
+    await store.save('alpha', registration);
+    const server = createServer();
+    await new Promise<void>((resolve) => { server.listen(stateFile('delta'), resolve); });
+    await expect(store.read('delta')).rejects.toMatchObject({ problem: 'corrupt' });
+    await new Promise((resolve) => { server.close(resolve); });
   });
 
   it('does not follow a symbolic link or read a directory as a record', async () => {
