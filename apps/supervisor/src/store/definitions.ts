@@ -175,7 +175,7 @@ async function saveDefinition(dirs: Directories, serverId: string, registration:
   const existing = await readChangeable(dirs, serverId);
   const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
   const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
-  // Both texts are taken before the first await, so a caller that changes its object cannot split them.
+  // The hash and both texts are taken with no await between them, so a caller that changes its object cannot split them.
   const launchText = JSON.stringify(record);
   const stateText = JSON.stringify(state);
   // The launch text is the shorter of the two, so this covers both.
