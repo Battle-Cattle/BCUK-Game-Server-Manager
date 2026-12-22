@@ -3,12 +3,15 @@ import Type, { type Static } from 'typebox';
 /** Upper bound for every free-text launch field, so a registration carries no unbounded string. */
 const MAX_TEXT = 1024;
 const Name = Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' });
-/** A path relative to the install root; canonicalised and checked by the holder, never a shell fragment. */
-const RelativePath = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\0]+$' });
+/** A path relative to the install root; canonicalised and checked by the holder, never a shell fragment. No line breaks. */
+const RelativePath = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\0\\r\\n]+$' });
 /** An argument name such as `--bind`; the closed set of arguments is the adapter's. */
 const ArgumentName = Type.String({ pattern: '^-{0,2}[A-Za-z][A-Za-z0-9_-]{0,31}$' });
 const NoNul = Type.String({ pattern: '^[^\\0]*$', maxLength: MAX_TEXT });
 const Text = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^[^\\0]*$' });
+
+/** One line written to the game's input: a line break would send a second command. */
+const Line = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^[^\\0\\r\\n]*$' });
 
 /** A port with its protocol, so conflicts are checked per protocol and bind address (ADR 0005 section 5). */
 export const PortDefinitionSchema = Type.Object(
@@ -32,7 +35,7 @@ export const ReadinessSignalSchema = Type.Union([
 
 /** Stop strategies, closed set. `none` means no graceful stop is known (ADR 0002 section 8). */
 export const StopStrategySchema = Type.Union([
-  Type.Object({ kind: Type.Literal('stdin-command'), command: Text, timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('stdin-command'), command: Line, timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
   Type.Object(
     { kind: Type.Literal('signal'), signal: Type.Union([Type.Literal('SIGTERM'), Type.Literal('SIGINT')]), timeoutMs: Type.Integer({ minimum: 1 }) },
     { additionalProperties: false },
@@ -73,7 +76,8 @@ export type ProbeDefinition = Static<typeof ProbeDefinitionSchema>;
 /** What the supervisor is given to run a game: validated data from closed sets, never a command line (ADR 0005 section 5). */
 export const LaunchDefinitionSchema = Type.Object(
   {
-    executable: Type.String({ minLength: 1, maxLength: 255, pattern: '^[^\\0/]+$' }),
+    /** A name in the supervisor's runtimes registry, never a path. */
+    executable: Type.String({ minLength: 1, maxLength: 255, pattern: '^(?!\\.\\.?$)[^\\0/]+$' }),
     arguments: Type.Array(NoNul, { maxItems: 256 }),
     workingDirectory: RelativePath,
     environment: Type.Record(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$' }), NoNul, { maxProperties: 128, additionalProperties: false }),
