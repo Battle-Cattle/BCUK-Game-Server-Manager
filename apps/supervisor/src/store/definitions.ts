@@ -1,0 +1,237 @@
+import { join } from 'node:path';
+import { SERVER_ID_PATTERN, type Registration } from '@gsm/contract';
+import {
+  definitionHash,
+  parseLaunchRecord,
+  parseStateRecord,
+  RECORD_VERSION,
+  validateRegistration,
+  type ParsedRecord,
+  type Policy,
+  type Refusal,
+  type StateRecord,
+} from '@gsm/contract/launch';
+import { ensureDirectory, MAX_FILE_BYTES, readStoredFile, removeFile, writeFileAtomically } from './files.ts';
+
+/** Why a stored file cannot be used. */
+export type StoreProblem = 'corrupt' | 'newer-version';
+
+/** A stored file that must be left as it is. The message is fixed text. */
+export class StoreError extends Error {
+  readonly problem: StoreProblem;
+
+  /**
+   * @param problem - What is wrong with the file.
+   */
+  constructor(problem: StoreProblem) {
+    super(`the stored server record is ${problem}`);
+    this.name = 'StoreError';
+    this.problem = problem;
+  }
+}
+
+/** Why a stored definition must not be started. */
+type LoadRefusal = 'not-registered' | 'mismatch' | StoreProblem | Refusal;
+
+type LoadResult =
+  | { readonly ok: true; readonly registration: Registration; readonly definitionHash: string }
+  | { readonly ok: false; readonly reason: LoadRefusal };
+
+/**
+ * The supervisor's registered definitions (ADR 0002 section 6). Calls for one server must not overlap:
+ * the caller holds that server's lock.
+ */
+export interface DefinitionStore {
+  /**
+   * Stores a validated registration. The state file is written last and commits it.
+   * @param serverId - The server.
+   * @param registration - A registration that passed `validateRegistration`.
+   * @returns The definition hash.
+   * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
+   * @throws {RangeError} When the records would be too large to read back; nothing is written.
+   */
+  save(serverId: string, registration: Registration): Promise<string>;
+  /**
+   * @param serverId - The server.
+   * @returns The state record, or undefined when the server is not registered.
+   * @throws {StoreError} When the state file is corrupt or newer.
+   */
+  read(serverId: string): Promise<StateRecord | undefined>;
+  /**
+   * Removes a server. The state file goes first, which unregisters it.
+   * @param serverId - The server.
+   * @returns False when it was not registered.
+   * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is removed.
+   */
+  remove(serverId: string): Promise<boolean>;
+  /**
+   * @param serverId - The server.
+   * @returns The registration to start, or why there is none: it must be stored, unchanged in both
+   *   files and still allowed by the current policy.
+   */
+  loadForStart(serverId: string): Promise<LoadResult>;
+}
+
+/** Room left in a state file, under what is read back, for what later updates add to it. */
+const MAX_SAVED_BYTES = MAX_FILE_BYTES - 64 * 1024;
+
+const SERVER_ID = new RegExp(SERVER_ID_PATTERN, 'u');
+
+/**
+ * Reads and parses one of the two files.
+ * @param parse - The parser for its kind.
+ * @param dir - Its directory.
+ * @param serverId - The server.
+ * @returns The parsed record, or undefined when there is no file.
+ */
+async function readRecord<T>(parse: (serverId: string, text: string) => ParsedRecord<T>, dir: string, serverId: string): Promise<ParsedRecord<T> | undefined> {
+  const file = await readStoredFile(join(dir, `${serverId}.json`));
+  if (file.kind === 'absent') return undefined;
+  if (file.kind === 'unusable') return { kind: 'corrupt' };
+  return parse(serverId, file.text);
+}
+
+/**
+ * Checks that a server's two records agree with each other and with the policy.
+ * @param state - The state record.
+ * @param launchHash - The hash the launch file is stored under.
+ * @param launch - The registration in the launch file.
+ * @param policy - The current policy.
+ * @returns The registration to start, or why not.
+ */
+function checkForStart(state: StateRecord, launchHash: string, launch: Registration, policy: Policy): LoadResult {
+  const hash = state.definitionHash;
+  const agree = [launchHash, definitionHash(state.registration), definitionHash(launch)].every((other) => other === hash);
+  if (!agree) return { ok: false, reason: 'mismatch' };
+  const result = validateRegistration(state.registration, policy);
+  return result.ok ? { ok: true, registration: result.registration, definitionHash: hash } : result;
+}
+
+/** Where the two files of each server are. */
+interface Directories {
+  readonly servers: string;
+  readonly launch: string;
+}
+
+/**
+ * A server's file in one of the directories. The ID becomes a file name, so it is checked here whatever
+ * the caller did.
+ * @param dir - The directory.
+ * @param serverId - The server.
+ * @returns The path.
+ * @throws {RangeError} When the ID is not a server ID.
+ */
+function fileIn(dir: string, serverId: string): string {
+  if (!SERVER_ID.test(serverId)) throw new RangeError('not a server ID');
+  return join(dir, `${serverId}.json`);
+}
+
+/**
+ * Reads a server's state record.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns The record, or undefined when the server is not registered.
+ * @throws {StoreError} When the file is corrupt or newer.
+ */
+async function readState(dirs: Directories, serverId: string): Promise<StateRecord | undefined> {
+  fileIn(dirs.servers, serverId);
+  const parsed = await readRecord(parseStateRecord, dirs.servers, serverId);
+  if (parsed === undefined) return undefined;
+  if (parsed.kind !== 'ok') throw new StoreError(parsed.kind);
+  return parsed.record;
+}
+
+/**
+ * The state record of a server whose files may be replaced or removed.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns The record, or undefined when the server is not registered.
+ * @throws {StoreError} When a file must be left as it is. A corrupt launch file is derived data and may be replaced.
+ */
+async function readChangeable(dirs: Directories, serverId: string): Promise<StateRecord | undefined> {
+  const existing = await readState(dirs, serverId);
+  const stored = await readRecord(parseLaunchRecord, dirs.launch, serverId);
+  if (stored?.kind === 'newer-version') throw new StoreError(stored.kind);
+  return existing;
+}
+
+/**
+ * Creates the two directories when they are missing.
+ * @param dirs - The store's directories.
+ */
+async function ensureDirectories(dirs: Directories): Promise<void> {
+  await ensureDirectory(dirs.launch, 0o750);
+  await ensureDirectory(dirs.servers, 0o700);
+}
+
+/**
+ * {@link DefinitionStore.save}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @param registration - A validated registration.
+ * @returns The definition hash.
+ */
+async function saveDefinition(dirs: Directories, serverId: string, registration: Registration): Promise<string> {
+  const existing = await readChangeable(dirs, serverId);
+  const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
+  const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
+  // The hash and both texts are taken with no await between them, so a caller that changes its object cannot split them.
+  const launchText = JSON.stringify(record);
+  const stateText = JSON.stringify(state);
+  // The launch text is the shorter of the two, so this covers both.
+  if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
+  await ensureDirectories(dirs);
+  await writeFileAtomically(fileIn(dirs.launch, serverId), launchText, 0o640);
+  await writeFileAtomically(fileIn(dirs.servers, serverId), stateText, 0o600);
+  return record.definitionHash;
+}
+
+/**
+ * {@link DefinitionStore.remove}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns False when it was not registered.
+ */
+async function removeDefinition(dirs: Directories, serverId: string): Promise<boolean> {
+  const existing = await readChangeable(dirs, serverId);
+  await ensureDirectories(dirs);
+  await removeFile(fileIn(dirs.servers, serverId));
+  // Also clears a launch file that a stopped registration or removal left behind.
+  await removeFile(fileIn(dirs.launch, serverId));
+  return existing !== undefined;
+}
+
+/**
+ * {@link DefinitionStore.loadForStart}.
+ * @param dirs - The store's directories.
+ * @param policy - The current policy.
+ * @param serverId - The server.
+ * @returns The registration to start, or why there is none.
+ */
+async function loadDefinition(dirs: Directories, policy: Policy, serverId: string): Promise<LoadResult> {
+  fileIn(dirs.servers, serverId);
+  const state = await readRecord(parseStateRecord, dirs.servers, serverId);
+  if (state === undefined) return { ok: false, reason: 'not-registered' };
+  if (state.kind !== 'ok') return { ok: false, reason: state.kind };
+  const stored = await readRecord(parseLaunchRecord, dirs.launch, serverId);
+  if (stored === undefined) return { ok: false, reason: 'mismatch' };
+  if (stored.kind !== 'ok') return { ok: false, reason: stored.kind };
+  return checkForStart(state.record, stored.record.definitionHash, stored.record.registration, policy);
+}
+
+/**
+ * Creates the store under the supervisor's state directory: `servers/` (the supervisor only) and
+ * `launch/` (also read by the game user's group, which the installation gives the directory).
+ * @param stateDir - The state directory, which must exist.
+ * @param policy - The policy from the root-owned file.
+ * @returns The store.
+ */
+export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
+  const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
+  return {
+    save: (serverId, registration) => saveDefinition(dirs, serverId, registration),
+    read: (serverId) => readState(dirs, serverId),
+    remove: (serverId) => removeDefinition(dirs, serverId),
+    loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),
+  };
+}

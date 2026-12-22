@@ -55,6 +55,12 @@ Every part is optional. With no `runtimes` nothing can be registered, `environme
 
 `definitionHash` is the SHA-256 of the whole registration as canonical JSON: object key order does not matter, array order does. `spawnSpec` validates a registration and returns the absolute runtime path, the argument array, the game's whole environment (nothing is inherited, but Node itself copies `NODE_V8_COVERAGE` into a child when the spawning process has it, so the holder must remove it first) and the working directory relative to the install root, for `spawn` with `shell: false`.
 
+## Definition store (#139)
+
+`apps/supervisor/src/store/` keeps each registered definition in two files under the state directory (ADR 0002 section 6): `servers/<id>.json` (the supervisor's record: definition, console filter, hash, schema version, lifecycle state; mode `0600`) and `launch/<id>.json` (the same without the lifecycle state, for the holder; mode `0640`). Each write is a synced temporary file renamed over the target, then a directory sync. A save writes the launch file first and the state file last, which commits it; a removal deletes the state file first. A corrupt state file, or either file with a newer schema version, is refused and never overwritten. Temporary files left by an interrupted write are cleared at the next write or removal. `loadForStart` returns a registration only when both files carry the same definition and hash and the current policy still allows it. Calls for one server must not overlap; the caller holds the lock.
+
+The store creates missing `servers/` and `launch/` directories, but it cannot give `launch/` the game group: the installation does that (`launch/` owned `gsm-supervisor:gsm-game`, mode `2750`, inside a state directory that group can pass through).
+
 ## Logging and errors
 
 - `createLogger(service, level)`: pino JSON lines on stdout for journald, with secret keys redacted. No `console` (lint rule).
