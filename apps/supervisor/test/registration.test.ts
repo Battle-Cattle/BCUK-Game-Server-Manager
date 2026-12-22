@@ -583,6 +583,7 @@ describe('secrets', () => {
     fault.unlink = join('secrets', 'alpha');
     expect(await remove()).toMatchObject(refusal(500, 'internal'));
     expect(existsSync(secretFile())).toBe(true);
+    expect(changes().at(-1)).toMatchObject({ type: 'server.remove', outcome: 'failure' });
     fault.unlink = '';
     expect(await remove()).toMatchObject(refusal(404, 'unknown-server'));
     expect(existsSync(secretFile())).toBe(false);
@@ -618,6 +619,54 @@ describe('secrets', () => {
     expect(existsSync(secretFile())).toBe(false);
   });
 
+  it('puts the previous secret back when the new definition is not committed', async () => {
+    await send(PLANTED);
+    fault.rename = join('launch', 'alpha');
+    expect(await register(probed('other'), { secrets: { other: 'replacement' } })).toMatchObject(refusal(500, 'internal'));
+    expect(kept()).toEqual({ probe: PLANTED });
+    expect(await send('replacement')).toMatchObject(refusal(500, 'internal'));
+    expect(kept()).toEqual({ probe: PLANTED });
+    expect(changes().filter((line) => line['type'] === 'server.register').map((line) => line['outcome'])).toEqual(['success', 'failure', 'failure']);
+  });
+
+  it('removes the secret of a first registration that is not committed', async () => {
+    fault.rename = join('launch', 'alpha');
+    expect(await send(PLANTED)).toMatchObject(refusal(500, 'internal'));
+    expect(existsSync(secretFile())).toBe(false);
+  });
+
+  it('logs a secret that cannot be put back', async () => {
+    await send(PLANTED);
+    // The launch file fails, and the secret cannot be written back.
+    fault.beforeLaunchRename = () => {
+      fault.rename = join('secrets', 'alpha');
+      return Promise.reject(Object.assign(new Error('injected'), { code: 'EIO' }));
+    };
+    expect(await send('replacement')).toMatchObject(refusal(500, 'internal'));
+    expect(kept()).toEqual({ probe: 'replacement' });
+    expect(log.error).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'alpha' }), 'the previous secrets could not be restored');
+    expect(JSON.stringify(log.error.mock.calls)).not.toContain(PLANTED);
+  });
+
+  it('records a failure when a secret the new definition drops cannot be removed, and never takes it up again', async () => {
+    await send(PLANTED);
+    fault.unlink = join('secrets', 'alpha');
+    expect(await register(probed())).toMatchObject(refusal(500, 'internal'));
+    expect(changes().at(-1)).toMatchObject({ type: 'server.register', outcome: 'failure' });
+    fault.unlink = '';
+    expect(await register(probed('probe'))).toMatchObject({ status: 200 });
+    expect(existsSync(secretFile())).toBe(false);
+  });
+
+  it('writes an unchanged secret again, without recording it again', async () => {
+    await send(PLANTED);
+    fault.rename = join('secrets', 'alpha');
+    expect(await send(PLANTED)).toMatchObject(refusal(500, 'internal'));
+    fault.rename = '';
+    expect(await send(PLANTED)).toMatchObject({ status: 200 });
+    expect(secretLines()).toHaveLength(1);
+  });
+
   it('leaves no partial file when the write fails, and saves no definition', async () => {
     fault.rename = join('secrets', 'alpha');
     expect(await send(PLANTED)).toMatchObject(refusal(500, 'internal'));
@@ -627,7 +676,7 @@ describe('secrets', () => {
     expect(JSON.stringify(log)).not.toContain(PLANTED);
   });
 
-  it.each(['{"probe":"planted-secret-value"', '{"probe":1}', 'null'])('replaces a file that cannot be used: %s', async (text) => {
+  it.each(['{"probe":"planted-secret-value"', '{"probe":1}', '["x"]', 'null'])('replaces a file that cannot be used: %s', async (text) => {
     await send(PLANTED);
     writeFileSync(secretFile(), text);
     expect(await send(PLANTED)).toMatchObject({ status: 200 });

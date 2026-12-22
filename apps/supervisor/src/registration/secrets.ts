@@ -22,6 +22,27 @@ export interface SecretChange {
 }
 
 /**
+ * @param registration - A registration.
+ * @returns The name of the secret its probe uses, if any.
+ */
+function namedSecret(registration: Registration): string | undefined {
+  const { probe } = registration.definition;
+  return probe.kind === 'none' ? undefined : probe.secretId;
+}
+
+/**
+ * The secrets a server holds: those in its file that its saved registration names. Anything else was left
+ * by a change that could not finish, and is not kept.
+ * @param registration - The saved registration.
+ * @param file - What the server's secret file holds.
+ * @returns The secrets.
+ */
+export function heldSecrets(registration: Registration, file: Secrets): Secrets {
+  const named = namedSecret(registration);
+  return new Map([...file].filter(([name]) => name === named));
+}
+
+/**
  * The secrets a registration leaves a server with: those its probe names, as supplied or else as stored.
  * @param registration - The validated registration.
  * @param supplied - The secrets sent with it.
@@ -29,8 +50,7 @@ export interface SecretChange {
  * @returns The change, or undefined when a supplied secret is one the probe does not name.
  */
 export function secretChange(registration: Registration, supplied: Readonly<Record<string, string>>, stored: Secrets): SecretChange | undefined {
-  const { probe } = registration.definition;
-  const named = probe.kind === 'none' ? undefined : probe.secretId;
+  const named = namedSecret(registration);
   if (Object.keys(supplied).some((name) => name !== named)) return undefined;
   const next = new Map<string, Secret>();
   if (named !== undefined) {
@@ -92,14 +112,18 @@ async function removeSecrets(deps: SecretDeps, request: SecretRequest, stored: S
 
 /**
  * Stores the secrets of a registration that is about to be saved, so that a saved one never lacks them.
+ * Unchanged ones are written again, which makes durable a write whose directory sync failed, and are not
+ * recorded again.
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param change - The change.
+ * @param written - Called once changed secrets are in place, even if the call then fails.
  */
-export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange): Promise<void> {
+export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, written?: () => void): Promise<void> {
   const { stored, next } = change;
-  if (next.size === 0 || !changesSecrets(change)) return;
+  if (next.size === 0) return;
   await deps.secrets.write(request.serverId, next, () => {
+    if (changesSecrets(change)) written?.();
     record(deps, request, 'server.secret_set', sizeNotIn(next, stored));
     // A name that is gone, not a value that was replaced.
     const dropped = new Map([...stored].filter(([name]) => !next.has(name)));
@@ -115,6 +139,18 @@ export async function storeSecrets(deps: SecretDeps, request: SecretRequest, cha
  */
 export async function dropSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange): Promise<void> {
   if (change.next.size === 0) await removeSecrets(deps, request, change.stored);
+}
+
+/**
+ * Puts back the secrets a server held before a registration that was not saved.
+ * @param deps - What the operations work with.
+ * @param request - The request.
+ * @param change - The change to undo.
+ */
+export async function restoreSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange): Promise<void> {
+  const back = { stored: change.next, next: change.stored };
+  await storeSecrets(deps, request, back);
+  await dropSecrets(deps, request, back);
 }
 
 /**

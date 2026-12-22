@@ -47,7 +47,7 @@ function parseSecrets(text: string): Secrets {
     // The parser's message can quote the text, so it is dropped here.
     return new Map();
   }
-  const entries = typeof parsed === 'object' && parsed !== null ? Object.entries(parsed) : [];
+  const entries = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? Object.entries(parsed) : [];
   if (!entries.every((entry): entry is [string, string] => typeof entry[1] === 'string')) return new Map();
   return new Map(entries.map(([name, value]) => [name, new Secret(value)]));
 }
