@@ -98,6 +98,11 @@ function makeInstall(name: string): void {
 let dir: string;
 let ipc: IpcServer;
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
+/**
+ * The object itself is only functions, which do not serialise.
+ * @returns Everything passed to the logger.
+ */
+const logged = (): unknown[] => Object.values(log).map((method) => method.mock.calls);
 /** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
 const logger = log as never;
 const stateFile = (): string => join(dir, 'servers', 'alpha.json');
@@ -534,7 +539,7 @@ describe('secrets', () => {
     expect(statSync(secretFile()).uid).toBe(process.getuid?.());
     expect(statSync(join(dir, 'secrets')).mode & 0o777).toBe(0o700);
     expect(secretLines()).toMatchObject([{ type: 'server.secret_set', serverId: 'alpha', requestId: 'req-1', details: { size: PLANTED.length, role: 'admin' } }]);
-    expect(JSON.stringify([answer, log, elsewhere()])).not.toContain(PLANTED);
+    expect(JSON.stringify([answer, logged(), elsewhere()])).not.toContain(PLANTED);
   });
 
   it('keeps the stored secret when a registration sends none, and records only a change', async () => {
@@ -694,13 +699,25 @@ describe('secrets', () => {
     expect(secretLines().at(-1)).toMatchObject({ type: 'server.secret_removed' });
   });
 
+  it('records a failure when only a left-over secret was removed before the save failed', async () => {
+    await send(PLANTED);
+    fault.unlink = join('secrets', 'alpha');
+    expect(await register(probed())).toMatchObject(refusal(500, 'internal'));
+    fault.unlink = '';
+    const before = changes().length;
+    fault.rename = join('launch', 'alpha');
+    expect(await register(probed())).toMatchObject(refusal(500, 'internal'));
+    expect(existsSync(secretFile())).toBe(false);
+    expect(changes().slice(before).filter((line) => line['type'] === 'server.register')).toMatchObject([{ outcome: 'failure' }]);
+  });
+
   it('leaves no partial file when the write fails, and saves no definition', async () => {
     fault.rename = join('secrets', 'alpha');
     expect(await send(PLANTED)).toMatchObject(refusal(500, 'internal'));
     expect(readdirSync(join(dir, 'secrets'))).toEqual([]);
     expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
     expect(changes()).toEqual([]);
-    expect(JSON.stringify(log)).not.toContain(PLANTED);
+    expect(JSON.stringify(logged())).not.toContain(PLANTED);
   });
 
   it.each(['{"probe":"planted-secret-value"', '{"probe":1}', '["x"]', 'null'])('replaces a file that cannot be used: %s', async (text) => {
@@ -708,7 +725,7 @@ describe('secrets', () => {
     writeFileSync(secretFile(), text);
     expect(await send(PLANTED)).toMatchObject({ status: 200 });
     expect(kept()).toEqual({ probe: PLANTED });
-    expect(JSON.stringify(log)).not.toContain(PLANTED);
+    expect(JSON.stringify(logged())).not.toContain(PLANTED);
   });
 });
 

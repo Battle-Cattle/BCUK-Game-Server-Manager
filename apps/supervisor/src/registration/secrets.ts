@@ -111,7 +111,8 @@ function record(deps: SecretDeps, request: SecretRequest, type: SecretRecord['ty
 
 /**
  * What the file holds while the definition is being saved: the old secrets as well as the new, so that
- * whichever definition a restart finds has its own.
+ * whichever definition a restart finds has its own. A new value under the same name replaces the old one:
+ * the definition does not say which value goes with it, so a process stopped in between keeps the new one.
  * @param change - The change.
  * @returns The secrets.
  */
@@ -146,12 +147,14 @@ async function replaceSecrets(deps: SecretDeps, request: SecretRequest, from: Se
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param change - The change.
- * @param replaced - Called once a new value is in place, even if the call then fails.
+ * @param changed - Called once the file holds something else, even if the call then fails: with true when a
+ * new value is in place, with false when only left-over secrets were removed.
  */
-export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, replaced: () => void): Promise<void> {
+export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, changed: (replaced: boolean) => void): Promise<void> {
   const to = whileSaving(change);
   await replaceSecrets(deps, request, change.file, to, () => {
-    if (sizeNotIn(to, change.stored) > 0) replaced();
+    const replaced = sizeNotIn(to, change.stored) > 0;
+    if (replaced || [...change.file.keys()].some((name) => !to.has(name))) changed(replaced);
   });
 }
 

@@ -109,7 +109,7 @@ async function plannedSecrets(
 interface FailedSave {
   readonly hash: string;
   readonly secrets: SecretChange;
-  readonly progress: { readonly applied: boolean; readonly secretsWritten: boolean };
+  readonly progress: { readonly applied: boolean; readonly secretsChanged: boolean; readonly secretsReplaced: boolean };
   /** The same definition was whole on disk before. */
   readonly wasStartable: boolean;
 }
@@ -123,9 +123,9 @@ interface FailedSave {
  */
 async function afterFailedSave(deps: RegistrationDeps, request: RemoveRequest, failed: FailedSave): Promise<void> {
   const { hash, secrets, progress, wasStartable } = failed;
-  const tookEffect = progress.secretsWritten || (progress.applied && !wasStartable);
+  const tookEffect = progress.secretsChanged || (progress.applied && !wasStartable);
   if (tookEffect) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
-  if (!progress.secretsWritten || progress.applied) return;
+  if (!progress.secretsReplaced || progress.applied) return;
   await restoreSecrets(deps, request, secrets).catch((failure: unknown) => {
     deps.log.error({ serverId: request.serverId, err: failure }, 'the previous secrets could not be restored');
   });
@@ -156,8 +156,12 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   }
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
-  const beforeWrite = (): Promise<void> => storeSecrets(deps, request, secrets, () => { progress.secretsWritten = true; });
-  const progress = { applied: false, secretsWritten: false };
+  const progress = { applied: false, secretsChanged: false, secretsReplaced: false };
+  const beforeWrite = (): Promise<void> =>
+    storeSecrets(deps, request, secrets, (replaced) => {
+      progress.secretsChanged = true;
+      progress.secretsReplaced = replaced;
+    });
   try {
     await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, { beforeWrite, applied: () => { progress.applied = true; } }));
     await dropSecrets(deps, request, secrets);
