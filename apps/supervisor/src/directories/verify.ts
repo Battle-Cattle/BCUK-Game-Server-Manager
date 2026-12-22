@@ -33,8 +33,9 @@ export interface VerifyDeps {
 async function problemWith(deps: VerifyDeps, record: StateRecord): Promise<DirectoryRefusalRecord['cause'] | undefined> {
   const now = identifyDirectories(record.registration, deps.installRoot);
   if (now === undefined || !sameDirectories(now, record.directories)) return 'changed';
-  // A record that cannot be read claims nothing here: it cannot start, and registration refuses while it exists.
-  const { records } = await deps.store.list();
+  const { records, unreadable } = await deps.store.list();
+  // As at registration: what an unreadable record claimed, and where that is now, cannot be known.
+  if (unreadable.some((id) => id !== record.serverId)) return 'claimed';
   const others = records.filter((other) => other.serverId !== record.serverId);
   // As at registration: a moved directory could now be inside one of these, so none of them can be shown to be unclaimed.
   return others.some((other) => hasMoved(other)) || claimedByOther(now, others) ? 'claimed' : undefined;
@@ -43,7 +44,7 @@ async function problemWith(deps: VerifyDeps, record: StateRecord): Promise<Direc
 /**
  * Checks again, immediately before use, that a server's directories are the ones registered: the same
  * paths, the same objects, no link on the way, claimed by no other registration,
- * and no other registration's directory missing from where it was recorded. It narrows but
+ * and no other registration unreadable or with a directory missing from where it was recorded. It narrows but
  * cannot close the window up to the use: the holder opens each one with `O_DIRECTORY | O_NOFOLLOW` and
  * works through that handle (#24).
  * @param deps - What the check works with.

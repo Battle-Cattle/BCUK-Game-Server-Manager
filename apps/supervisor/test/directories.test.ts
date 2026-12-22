@@ -113,11 +113,18 @@ describe('verifyDirectoryIdentity', () => {
     await expectRefused(record, 'claimed');
   });
 
-  it('refuses a directory that another registration now reaches, and ignores a record that cannot be read', async () => {
+  it('refuses a server while the record of another cannot be read', async () => {
     const record = await registered('alpha');
     await registered('beta');
-    mkdirSync(join(dir, 'servers', 'broken.json'));
-    expect(await verifyDirectoryIdentity(deps, record)).toMatchObject({ install: root('alpha') });
+    renameSync(root('beta'), root('alpha/child'));
+    rmSync(join(dir, 'servers', 'beta.json'));
+    mkdirSync(join(dir, 'servers', 'beta.json'));
+    await expectRefused(record, 'claimed');
+  });
+
+  it('refuses a directory that another registration now reaches', async () => {
+    const record = await registered('alpha');
+    await registered('beta');
     rmSync(root('beta'), { recursive: true });
     symlinkSync(root('alpha'), root('beta'));
     await expectRefused(record, 'claimed');
