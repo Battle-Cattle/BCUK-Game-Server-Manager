@@ -32,11 +32,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...real,
     open: async (...args: Parameters<typeof real.open>) => {
       if (fault.serversSync && String(args[0]).endsWith('/servers')) throw Object.assign(new Error('injected'), { code: 'EIO' });
-      return real.open(...args);
+      return await real.open(...args);
     },
     unlink: async (path: string) => {
       check(fault.unlink, path);
-      return real.unlink(path);
+      await real.unlink(path);
     },
     rename: async (from: string, to: string) => {
       check(fault.rename, to);
@@ -76,7 +76,11 @@ let ipc: IpcServer;
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
 const stateFile = (): string => join(dir, 'servers', 'alpha.json');
 const launchFile = (): string => join(dir, 'launch', 'alpha.json');
-const setState = (lifecycle: string): void => { writeFileSync(stateFile(), JSON.stringify({ ...(JSON.parse(readFileSync(stateFile(), 'utf8')) as object), lifecycle })); };
+const setState = (lifecycle: string): void => {
+  const record = JSON.parse(readFileSync(stateFile(), 'utf8')) as Record<string, unknown>;
+  record['lifecycle'] = lifecycle;
+  writeFileSync(stateFile(), JSON.stringify(record));
+};
 
 /**
  * Sends one operation over the socket.
@@ -158,14 +162,16 @@ describe('registerDefinition and removeDefinition', () => {
 
   it('accepts an identical definition in every state, restoring the launch file, and audits it again', async () => {
     await register();
+    let lines = 1;
     for (const state of SERVER_STATES) {
+      lines += 1;
       setState(state);
       rmSync(launchFile());
       expect(await register()).toMatchObject({ status: 200 });
       expect(existsSync(launchFile())).toBe(true);
       expect(readFileSync(stateFile(), 'utf8')).toContain(`"lifecycle":"${state}"`);
     }
-    expect(changes()).toHaveLength(SERVER_STATES.length + 1);
+    expect(changes()).toHaveLength(lines);
   });
 
   it.each(['unknown', 'starting', 'running', 'stopping', 'stale'])('refuses to change or remove a server that is %s', async (state) => {
