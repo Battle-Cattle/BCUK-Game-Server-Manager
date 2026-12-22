@@ -17,6 +17,9 @@ interface SecretRequest {
 
 /** The secrets a server holds and those its registration leaves it with. */
 export interface SecretChange {
+  /** What the server's secret file holds, with anything left by a change that could not finish. */
+  readonly file: Secrets;
+  /** Those of them that the saved registration names. */
   readonly stored: Secrets;
   readonly next: Secrets;
 }
@@ -33,11 +36,12 @@ function namedSecret(registration: Registration): string | undefined {
 /**
  * The secrets a server holds: those in its file that its saved registration names. Anything else was left
  * by a change that could not finish, and is not kept.
- * @param registration - The saved registration.
+ * @param registration - The saved registration, if there is one.
  * @param file - What the server's secret file holds.
  * @returns The secrets.
  */
-export function heldSecrets(registration: Registration, file: Secrets): Secrets {
+function heldSecrets(registration: Registration | undefined, file: Secrets): Secrets {
+  if (registration === undefined) return new Map();
   const named = namedSecret(registration);
   return new Map([...file].filter(([name]) => name === named));
 }
@@ -46,19 +50,26 @@ export function heldSecrets(registration: Registration, file: Secrets): Secrets 
  * The secrets a registration leaves a server with: those its probe names, as supplied or else as stored.
  * @param registration - The validated registration.
  * @param supplied - The secrets sent with it.
- * @param stored - The secrets the server holds now.
+ * @param saved - The registration saved now, if there is one.
+ * @param file - What the server's secret file holds.
  * @returns The change, or undefined when a supplied secret is one the probe does not name.
  */
-export function secretChange(registration: Registration, supplied: Readonly<Record<string, string>>, stored: Secrets): SecretChange | undefined {
+export function secretChange(
+  registration: Registration,
+  supplied: Readonly<Record<string, string>>,
+  saved: Registration | undefined,
+  file: Secrets,
+): SecretChange | undefined {
   const named = namedSecret(registration);
   if (Object.keys(supplied).some((name) => name !== named)) return undefined;
+  const stored = heldSecrets(saved, file);
   const next = new Map<string, Secret>();
   if (named !== undefined) {
     const value = Object.hasOwn(supplied, named) ? supplied[named] : undefined;
     const secret = value === undefined ? stored.get(named) : new Secret(value);
     if (secret !== undefined) next.set(named, secret);
   }
-  return { stored, next };
+  return { file, stored, next };
 }
 
 /**
@@ -99,46 +110,61 @@ function record(deps: SecretDeps, request: SecretRequest, type: SecretRecord['ty
 }
 
 /**
- * Removes every secret a server holds, including a file left by an interrupted removal.
- * @param deps - What the operations work with.
- * @param request - The request.
- * @param stored - The secrets to record as removed.
+ * What the file holds while the definition is being saved: the old secrets as well as the new, so that
+ * whichever definition a restart finds has its own.
+ * @param change - The change.
+ * @returns The secrets.
  */
-async function removeSecrets(deps: SecretDeps, request: SecretRequest, stored: Secrets): Promise<void> {
-  await deps.secrets.remove(request.serverId, () => {
-    record(deps, request, 'server.secret_removed', sizeNotIn(stored, new Map()));
-  });
+function whileSaving(change: SecretChange): Secrets {
+  return new Map([...change.stored, ...change.next]);
 }
 
 /**
- * Stores the secrets of a registration that is about to be saved, so that a saved one never lacks them.
- * Unchanged ones are written again, which makes durable a write whose directory sync failed, and are not
- * recorded again.
+ * Replaces the secrets in a server's file, removing the file when none are left.
+ * @param deps - What the operations work with.
+ * @param request - The request.
+ * @param from - What the file holds.
+ * @param to - What it is to hold.
+ * @param written - Called once the file has changed, even if the call then fails.
+ */
+async function replaceSecrets(deps: SecretDeps, request: SecretRequest, from: Secrets, to: Secrets, written?: () => void): Promise<void> {
+  const replaced = (): void => {
+    written?.();
+    record(deps, request, 'server.secret_set', sizeNotIn(to, from));
+    // A name that is gone, not a value that was replaced.
+    const dropped = new Map([...from].filter(([name]) => !to.has(name)));
+    record(deps, request, 'server.secret_removed', sizeNotIn(dropped, new Map()));
+  };
+  if (to.size === 0) await deps.secrets.remove(request.serverId, replaced);
+  else await deps.secrets.write(request.serverId, to, replaced);
+}
+
+/**
+ * Stores the secrets of a registration that is about to be saved, so that a saved one never lacks them,
+ * and removes any left by a change that could not finish. Unchanged ones are written again, which makes
+ * durable a write whose directory sync failed, and are not recorded again.
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param change - The change.
- * @param written - Called once changed secrets are in place, even if the call then fails.
+ * @param replaced - Called once a new value is in place, even if the call then fails.
  */
-export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, written?: () => void): Promise<void> {
-  const { stored, next } = change;
-  if (next.size === 0) return;
-  await deps.secrets.write(request.serverId, next, () => {
-    if (changesSecrets(change)) written?.();
-    record(deps, request, 'server.secret_set', sizeNotIn(next, stored));
-    // A name that is gone, not a value that was replaced.
-    const dropped = new Map([...stored].filter(([name]) => !next.has(name)));
-    record(deps, request, 'server.secret_removed', sizeNotIn(dropped, new Map()));
+export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, replaced: () => void): Promise<void> {
+  const to = whileSaving(change);
+  await replaceSecrets(deps, request, change.file, to, () => {
+    if (sizeNotIn(to, change.stored) > 0) replaced();
   });
 }
 
 /**
- * Removes the secrets of a saved registration that keeps none.
+ * Removes the secrets that a saved registration no longer names.
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param change - The change.
  */
 export async function dropSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange): Promise<void> {
-  if (change.next.size === 0) await removeSecrets(deps, request, change.stored);
+  const from = whileSaving(change);
+  if ([...from.keys()].every((name) => change.next.has(name))) return;
+  await replaceSecrets(deps, request, from, change.next);
 }
 
 /**
@@ -148,16 +174,14 @@ export async function dropSecrets(deps: SecretDeps, request: SecretRequest, chan
  * @param change - The change to undo.
  */
 export async function restoreSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange): Promise<void> {
-  const back = { stored: change.next, next: change.stored };
-  await storeSecrets(deps, request, back);
-  await dropSecrets(deps, request, back);
+  await replaceSecrets(deps, request, whileSaving(change), change.stored);
 }
 
 /**
- * Removes the secrets of a server that is no longer registered.
+ * Removes the secrets of a server that is no longer registered, including a file left by an interrupted removal.
  * @param deps - What the operations work with.
  * @param request - The request.
  */
 export async function clearSecrets(deps: SecretDeps, request: SecretRequest): Promise<void> {
-  await removeSecrets(deps, request, await deps.secrets.read(request.serverId));
+  await replaceSecrets(deps, request, await deps.secrets.read(request.serverId), new Map());
 }

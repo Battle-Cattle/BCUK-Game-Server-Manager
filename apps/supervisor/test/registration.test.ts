@@ -667,6 +667,33 @@ describe('secrets', () => {
     expect(secretLines()).toHaveLength(1);
   });
 
+  it('keeps the old secret beside the new one until the new definition is committed', async () => {
+    await send(PLANTED);
+    let during: unknown;
+    fault.beforeLaunchRename = () => {
+      during = kept();
+      return Promise.resolve();
+    };
+    expect(await register(probed('other'), { secrets: { other: 'replacement' } })).toMatchObject({ status: 200 });
+    expect(during).toEqual({ probe: PLANTED, other: 'replacement' });
+    expect(kept()).toEqual({ other: 'replacement' });
+  });
+
+  it('removes a left-over secret before committing a definition that names it, and records the removal', async () => {
+    await send(PLANTED);
+    fault.unlink = join('secrets', 'alpha');
+    expect(await register(probed())).toMatchObject(refusal(500, 'internal'));
+    fault.unlink = '';
+    let during: boolean | undefined;
+    fault.beforeLaunchRename = () => {
+      during = existsSync(secretFile());
+      return Promise.resolve();
+    };
+    expect(await register(probed('probe'))).toMatchObject({ status: 200 });
+    expect(during).toBe(false);
+    expect(secretLines().at(-1)).toMatchObject({ type: 'server.secret_removed' });
+  });
+
   it('leaves no partial file when the write fails, and saves no definition', async () => {
     fault.rename = join('secrets', 'alpha');
     expect(await send(PLANTED)).toMatchObject(refusal(500, 'internal'));

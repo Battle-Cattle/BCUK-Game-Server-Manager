@@ -12,7 +12,6 @@ import {
   changesSecrets,
   clearSecrets,
   dropSecrets,
-  heldSecrets,
   restoreSecrets,
   secretChange,
   storeSecrets,
@@ -100,8 +99,8 @@ async function plannedSecrets(
   registration: Registration,
   existing: StateRecord | undefined,
 ): Promise<SecretChange> {
-  const held = existing === undefined ? new Map() : heldSecrets(existing.registration, await deps.secrets.read(request.serverId));
-  const change = secretChange(registration, request.secrets ?? {}, held);
+  const file = await deps.secrets.read(request.serverId);
+  const change = secretChange(registration, request.secrets ?? {}, existing?.registration, file);
   if (change === undefined) throw new RefusedError('refused');
   return change;
 }
@@ -157,11 +156,7 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   }
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
-  const beforeWrite = async (): Promise<void> => {
-    // A file left by an earlier registration of this ID must not become this one's.
-    if (existing === undefined) await clearSecrets(deps, request);
-    await storeSecrets(deps, request, secrets, () => { progress.secretsWritten = true; });
-  };
+  const beforeWrite = (): Promise<void> => storeSecrets(deps, request, secrets, () => { progress.secretsWritten = true; });
   const progress = { applied: false, secretsWritten: false };
   try {
     await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, { beforeWrite, applied: () => { progress.applied = true; } }));
