@@ -47,11 +47,13 @@ export interface DefinitionStore {
    * Stores a validated registration. The state file is written last and commits it.
    * @param serverId - The server.
    * @param registration - A registration that passed `validateRegistration`.
+   * @param applied - Called when the files on disk come to describe this registration, even if the
+   *   call then fails.
    * @returns The definition hash.
    * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
    * @throws {RangeError} When the records would be too large to read back; nothing is written.
    */
-  save(serverId: string, registration: Registration): Promise<string>;
+  save(serverId: string, registration: Registration, applied?: () => void): Promise<string>;
   /**
    * @param serverId - The server.
    * @returns The state record, or undefined when the server is not registered.
@@ -61,10 +63,11 @@ export interface DefinitionStore {
   /**
    * Removes a server. The state file goes first, which unregisters it.
    * @param serverId - The server.
+   * @param removed - Called when the server is unregistered, even if the call then fails.
    * @returns False when it was not registered.
    * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is removed.
    */
-  remove(serverId: string): Promise<boolean>;
+  remove(serverId: string, removed?: () => void): Promise<boolean>;
   /**
    * @param serverId - The server.
    * @returns The registration to start, or why there is none: it must be stored, unchanged in both
@@ -174,9 +177,10 @@ async function ensureDirectories(dirs: Directories): Promise<void> {
  * @param dirs - The store's directories.
  * @param serverId - The server.
  * @param registration - A validated registration.
+ * @param applied - See {@link DefinitionStore.save}.
  * @returns The definition hash.
  */
-async function saveDefinition(dirs: Directories, serverId: string, registration: Registration): Promise<string> {
+async function saveDefinition(dirs: Directories, serverId: string, registration: Registration, applied?: () => void): Promise<string> {
   const existing = await readChangeable(dirs, serverId);
   const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
   const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
@@ -186,8 +190,10 @@ async function saveDefinition(dirs: Directories, serverId: string, registration:
   // The launch text is the shorter of the two, so this covers both.
   if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
   await ensureDirectories(dirs);
-  await writeFileAtomically(fileIn(dirs.launch, serverId), launchText, 0o640);
-  await writeFileAtomically(fileIn(dirs.servers, serverId), stateText, 0o600);
+  // The launch file completes the registration only when the state file already names it.
+  const repairs = existing?.definitionHash === record.definitionHash;
+  await writeFileAtomically(fileIn(dirs.launch, serverId), launchText, 0o640, repairs ? applied : undefined);
+  await writeFileAtomically(fileIn(dirs.servers, serverId), stateText, 0o600, applied);
   return record.definitionHash;
 }
 
@@ -195,12 +201,13 @@ async function saveDefinition(dirs: Directories, serverId: string, registration:
  * {@link DefinitionStore.remove}.
  * @param dirs - The store's directories.
  * @param serverId - The server.
+ * @param removed - See {@link DefinitionStore.remove}.
  * @returns False when it was not registered.
  */
-async function removeDefinition(dirs: Directories, serverId: string): Promise<boolean> {
+async function removeDefinition(dirs: Directories, serverId: string, removed?: () => void): Promise<boolean> {
   const existing = await readChangeable(dirs, serverId);
   await ensureDirectories(dirs);
-  await removeFile(fileIn(dirs.servers, serverId));
+  await removeFile(fileIn(dirs.servers, serverId), removed);
   // Also clears a launch file that a stopped registration or removal left behind.
   await removeFile(fileIn(dirs.launch, serverId));
   return existing !== undefined;
@@ -249,9 +256,9 @@ function countServers(dirs: Directories): number | undefined {
 export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
   const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
   return {
-    save: (serverId, registration) => saveDefinition(dirs, serverId, registration),
+    save: (serverId, registration, applied) => saveDefinition(dirs, serverId, registration, applied),
     read: (serverId) => readState(dirs, serverId),
-    remove: (serverId) => removeDefinition(dirs, serverId),
+    remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),
     count: () => countServers(dirs),
   };

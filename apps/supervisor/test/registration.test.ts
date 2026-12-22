@@ -21,6 +21,8 @@ const fault = vi.hoisted(() => ({
   serversSync: false,
   /** Fails the next open of a path containing this, once. */
   openOnce: '',
+  /** After a file under `servers/` is renamed or unlinked, fails the next read of a record. */
+  unreadableAfterChange: false,
   /** Run before a launch file is renamed into place. */
   beforeLaunchRename: undefined as (() => Promise<unknown>) | undefined,
 }));
@@ -43,11 +45,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     unlink: async (path: string) => {
       check(fault.unlink, path);
       await real.unlink(path);
+      if (fault.unreadableAfterChange && path.endsWith('/servers/alpha.json')) fault.openOnce = 'alpha.json';
     },
     rename: async (from: string, to: string) => {
       check(fault.rename, to);
       if (to.includes('/launch/')) await fault.beforeLaunchRename?.();
-      return real.rename(from, to);
+      await real.rename(from, to);
+      if (fault.unreadableAfterChange && to.endsWith('/servers/alpha.json')) fault.openOnce = 'alpha.json';
     },
   };
 });
@@ -149,6 +153,7 @@ afterEach(async () => {
   fault.rename = '';
   fault.serversSync = false;
   fault.openOnce = '';
+  fault.unreadableAfterChange = false;
   fault.beforeLaunchRename = undefined;
   await ipc.close();
   rmSync(dir, { recursive: true, force: true });
@@ -262,8 +267,21 @@ describe('registerDefinition and removeDefinition', () => {
     await register();
     fault.openOnce = join('launch', 'alpha.json');
     fault.rename = join('servers', 'alpha.json');
-    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    const files = (): string[] => [readFileSync(stateFile(), 'utf8'), readFileSync(launchFile(), 'utf8')];
+    const before = files();
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    expect(files()).toEqual(before);
     expect(changes()).toHaveLength(1);
+  });
+
+  it('records a change that took effect although nothing can be read afterwards', async () => {
+    await register();
+    fault.serversSync = true;
+    fault.unreadableAfterChange = true;
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    fault.openOnce = '';
+    expect(await remove()).toMatchObject(refusal(500, 'internal'));
+    expect(changes().slice(1)).toMatchObject([{ type: 'server.register', outcome: 'failure' }, { type: 'server.remove', outcome: 'failure' }]);
   });
 
   it('records a removal that failed after unregistering, and the repeat clears what is left', async () => {
@@ -334,7 +352,10 @@ describe('registerDefinition and removeDefinition', () => {
 
   it('leaves out a role the audit schema cannot carry', async () => {
     await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'Not A Role' }, registration });
-    expect(changes()).toMatchObject([{ details: { definitionHash: definitionHash(registration) } }]);
+    // Credential-shaped: recording it would get the whole line refused.
+    await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'xoxb-1234567890' }, registration });
+    expect(changes()).toHaveLength(2);
+    expect(changes()[1]?.['details']).not.toHaveProperty('role');
     expect(changes()[0]?.['details']).not.toHaveProperty('role');
   });
 

@@ -83,12 +83,13 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, regi
   if (changes && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
+  const progress = { applied: false };
   try {
-    await stored(deps.log, serverId, () => deps.store.save(serverId, registration));
+    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, () => { progress.applied = true; }));
   } catch (error) {
+    // Rewriting files that were already whole changes nothing.
     const wasStartable = before.ok && before.definitionHash === hash;
-    const tookEffect = !wasStartable && (await deps.store.loadForStart(serverId).then((left) => left.ok && left.definitionHash === hash, () => false));
-    if (tookEffect) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
+    if (progress.applied && !wasStartable) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
     throw error;
   }
   deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'success' });
@@ -121,12 +122,11 @@ async function register(deps: RegistrationDeps, lock: KeyedLock, request: Regist
 async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, existing: StateRecord): Promise<void> {
   const { serverId } = request;
   const record = changeOf('server.remove', request, existing.definitionHash);
+  const progress = { applied: false };
   try {
-    await stored(deps.log, serverId, () => deps.store.remove(serverId));
+    await stored(deps.log, serverId, () => deps.store.remove(serverId, () => { progress.applied = true; }));
   } catch (error) {
-    // A state file that cannot be read back is still there, so nothing is recorded.
-    const gone = await deps.store.read(serverId).then((left) => left === undefined, () => false);
-    if (gone) deps.audit.changed({ ...record, outcome: 'failure' });
+    if (progress.applied) deps.audit.changed({ ...record, outcome: 'failure' });
     throw error;
   }
   deps.audit.changed({ ...record, outcome: 'success' });

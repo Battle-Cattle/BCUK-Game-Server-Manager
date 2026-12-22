@@ -40,9 +40,12 @@ const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
 /** A launch-definition hash: exactly the 64 hex characters of SHA-256, which the identifier patterns above would refuse. */
 const Sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
 
+/** A role name. It comes from the request, so nothing credential-shaped passes. */
+const Role = Type.String({ pattern: `^${NO_VENDOR_TOKEN}${NO_LONG_RUN}[a-z][a-z0-9_-]{0,31}$` });
+
 /** The hash, and the role the actor was acting with (ADR 0002 section 7). */
 const Definition = Type.Object(
-  { definitionHash: Sha256, role: Type.Optional(Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' })) },
+  { definitionHash: Sha256, role: Type.Optional(Role) },
   { additionalProperties: false },
 );
 
@@ -52,6 +55,16 @@ const Empty = Type.Object({}, { additionalProperties: false });
 const LifecycleReason = Type.Enum(['user', 'schedule', 'inactivity', 'update', 'backup', 'boot', 'crash_recovery']);
 
 const Created = Type.Object({ adapter: RegistryId, launchDefinitionId: Type.Optional(RegistryId) }, { additionalProperties: false });
+
+/**
+ * Whether a role may be recorded in an event. A recorder leaves out one that may not, since an event
+ * with it would be refused whole.
+ * @param role - The role from the request.
+ * @returns True when it may be recorded.
+ */
+export function isRecordableRole(role: string): boolean {
+  return Value.Check(Role, role);
+}
 
 /** What each event type may carry. The keys are checked against the type catalogue at compile time. */
 export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchema>> = {
