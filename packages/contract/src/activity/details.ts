@@ -37,6 +37,11 @@ const RegistryId = Type.String({ pattern: '^[a-z][a-z0-9._-]{0,63}$' });
 const DiscordId = Type.String({ pattern: '^[0-9]{5,32}$' });
 const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
 
+/** A launch-definition hash: exactly the 64 hex characters of SHA-256, which the identifier patterns above would refuse. */
+const Sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
+
+const Definition = Type.Object({ definitionHash: Sha256 }, { additionalProperties: false });
+
 const Empty = Type.Object({}, { additionalProperties: false });
 
 /** Why a server was started, stopped or restarted. */
@@ -73,6 +78,9 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     },
     { additionalProperties: false },
   ),
+  // The supervisor stored or removed a launch definition (#140). Only its hash is recorded, never its content.
+  'server.register': Definition,
+  'server.remove': Definition,
   // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the
   // path named one. It is built from these fixed values, never from the request's headers, path or body.
   'supervisor.request_refused': Type.Object(

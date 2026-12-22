@@ -22,6 +22,10 @@ export interface IpcOptions {
   /** Overrides for the operations a later part implements; `health` is built in. */
   readonly handlers?: Readonly<Partial<Record<OperationName, Handler>>>;
   readonly limits?: IpcLimits;
+  /** The audit sink, when the handlers write to it too; one is created for `auditDir` when omitted. */
+  readonly audit?: AuditSink;
+  /** How many servers are registered, for `health`. */
+  readonly serverCount?: () => number;
   /** The group file, replaceable in tests. */
   readonly groupFile?: string;
 }
@@ -255,12 +259,12 @@ export async function startIpcServer(options: IpcOptions): Promise<IpcServer> {
         stateDir: options.stateDir,
         auditDir: options.auditDir,
         uptimeSeconds: () => Math.floor((performance.now() - startedAt) / 1000),
-        serverCount: () => 0,
+        serverCount: options.serverCount ?? (() => 0),
         auditFailing: () => audit.failing(),
       }),
     ...options.handlers,
   };
-  const audit = createAuditSink(options.auditDir, options.log);
+  const audit = options.audit ?? createAuditSink(options.auditDir, options.log);
   const deps = {
     secret: options.secret,
     limits,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ErrorCode, OperationName } from '@gsm/contract';
+import type { ActivityEvent, ErrorCode, OperationName } from '@gsm/contract';
 import { appendAuditLine, type Logger } from '@gsm/contract/runtime';
 
 /** What is known about a refused request. Fixed values, plus the server and request IDs of a validated body (schema-limited identifiers kept for attribution): never a header, path or body text. */
@@ -13,7 +13,18 @@ interface RefusalRecord {
   readonly requestId?: string | undefined;
 }
 
-/** Writes refusal audit lines and remembers whether the last write worked, for `health`. */
+/** A change that happened to a server's registration. */
+interface ChangeRecord {
+  readonly type: 'server.register' | 'server.remove';
+  readonly serverId: string;
+  readonly userId: string;
+  readonly requestId: string;
+  readonly definitionHash: string;
+  /** `failure` when the change took effect although the call then failed. */
+  readonly outcome: 'success' | 'failure';
+}
+
+/** Writes the supervisor's audit lines and remembers whether the last write worked, for `health`. */
 export interface AuditSink {
   /**
    * Writes one audit line for a refused request (ADR 0002 section 6, #105). A failed write is
@@ -22,9 +33,31 @@ export interface AuditSink {
    */
   refused(record: RefusalRecord): void;
   /**
+   * Writes one audit line for a registration change that has happened. A failed write is logged and
+   * remembered, never thrown: the change stands, so the call must still succeed.
+   * @param record - The change.
+   */
+  changed(record: ChangeRecord): void;
+  /**
    * @returns True when the most recent append failed (cleared by the next successful append).
    */
   failing(): boolean;
+}
+
+/**
+ * The audit event for a refused request.
+ * @param record - The refusal.
+ * @returns The event, without its ID, time and source.
+ */
+function refusalEvent(record: RefusalRecord): Omit<ActivityEvent, 'id' | 'occurredAt' | 'source'> {
+  return {
+    type: 'supervisor.request_refused',
+    actor: { type: 'system', id: 'supervisor' },
+    outcome: record.code === 'unauthorized' ? 'denied' : 'failure',
+    ...(record.serverId === undefined ? {} : { serverId: record.serverId }),
+    ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
+    details: { refusal: record.code, status: record.status, ...(record.operation === undefined ? {} : { operation: record.operation }) },
+  };
 }
 
 /**
@@ -35,25 +68,26 @@ export interface AuditSink {
  */
 export function createAuditSink(auditDir: string, log: Logger): AuditSink {
   let failed = false;
+  const append = (event: Omit<ActivityEvent, 'id' | 'occurredAt' | 'source'>, context: object): void => {
+    try {
+      appendAuditLine(auditDir, { id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event });
+      failed = false;
+    } catch {
+      failed = true;
+      log.error(context, 'audit line could not be written');
+    }
+  };
   return {
-    refused(record) {
-      try {
-        appendAuditLine(auditDir, {
-          id: randomUUID(),
-          occurredAt: new Date().toISOString(),
-          source: 'supervisor',
-          type: 'supervisor.request_refused',
-          actor: { type: 'system', id: 'supervisor' },
-          outcome: record.code === 'unauthorized' ? 'denied' : 'failure',
-          ...(record.serverId === undefined ? {} : { serverId: record.serverId }),
-          ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
-          details: { refusal: record.code, status: record.status, ...(record.operation === undefined ? {} : { operation: record.operation }) },
-        });
-        failed = false;
-      } catch {
-        failed = true;
-        log.error({ code: record.code }, 'audit line could not be written');
-      }
+    refused: (record) => { append(refusalEvent(record), { code: record.code }); },
+    changed: (record) => {
+      append({
+        type: record.type,
+        actor: { type: 'user', id: record.userId },
+        outcome: record.outcome,
+        serverId: record.serverId,
+        requestId: record.requestId,
+        details: { definitionHash: record.definitionHash },
+      }, { type: record.type, serverId: record.serverId });
     },
     failing: () => failed,
   };

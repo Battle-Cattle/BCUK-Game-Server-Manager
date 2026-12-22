@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { SERVER_ID_PATTERN, type Registration } from '@gsm/contract';
 import {
@@ -70,6 +71,10 @@ export interface DefinitionStore {
    *   files and still allowed by the current policy.
    */
   loadForStart(serverId: string): Promise<LoadResult>;
+  /**
+   * @returns How many servers have a state file; 0 when the directory cannot be listed.
+   */
+  count(): number;
 }
 
 /** Room left in a state file, under what is read back, for what later updates add to it. */
@@ -220,6 +225,21 @@ async function loadDefinition(dirs: Directories, policy: Policy, serverId: strin
 }
 
 /**
+ * {@link DefinitionStore.count}.
+ * @param dirs - The store's directories.
+ * @returns The number of state files.
+ */
+function countServers(dirs: Directories): number {
+  try {
+    // Temporary files end in `.tmp`, so they are not counted.
+    return readdirSync(dirs.servers).filter((name) => name.endsWith('.json') && SERVER_ID.test(name.slice(0, -5))).length;
+  } catch {
+    // None registered yet, or a state directory that `health` already reports as unavailable.
+    return 0;
+  }
+}
+
+/**
  * Creates the store under the supervisor's state directory: `servers/` (the supervisor only) and
  * `launch/` (also read by the game user's group, which the installation gives the directory).
  * @param stateDir - The state directory, which must exist.
@@ -233,5 +253,6 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId) => removeDefinition(dirs, serverId),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),
+    count: () => countServers(dirs),
   };
 }

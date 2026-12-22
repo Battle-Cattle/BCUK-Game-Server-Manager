@@ -33,7 +33,7 @@ export interface HealthSources {
   readonly auditDir: string;
   /** Seconds since the server started listening. */
   readonly uptimeSeconds: () => number;
-  /** How many servers are registered; registration arrives in a later part. */
+  /** How many servers are registered. */
   readonly serverCount: () => number;
   /** Whether the last audit append failed, which directory checks cannot show. */
   readonly auditFailing: () => boolean;

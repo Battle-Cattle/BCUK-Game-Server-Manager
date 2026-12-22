@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +53,18 @@ describe('supervisor startup', () => {
     const stop = new AbortController();
     const running = run(env, stop.signal, uid);
     await vi.waitFor(() => { expect(existsSync(env.GSM_SOCKET_PATH)).toBe(true); });
+    // The registration handlers are wired: an unregistered server is unknown rather than not implemented.
+    const body = JSON.stringify({ serverId: 'alpha', actor: { userId: 'u1', role: 'admin', requestId: 'req-1' } });
+    const status = await new Promise((resolve, reject) => {
+      const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: 'Bearer bearer' };
+      const sent = request({ socketPath: env.GSM_SOCKET_PATH, path: '/v1/removeDefinition', method: 'POST', headers }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      sent.on('error', reject);
+      sent.end(body);
+    });
+    expect(status).toBe(404);
     stop.abort();
     expect(await running).toBe(0);
     expect(await run({ ...env, GSM_LOG_LEVEL: 'loud' }, stop.signal)).toBe(78);
