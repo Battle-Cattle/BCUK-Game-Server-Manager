@@ -24,6 +24,11 @@ const registration: Registration = {
   },
   consoleFilter: { refuseInput: [], redactOutput: [] },
 };
+/**
+ * The registration with part of its definition replaced.
+ * @param change - The fields to replace.
+ * @returns A changed copy.
+ */
 const changed = (change: Partial<Registration['definition']>): Registration => ({ ...registration, definition: { ...registration.definition, ...change } });
 
 /**
@@ -57,7 +62,8 @@ describe('definitionHash', () => {
     ['argument split', changed({ arguments: ['a,b'] })],
     ['working directory', changed({ workingDirectory: 'beta' })],
     ['environment value', changed({ environment: { VALUE: '1', OTHER: '3' } })],
-    ['environment value type', changed({ environment: { VALUE: '1' } })],
+    ['removed environment variable', changed({ environment: { VALUE: '1' } })],
+    ['renamed environment variable', changed({ environment: { VALUE: '1', RENAMED: '2' } })],
     ['limits', changed({ limits: { memoryMb: 1 } })],
     ['ports', changed({ ports: [{ name: 'game', protocol: 'tcp', purpose: 'game', exposure: 'public', default: 1 }] })],
     ['readiness', changed({ readiness: { kind: 'log-line', pattern: 'ready', anchored: true } })],

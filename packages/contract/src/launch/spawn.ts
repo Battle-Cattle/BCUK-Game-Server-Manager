@@ -3,7 +3,9 @@ import { validateRegistration, type Refusal } from './validate.ts';
 
 /**
  * How to run a game, as separate values for `spawn` without a shell. The environment is the whole of
- * the game's environment: nothing is added from the caller's own.
+ * the game's environment: the caller adds nothing from its own. One exception comes from Node itself,
+ * which copies `NODE_V8_COVERAGE` into a child's environment when the spawning process has it set, so
+ * that process must remove it from `process.env` first.
  */
 export interface SpawnSpec {
   /** The absolute path the runtimes registry gives. */

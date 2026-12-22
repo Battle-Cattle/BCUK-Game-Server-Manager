@@ -53,7 +53,7 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 
 Every part is optional. With no `runtimes` nothing can be registered, `environment` (the names a definition may set) is empty by default, and each cap defaults to the value shown. The `Ms` caps go up to 2147483647 (the longest Node timer), and `probeCacheAllowanceMs` may be 0 to forbid any allowance. A probe must name a loopback TCP management or query port, as the adapter contract requires.
 
-`definitionHash` is the SHA-256 of the whole registration as canonical JSON: object key order does not matter, array order does. `spawnSpec` validates a registration and returns the absolute runtime path, the argument array, the game's whole environment (nothing is inherited) and the working directory relative to the install root, for `spawn` with `shell: false`.
+`definitionHash` is the SHA-256 of the whole registration as canonical JSON: object key order does not matter, array order does. `spawnSpec` validates a registration and returns the absolute runtime path, the argument array, the game's whole environment (nothing is inherited, but Node itself copies `NODE_V8_COVERAGE` into a child when the spawning process has it, so the holder must remove it first) and the working directory relative to the install root, for `spawn` with `shell: false`.
 
 ## Logging and errors
 
