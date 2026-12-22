@@ -48,9 +48,11 @@ export function secretChange(registration: Registration, supplied: Readonly<Reco
  * @returns Their total size in bytes.
  */
 function sizeNotIn(secrets: Secrets, other: Secrets): number {
-  return [...secrets]
-    .filter(([name, secret]) => other.get(name)?.reveal() !== secret.reveal())
-    .reduce((total, [, secret]) => total + Buffer.byteLength(secret.reveal()), 0);
+  let total = 0;
+  for (const [name, secret] of secrets) {
+    if (other.get(name)?.reveal() !== secret.reveal()) total += Buffer.byteLength(secret.reveal());
+  }
+  return total;
 }
 
 /**
