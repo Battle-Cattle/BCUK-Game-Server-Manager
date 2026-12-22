@@ -1,0 +1,236 @@
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import type * as Fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Registration } from '@gsm/contract';
+import { definitionHash, type Policy } from '@gsm/contract/launch';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefinitionStore, StoreError, type DefinitionStore } from '../src/store/definitions.ts';
+
+/** Fails the n-th file system step from now, to interrupt a write at each point; 0 never fails. */
+const fault = vi.hoisted(() => {
+  const state = { countdown: 0, code: 'EIO' };
+  return {
+    state,
+    step(): void {
+      if (state.countdown > 0 && (state.countdown -= 1) === 0) throw Object.assign(new Error('injected'), { code: state.code });
+    },
+  };
+});
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof Fs>();
+  const stepped =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      fault.step();
+      return call(...args);
+    };
+  return {
+    ...real,
+    mkdir: stepped(real.mkdir),
+    rename: stepped(real.rename),
+    unlink: stepped(real.unlink),
+    open: stepped(async (...args: Parameters<typeof real.open>) => {
+      const handle = await real.open(...args);
+      for (const name of ['writeFile', 'chmod', 'sync'] as const) {
+        const call = handle[name].bind(handle) as (...values: unknown[]) => Promise<void>;
+        Object.assign(handle, { [name]: stepped(call) });
+      }
+      return handle;
+    }),
+  };
+});
+
+const policy: Policy = {
+  runtimes: { java: '/usr/bin/java' },
+  environment: [],
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
+};
+const registration: Registration = {
+  definition: {
+    executable: 'java',
+    arguments: ['-jar', 'server.jar'],
+    workingDirectory: 'alpha',
+    environment: {},
+    limits: {},
+    ports: [],
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false },
+    stop: { kind: 'none' },
+    expectedRestartExitCodes: [],
+    preStart: { kind: 'none' },
+    probe: { kind: 'none' },
+  },
+  consoleFilter: { refuseInput: [], redactOutput: [] },
+};
+const other: Registration = { ...registration, definition: { ...registration.definition, arguments: ['-jar', 'other.jar'] } };
+
+let dir: string;
+let store: DefinitionStore;
+const stateFile = (id = 'alpha'): string => join(dir, 'servers', `${id}.json`);
+const launchFile = (id = 'alpha'): string => join(dir, 'launch', `${id}.json`);
+const json = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+const change = (path: string, fields: object): void => { writeFileSync(path, JSON.stringify({ ...json(path), ...fields })); };
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'gsm-store-'));
+  store = createDefinitionStore(dir, policy);
+});
+afterEach(() => {
+  fault.state.countdown = 0;
+  fault.state.code = 'EIO';
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('definition store', () => {
+  it('saves both files with their modes and loads the registration for a start', async () => {
+    const mask = process.umask(0o077);
+    try {
+      expect(await store.save('alpha', registration)).toBe(definitionHash(registration));
+    } finally {
+      process.umask(mask);
+    }
+    const hash = definitionHash(registration);
+    expect(json(stateFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration, lifecycle: 'stopped' });
+    expect(json(launchFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration });
+    expect(statSync(stateFile()).mode & 0o777).toBe(0o600);
+    // The holder's group reads the launch file, whatever the umask is.
+    expect(statSync(launchFile()).mode & 0o777).toBe(0o640);
+    expect(await store.loadForStart('alpha')).toEqual({ ok: true, registration, definitionHash: hash });
+  });
+
+  it('keeps the lifecycle state when a definition is saved again', async () => {
+    await store.save('alpha', registration);
+    change(stateFile(), { lifecycle: 'failed' });
+    await store.save('alpha', other);
+    expect(await store.read('alpha')).toMatchObject({ lifecycle: 'failed', definitionHash: definitionHash(other) });
+  });
+
+  it('removes both files, and says when a server was not registered', async () => {
+    expect(await store.remove('alpha')).toBe(false);
+    await store.save('alpha', registration);
+    expect(await store.remove('alpha')).toBe(true);
+    expect(await store.read('alpha')).toBeUndefined();
+    expect([readdirSync(join(dir, 'servers')), readdirSync(join(dir, 'launch'))]).toEqual([[], []]);
+  });
+
+  it('does not start an unregistered server, even with a launch file left behind', async () => {
+    expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'not-registered' });
+    await store.save('alpha', registration);
+    rmSync(stateFile());
+    expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'not-registered' });
+  });
+
+  it.each<[string, () => void]>([
+    ['a missing launch file', () => { rmSync(launchFile()); }],
+    ['a changed state definition', () => { change(stateFile(), { registration: other }); }],
+    ['a changed launch definition', () => { change(launchFile(), { registration: other }); }],
+    ['a changed launch hash', () => { change(launchFile(), { definitionHash: definitionHash(other) }); }],
+    ['a launch file from another definition', () => { change(launchFile(), { definitionHash: definitionHash(other), registration: other }); }],
+  ])('refuses %s as a mismatch', async (_name, tamper) => {
+    await store.save('alpha', registration);
+    tamper();
+    expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'mismatch' });
+  });
+
+  it('refuses a definition the current policy no longer allows', async () => {
+    await store.save('alpha', registration);
+    const stricter = createDefinitionStore(dir, { ...policy, runtimes: {} });
+    expect(await stricter.loadForStart('alpha')).toEqual({ ok: false, reason: 'the executable is not a registered runtime' });
+  });
+
+  it.each<[string, 'corrupt' | 'newer-version', (path: string) => void]>([
+    ['text that is not JSON', 'corrupt', (path) => { writeFileSync(path, '{"schemaVersion":1'); }],
+    ['JSON that is not a record', 'corrupt', (path) => { writeFileSync(path, 'null'); }],
+    ['a record with an unknown field', 'corrupt', (path) => { change(path, { extra: true }); }],
+    ['another server\u2019s record', 'corrupt', (path) => { change(path, { serverId: 'beta' }); }],
+    ['an oversized file', 'corrupt', (path) => { writeFileSync(path, ' '.repeat(1024 * 1024 + 1)); }],
+    ['a newer version', 'newer-version', (path) => { change(path, { schemaVersion: 2, added: 'later' }); }],
+  ])('refuses %s and leaves it unchanged', async (_name, problem, damage) => {
+    await store.save('alpha', registration);
+    damage(stateFile());
+    const before = readFileSync(stateFile(), 'utf8');
+    const launchBefore = readFileSync(launchFile(), 'utf8');
+    await expect(store.save('alpha', other)).rejects.toMatchObject({ problem });
+    await expect(store.remove('alpha')).rejects.toBeInstanceOf(StoreError);
+    await expect(store.read('alpha')).rejects.toBeInstanceOf(StoreError);
+    expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: problem });
+    expect([readFileSync(stateFile(), 'utf8'), readFileSync(launchFile(), 'utf8')]).toEqual([before, launchBefore]);
+  });
+
+  it('refuses a damaged launch file at load and replaces it on the next save', async () => {
+    await store.save('alpha', registration);
+    writeFileSync(launchFile(), 'torn');
+    expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'corrupt' });
+    await store.save('alpha', registration);
+    expect(await store.loadForStart('alpha')).toMatchObject({ ok: true });
+  });
+
+  it('does not follow a symbolic link or read a directory as a record', async () => {
+    await store.save('alpha', registration);
+    mkdirSync(stateFile('beta'));
+    await expect(store.read('beta')).rejects.toMatchObject({ problem: 'corrupt' });
+    symlinkSync(stateFile(), stateFile('gamma'));
+    await expect(store.read('gamma')).rejects.toMatchObject({ problem: 'corrupt' });
+  });
+
+  it('passes on a failure to read', async () => {
+    await store.save('alpha', registration);
+    fault.state.countdown = 1;
+    await expect(store.read('alpha')).rejects.toThrow('injected');
+  });
+
+  it.each(['', '../alpha', 'Alpha', 'a/b', 'a'.repeat(41)])('takes no server ID %j', async (id) => {
+    await expect(store.save(id, registration)).rejects.toThrow(RangeError);
+    await expect(store.read(id)).rejects.toThrow(RangeError);
+    await expect(store.remove(id)).rejects.toThrow(RangeError);
+    await expect(store.loadForStart(id)).rejects.toThrow(RangeError);
+  });
+
+  it('leaves each file the old one or the new one whole, wherever a save is interrupted', async () => {
+    await store.save('alpha', registration);
+    const whole = (path: string): unknown => json(path)['registration'];
+    let failures = 0;
+    for (let step = 1; ; step += 1) {
+      await store.save('alpha', registration);
+      fault.state.countdown = step;
+      const saved = await store.save('alpha', other).then(
+        () => true,
+        () => false,
+      );
+      fault.state.countdown = 0;
+      if (saved) break;
+      failures += 1;
+      expect([registration, other]).toContainEqual(whole(stateFile()));
+      expect([registration, other]).toContainEqual(whole(launchFile()));
+      const loaded = await store.loadForStart('alpha');
+      if (loaded.ok) expect([registration, other]).toContainEqual(loaded.registration);
+      else expect(loaded.reason).toBe('mismatch');
+      expect([...readdirSync(join(dir, 'servers')), ...readdirSync(join(dir, 'launch'))]).toEqual(['alpha.json', 'alpha.json']);
+    }
+    // Every step of both writes was reached.
+    expect(failures).toBeGreaterThan(12);
+  });
+
+  it('unregisters first when a removal is interrupted', async () => {
+    for (let step = 1; ; step += 1) {
+      await store.save('alpha', registration);
+      fault.state.countdown = step;
+      const removed = await store.remove('alpha').then(
+        () => true,
+        () => false,
+      );
+      fault.state.countdown = 0;
+      if (removed) break;
+      const loaded = await store.loadForStart('alpha');
+      expect(loaded.ok || loaded.reason === 'not-registered').toBe(true);
+    }
+  });
+
+  it('keeps the mode the installation gave an existing directory', async () => {
+    mkdirSync(join(dir, 'launch'));
+    chmodSync(join(dir, 'launch'), 0o2750);
+    await store.save('alpha', registration);
+    expect(statSync(join(dir, 'launch')).mode & 0o7777).toBe(0o2750);
+  });
+});
