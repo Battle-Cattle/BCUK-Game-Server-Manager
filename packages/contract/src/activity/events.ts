@@ -18,6 +18,7 @@ export const ACTIVITY_EVENT_TYPES = [
   'server.install_failed',
   'server.register',
   'server.remove',
+  'server.directory_refused',
   'supervisor.request_refused',
   'auth.sign_in',
   'auth.sign_in_failed',

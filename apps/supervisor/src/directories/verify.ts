@@ -1,0 +1,60 @@
+import type { StateRecord } from '@gsm/contract/launch';
+import type { AuditSink, DirectoryRefusalRecord } from '../ipc/audit.ts';
+import type { DefinitionStore } from '../store/definitions.ts';
+import { claimedByOther, identifyDirectories, sameDirectories } from './identity.ts';
+
+/** A registered directory that must not be used. The message is fixed text. */
+export class DirectoryError extends Error {
+  readonly reason: DirectoryRefusalRecord['cause'];
+
+  /**
+   * @param reason - What is wrong.
+   */
+  constructor(reason: DirectoryRefusalRecord['cause']) {
+    super(`a registered directory is ${reason}`);
+    this.name = 'DirectoryError';
+    this.reason = reason;
+  }
+}
+
+/** What the use-time check works with. */
+export interface VerifyDeps {
+  readonly store: DefinitionStore;
+  readonly installRoot: string;
+  readonly audit: AuditSink;
+}
+
+/**
+ * Why a record's directories must not be used now, if they must not.
+ * @param deps - What the check works with.
+ * @param record - The server's state record.
+ * @returns The reason, or undefined when they are still the registered ones.
+ */
+async function problemWith(deps: VerifyDeps, record: StateRecord): Promise<DirectoryRefusalRecord['cause'] | undefined> {
+  const now = identifyDirectories(record.registration, deps.installRoot);
+  if (now === undefined || !sameDirectories(now, record.directories)) return 'changed';
+  // A record that cannot be read claims nothing here: it cannot start, and registration refuses while it exists.
+  const { records } = await deps.store.list();
+  const others = records.filter((other) => other.serverId !== record.serverId);
+  return claimedByOther(now, others) ? 'claimed' : undefined;
+}
+
+/**
+ * Checks again, immediately before use, that a server's directories are the ones registered: the same
+ * paths, the same objects, no link on the way, and claimed by no other registration. It narrows but
+ * cannot close the window up to the use: the holder opens each one with `O_DIRECTORY | O_NOFOLLOW` and
+ * works through that handle (#24).
+ * @param deps - What the check works with.
+ * @param record - The server's state record, read under its lock.
+ * @returns The verified paths, and nothing else.
+ * @throws {DirectoryError} When a directory is refused; the refusal is audited.
+ */
+export async function verifyDirectoryIdentity(deps: VerifyDeps, record: StateRecord): Promise<{ install: string; data: string; working: string }> {
+  const reason = await problemWith(deps, record);
+  if (reason !== undefined) {
+    deps.audit.directoryRefused({ serverId: record.serverId, cause: reason });
+    throw new DirectoryError(reason);
+  }
+  const { install, data, working } = record.directories;
+  return { install: install.path, data: data.path, working: working.path };
+}

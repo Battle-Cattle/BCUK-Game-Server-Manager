@@ -21,9 +21,18 @@ export const ConsoleFilterSchema = Type.Object(
 );
 export type ConsoleFilter = Static<typeof ConsoleFilterSchema>;
 
-/** The data a registration carries: the launch definition of #20 plus the console filter. Secrets travel beside it, once. */
+/** An absolute, normalised directory path: not `/`, no `.` or `..` segment, no trailing slash, no NUL. */
+const DirectoryPath = Type.String({ maxLength: 4096, pattern: String.raw`^(?![\s\S]*(?:^|/)\.\.?(?:/|$))/(?:[^/\0]+/)*[^/\0]+$` });
+
+/**
+ * The server's install and data roots, as canonical paths. The working directory is not repeated: it is
+ * the definition's `workingDirectory` under the install root.
+ */
+const DirectoriesSchema = Type.Object({ install: DirectoryPath, data: DirectoryPath }, { additionalProperties: false });
+
+/** The data a registration carries: the launch definition of #20, the console filter and the directory roots. Secrets travel beside it, once. */
 export const RegistrationSchema = Type.Object(
-  { definition: LaunchDefinitionSchema, consoleFilter: ConsoleFilterSchema },
+  { definition: LaunchDefinitionSchema, consoleFilter: ConsoleFilterSchema, directories: DirectoriesSchema },
   { additionalProperties: false },
 );
 export type Registration = Static<typeof RegistrationSchema>;

@@ -12,6 +12,7 @@ import {
   type Refusal,
   type StateRecord,
 } from '@gsm/contract/launch';
+import { sameDirectories, type DirectorySet } from '../directories/identity.ts';
 import { ensureDirectory, MAX_FILE_BYTES, readStoredFile, removeFile, writeFileAtomically } from './files.ts';
 
 /** Why a stored file cannot be used. */
@@ -38,6 +39,18 @@ type LoadResult =
   | { readonly ok: true; readonly registration: Registration; readonly definitionHash: string }
   | { readonly ok: false; readonly reason: LoadRefusal };
 
+/** A registration and what its directory paths name. */
+export interface DefinitionEntry {
+  readonly registration: Registration;
+  readonly directories: DirectorySet;
+}
+
+/** The state records that can be read, and the servers whose record cannot. */
+interface DefinitionList {
+  readonly records: StateRecord[];
+  readonly unreadable: string[];
+}
+
 /**
  * The supervisor's registered definitions (ADR 0002 section 6). Calls for one server must not overlap:
  * the caller holds that server's lock.
@@ -47,13 +60,19 @@ export interface DefinitionStore {
    * Stores a validated registration. The state file is written last and commits it.
    * @param serverId - The server.
    * @param registration - A registration that passed `validateRegistration`.
+   * @param directories - What its directory paths named, from `identifyDirectories`.
    * @param applied - Called when the files on disk come to describe this registration, even if the
    *   call then fails.
    * @returns The definition hash.
    * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
    * @throws {RangeError} When the records would be too large to read back; nothing is written.
    */
-  save(serverId: string, registration: Registration, applied?: () => void): Promise<string>;
+  save(serverId: string, registration: Registration, directories: DirectorySet, applied?: () => void): Promise<string>;
+  /**
+   * @returns Every state record that can be read, and the servers whose record cannot.
+   * @throws {Error} When the directory cannot be listed.
+   */
+  list(): Promise<DefinitionList>;
   /**
    * @param serverId - The server.
    * @returns The state record, or undefined when the server is not registered.
@@ -176,14 +195,20 @@ async function ensureDirectories(dirs: Directories): Promise<void> {
  * {@link DefinitionStore.save}.
  * @param dirs - The store's directories.
  * @param serverId - The server.
- * @param registration - A validated registration.
+ * @param entry - A validated registration and what its directory paths named.
  * @param applied - See {@link DefinitionStore.save}.
  * @returns The definition hash.
  */
-async function saveDefinition(dirs: Directories, serverId: string, registration: Registration, applied?: () => void): Promise<string> {
+async function saveDefinition(
+  dirs: Directories,
+  serverId: string,
+  entry: DefinitionEntry,
+  applied?: () => void,
+): Promise<string> {
+  const { registration, directories } = entry;
   const existing = await readChangeable(dirs, serverId);
   const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
-  const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
+  const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped', directories };
   // The hash and both texts are taken with no await between them, so a caller that changes its object cannot split them.
   const launchText = JSON.stringify(record);
   const stateText = JSON.stringify(state);
@@ -191,7 +216,7 @@ async function saveDefinition(dirs: Directories, serverId: string, registration:
   if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
   await ensureDirectories(dirs);
   // The launch file completes the registration only when the state file already names it.
-  const repairs = existing?.definitionHash === record.definitionHash;
+  const repairs = existing?.definitionHash === record.definitionHash && sameDirectories(existing.directories, directories);
   await writeFileAtomically(fileIn(dirs.launch, serverId), launchText, 0o640, repairs ? applied : undefined);
   await writeFileAtomically(fileIn(dirs.servers, serverId), stateText, 0o600, applied);
   return record.definitionHash;
@@ -232,17 +257,48 @@ async function loadDefinition(dirs: Directories, policy: Policy, serverId: strin
 }
 
 /**
+ * The servers that have a state file. Temporary files end in `.tmp`, so they are not among them.
+ * @param dirs - The store's directories.
+ * @returns Their IDs.
+ */
+function storedIds(dirs: Directories): string[] {
+  try {
+    return readdirSync(dirs.servers)
+      .filter((name) => name.endsWith('.json') && SERVER_ID.test(name.slice(0, -5)))
+      .map((name) => name.slice(0, -5));
+  } catch (error) {
+    // The directory is created by the first registration.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/**
+ * {@link DefinitionStore.list}.
+ * @param dirs - The store's directories.
+ * @returns The records that can be read, and the servers whose record cannot.
+ */
+async function listDefinitions(dirs: Directories): Promise<DefinitionList> {
+  const ids = storedIds(dirs);
+  const found = await Promise.allSettled(ids.map((serverId) => readState(dirs, serverId)));
+  return {
+    // One removed since the listing is simply gone.
+    records: found.flatMap((result) => (result.status === 'fulfilled' && result.value !== undefined ? [result.value] : [])),
+    unreadable: ids.filter((_, index) => found[index]?.status === 'rejected'),
+  };
+}
+
+/**
  * {@link DefinitionStore.count}.
  * @param dirs - The store's directories.
  * @returns The number of state files, or undefined when they cannot be listed.
  */
 function countServers(dirs: Directories): number | undefined {
   try {
-    // Temporary files end in `.tmp`, so they are not counted.
-    return readdirSync(dirs.servers).filter((name) => name.endsWith('.json') && SERVER_ID.test(name.slice(0, -5))).length;
-  } catch (error) {
-    // The directory is created by the first registration; anything else is a fault `health` must show.
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : undefined;
+    return storedIds(dirs).length;
+  } catch {
+    // A fault `health` must show.
+    return undefined;
   }
 }
 
@@ -256,7 +312,8 @@ function countServers(dirs: Directories): number | undefined {
 export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
   const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
   return {
-    save: (serverId, registration, applied) => saveDefinition(dirs, serverId, registration, applied),
+    save: (serverId, registration, directories, applied) => saveDefinition(dirs, serverId, { registration, directories }, applied),
+    list: () => listDefinitions(dirs),
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),

@@ -26,12 +26,19 @@ const definition = {
   probe,
 };
 const consoleFilter = { refuseInput: [], redactOutput: [] };
+const directories = { install: '/srv/gsm/servers/alpha', data: '/srv/gsm/servers/alpha' };
 const refusal = (change: object, rules: Policy = policy): Refusal | undefined => {
-  const result = validateRegistration({ definition: { ...definition, ...change }, consoleFilter }, rules);
+  const result = validateRegistration({ definition: { ...definition, ...change }, consoleFilter, directories }, rules);
   return result.ok ? undefined : result.reason;
 };
 
 describe('validateRegistration', () => {
+  it.each(['', '/', 'alpha', '/srv/../etc', '/srv/./alpha', '/srv//alpha', '/srv/alpha/', '/srv/a\0'])('refuses the directory root %j', (path) => {
+    for (const roots of [{ ...directories, install: path }, { ...directories, data: path }]) {
+      expect(validateRegistration({ definition, consoleFilter, directories: roots }, policy)).toEqual({ ok: false, reason: REFUSALS.schema });
+    }
+  });
+
   it('accepts a definition at every cap, with limits omitted, and with no probe', () => {
     expect(refusal({})).toBeUndefined();
     expect(refusal({ limits: {} })).toBeUndefined();

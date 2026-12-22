@@ -25,6 +25,13 @@ export interface ChangeRecord {
   readonly outcome: 'success' | 'failure';
 }
 
+/** A registered directory that was refused when it was about to be used. */
+export interface DirectoryRefusalRecord {
+  readonly serverId: string;
+  /** `changed`: it is not the directory registered. `claimed`: another registration reaches it now. */
+  readonly cause: 'changed' | 'claimed';
+}
+
 /** Writes the supervisor's audit lines and remembers whether the last write worked, for `health`. */
 export interface AuditSink {
   /**
@@ -39,6 +46,12 @@ export interface AuditSink {
    * @param record - The change.
    */
   changed(record: ChangeRecord): void;
+  /**
+   * Writes one audit line for a use-time directory check that failed. A failed write is logged and
+   * remembered, never thrown: the caller still gets its refusal.
+   * @param record - The refusal.
+   */
+  directoryRefused(record: DirectoryRefusalRecord): void;
   /**
    * @returns True when the most recent append failed (cleared by the next successful append).
    */
@@ -89,6 +102,12 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
         requestId: record.requestId,
         details: { definitionHash: record.definitionHash, ...(isRecordableRole(record.role) ? { role: record.role } : {}) },
       }, { type: record.type, serverId: record.serverId });
+    },
+    directoryRefused: ({ serverId, cause }) => {
+      append(
+        { type: 'server.directory_refused', actor: { type: 'system', id: 'supervisor' }, outcome: 'denied', serverId, details: { cause } },
+        { type: 'server.directory_refused', serverId },
+      );
     },
     failing: () => failed,
   };

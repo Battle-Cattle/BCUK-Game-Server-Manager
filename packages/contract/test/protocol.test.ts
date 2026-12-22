@@ -16,6 +16,7 @@ import {
   type OperationName,
 } from '../src/index.ts';
 
+const directories = { install: '/srv/gsm/servers/alpha', data: '/srv/gsm/servers/alpha' };
 const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
 const launch = {
   executable: 'java',
@@ -31,7 +32,7 @@ const launch = {
   probe: { kind: 'none' },
 };
 const valid: Record<OperationName, unknown> = {
-  registerDefinition: { serverId: 'alpha', actor, registration: { definition: launch, consoleFilter: { refuseInput: [], redactOutput: [] } } },
+  registerDefinition: { serverId: 'alpha', actor, registration: { definition: launch, consoleFilter: { refuseInput: [], redactOutput: [] }, directories } },
   removeDefinition: { serverId: 'alpha', actor },
   start: { serverId: 'alpha', actor },
   gracefulStop: { serverId: 'alpha', actor },
@@ -87,7 +88,7 @@ describe('operation set', () => {
 });
 
 describe('registration bounds', () => {
-  const registered = (consoleFilter: unknown): boolean => ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: launch, consoleFilter } });
+  const registered = (consoleFilter: unknown): boolean => ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: launch, consoleFilter, directories } });
   const long = 'x'.repeat(5000);
   it('refuses an over-long console filter text, prefix or rule list', () => {
     expect(registered({ refuseInput: [{ match: 'exact', text: long }], redactOutput: [] })).toBe(false);
@@ -102,7 +103,7 @@ describe('registration bounds', () => {
 
 describe('launch definition bounds in a registration', () => {
   const long = 'x'.repeat(5000);
-  const withLaunch = (change: object): boolean => ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: { ...launch, ...change }, consoleFilter: { refuseInput: [], redactOutput: [] } } });
+  const withLaunch = (change: object): boolean => ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: { ...launch, ...change }, consoleFilter: { refuseInput: [], redactOutput: [] }, directories } });
   it('refuses over-long or over-many launch values', () => {
     expect(withLaunch({ arguments: [long] })).toBe(false);
     expect(withLaunch({ arguments: Array.from({ length: 257 }, () => 'a') })).toBe(false);
@@ -152,7 +153,7 @@ describe('no command string, no echoed secret', () => {
     expect(ok('registerDefinition', { ...(valid.registerDefinition as object), secrets: { 'Bad Name': 's' } })).toBe(false);
   });
   it('refuses the filter with an unknown rule kind', () => {
-    const registration = { definition: launch, consoleFilter: { refuseInput: [{ match: 'regex', text: '.*' }], redactOutput: [] } };
+    const registration = { definition: launch, consoleFilter: { refuseInput: [{ match: 'regex', text: '.*' }], redactOutput: [] }, directories };
     expect(ok('registerDefinition', { ...(valid.registerDefinition as object), registration })).toBe(false);
   });
 });

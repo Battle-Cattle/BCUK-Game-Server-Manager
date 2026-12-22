@@ -18,9 +18,19 @@ const stored = {
 const LaunchRecordSchema = Type.Object(stored, { additionalProperties: false });
 export type LaunchRecord = Static<typeof LaunchRecordSchema>;
 
+/** A device or inode number, as decimal text: it can be larger than a JSON number holds exactly. */
+const FileNumber = Type.String({ pattern: '^[0-9]{1,20}$' });
+
+/** Which directory a registered path named when it was registered. */
+const directory = Type.Object({ path: Type.String({ minLength: 1, maxLength: 8192 }), device: FileNumber, inode: FileNumber }, { additionalProperties: false });
+
 /** `servers/<id>.json`: the supervisor's record of a server. Later parts add process state and identity. */
 const StateRecordSchema = Type.Object(
-  { ...stored, lifecycle: Type.Enum(SERVER_STATES) },
+  {
+    ...stored,
+    lifecycle: Type.Enum(SERVER_STATES),
+    directories: Type.Object({ install: directory, data: directory, working: directory }, { additionalProperties: false }),
+  },
   { additionalProperties: false },
 );
 export type StateRecord = Static<typeof StateRecordSchema>;
