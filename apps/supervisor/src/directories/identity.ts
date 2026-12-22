@@ -136,8 +136,9 @@ export function claimedByOther(mine: DirectorySet, others: readonly StateRecord[
  * @param record - A registration.
  * @returns True when a directory is missing from its path or another object is there.
  */
-export function hasMoved({ directories }: StateRecord): boolean {
-  return [directories.install, directories.data].some((recorded) => {
+export function hasMoved(record: StateRecord): boolean {
+  const { install, data } = record.directories;
+  return [install, data].some((recorded) => {
     const there = identityAt(recorded.path);
     return there === undefined || !sameObject(there, recorded);
   });
