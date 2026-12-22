@@ -10,7 +10,7 @@ import { createDefinitionStore, StoreError, type DefinitionStore } from '../src/
 
 /** Fails the n-th file system step from now, to interrupt a write at each point; 0 never fails. */
 const fault = vi.hoisted(() => {
-  const state = { countdown: 0, code: 'EIO' };
+  const state: { countdown: number; code: string; onStat?: (() => void) | undefined } = { countdown: 0, code: 'EIO' };
   return {
     state,
     step(): void {
@@ -29,6 +29,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     };
   return {
     ...real,
+    stat: async (path: string) => {
+      fault.state.onStat?.();
+      return real.stat(path);
+    },
     mkdir: stepped(real.mkdir),
     rename: stepped(real.rename),
     unlink: stepped(real.unlink),
@@ -80,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   fault.state.countdown = 0;
   fault.state.code = 'EIO';
+  fault.state.onStat = undefined;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -99,6 +104,15 @@ describe('definition store', () => {
     // The holder's group reads the launch file, whatever the umask is.
     expect(statSync(launchFile()).mode & 0o777).toBe(0o640);
     expect(await store.loadForStart('alpha')).toEqual({ ok: true, registration, definitionHash: hash });
+  });
+
+  it('writes one version of a registration the caller changes while it is being saved', async () => {
+    const changing = structuredClone(registration);
+    // The directories are looked for after the records are made and before either is written.
+    fault.state.onStat = () => { changing.definition.arguments.push('--late'); };
+    await store.save('alpha', changing);
+    fault.state.onStat = undefined;
+    expect(await store.loadForStart('alpha')).toMatchObject({ ok: true, registration });
   });
 
   it('keeps the lifecycle state when a definition is saved again', async () => {
