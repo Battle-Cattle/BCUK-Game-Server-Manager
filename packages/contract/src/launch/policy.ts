@@ -92,8 +92,36 @@ function readBounded(fd: number): Buffer {
 }
 
 /**
- * Opens the policy file and reads it from the same handle that was checked, so what was checked is what is read.
- * A symbolic link is not followed, and a FIFO does not block the open.
+ * Checks an open file and reads it, so what was checked is what is read.
+ * @param fd - The open file.
+ * @param ownerUid - The user that must own it.
+ * @returns The file's text, or a fixed reason it cannot be used.
+ * @throws {Error} When the file cannot be inspected or read.
+ */
+function readChecked(fd: number, ownerUid: number): { text: string } | { reason: string } {
+  const reason = untrusted(fstatSync(fd), ownerUid);
+  if (reason !== undefined) return { reason };
+  const bytes = readBounded(fd);
+  if (bytes.length > MAX_POLICY_BYTES) return { reason: 'is too large' };
+  return { text: bytes.toString('utf8') };
+}
+
+/**
+ * Closes a file that was only read. A failure to close changes nothing about what was read or refused.
+ * @param fd - The open file.
+ */
+function closeQuietly(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // Nothing to report: the result is already decided.
+  }
+}
+
+/**
+ * Opens the policy file and reads it through that one handle. A symbolic link is not followed, and a
+ * FIFO does not block the open. Every failure is a fixed reason, so it reaches the caller as a
+ * configuration error.
  * @param path - The policy file.
  * @param ownerUid - The user that must own it.
  * @returns The file's text, or a fixed reason it cannot be used.
@@ -106,13 +134,11 @@ function readTrusted(path: string, ownerUid: number): { text: string } | { reaso
     return { reason: 'cannot be opened (missing, unreadable or a symbolic link)' };
   }
   try {
-    const reason = untrusted(fstatSync(fd), ownerUid);
-    if (reason !== undefined) return { reason };
-    const bytes = readBounded(fd);
-    if (bytes.length > MAX_POLICY_BYTES) return { reason: 'is too large' };
-    return { text: bytes.toString('utf8') };
+    return readChecked(fd, ownerUid);
+  } catch {
+    return { reason: 'cannot be read' };
   } finally {
-    closeSync(fd);
+    closeQuietly(fd);
   }
 }
 
