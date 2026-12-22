@@ -15,6 +15,8 @@ const policy: Policy = {
   caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
 };
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
+/** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
+const logger = log as never;
 
 let dir: string;
 let deps: VerifyDeps;
@@ -75,7 +77,7 @@ async function expectRefused(record: StateRecord, reason: DirectoryError['reason
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-dirs-')));
-  const audit = createAuditSink(join(dir, 'audit'), log as never);
+  const audit = createAuditSink(join(dir, 'audit'), logger);
   deps = { store: createDefinitionStore(dir, policy), installRoot: root(), audit };
 });
 afterEach(() => {

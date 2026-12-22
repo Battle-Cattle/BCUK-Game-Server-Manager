@@ -101,10 +101,22 @@ function lineage(path: string): DirectoryIdentity[] {
 }
 
 /**
- * Whether another registration claims a server's install or data directory: its recorded path, or where
- * that path leads now, is the same as, inside or around one of them, or one of them is, or is inside, the
- * directory registered there, wherever it has been moved. The working directory is inside the install
- * root, so it needs no check of its own.
+ * Whether a path, or where it leads now, is the same as, inside or around a server's directory.
+ * @param own - The server's directory.
+ * @param path - Another registration's recorded path.
+ * @returns True when they overlap.
+ */
+function pathClaims(own: DirectoryIdentity, path: string): boolean {
+  if (pathsOverlap(own.path, path)) return true;
+  const now = resolvedNow(path);
+  return now !== undefined && (pathsOverlap(own.path, now.path) || sameObject(own, now));
+}
+
+/**
+ * Whether another registration claims a server's install or data directory: by its recorded path or
+ * where that path leads now, or because the server's directory is, or is inside, the one registered
+ * there, wherever it has been moved. The working directory is inside the install root, so it needs no
+ * check of its own.
  * @param mine - The server's directories.
  * @param others - The other registrations.
  * @returns True when one of them claims a directory.
@@ -113,13 +125,6 @@ export function claimedByOther(mine: DirectorySet, others: readonly StateRecord[
   const theirs = others.flatMap(({ directories }) => [directories.install, directories.data]);
   return [mine.install, mine.data].some((own) => {
     const objects = lineage(own.path);
-    return theirs.some((recorded) => {
-      const now = resolvedNow(recorded.path);
-      return (
-        pathsOverlap(own.path, recorded.path) ||
-        (now !== undefined && (pathsOverlap(own.path, now.path) || sameObject(own, now))) ||
-        objects.some((object) => sameObject(object, recorded))
-      );
-    });
+    return theirs.some((recorded) => pathClaims(own, recorded.path) || objects.some((object) => sameObject(object, recorded)));
   });
 }
