@@ -25,7 +25,7 @@ export interface IpcOptions {
   /** The audit sink, when the handlers write to it too; one is created for `auditDir` when omitted. */
   readonly audit?: AuditSink;
   /** How many servers are registered, for `health`. */
-  readonly serverCount?: () => number;
+  readonly serverCount?: () => number | undefined;
   /** The group file, replaceable in tests. */
   readonly groupFile?: string;
 }
@@ -62,6 +62,16 @@ function send(res: ServerResponse, status: number, body: unknown): void {
  */
 function codeOf(error: unknown): ErrorCode {
   return error instanceof RefusedError ? error.code : 'internal';
+}
+
+/**
+ * The system error code of a failure, such as `EACCES`. Never the message, which can carry a path.
+ * @param error - What was thrown.
+ * @returns The code, or undefined when there is none.
+ */
+function errnoOf(error: unknown): string | undefined {
+  const errno = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof errno === 'string' && /^[A-Z0-9_]+$/u.test(errno) ? errno : undefined;
 }
 
 /** Requests whose refusal the parser path already audited, so one cut short is not audited twice. Per request, never per socket: a malformed pipelined request must not hide an earlier request's refusal. */
@@ -109,10 +119,10 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
   } catch (error) {
     const code = codeOf(error);
     // A parse-level refusal already answered and audited this request; a peer that hung up mid-body is not an internal fault.
-    if (audited.has(known) || (code === 'internal' && req.socket.destroyed)) return;
+    if (audited.has(known) || (code === 'internal' && req.socket.destroyed && !req.complete)) return;
     audit.refused({ code, status: STATUS[code], ...known });
     audited.add(known);
-    if (code === 'internal') options.log.error('request handler failed');
+    if (code === 'internal') options.log.error({ operation: known.operation, serverId: known.serverId, errno: errnoOf(error) }, 'request handler failed');
     send(res, STATUS[code], errorBody(code));
   } finally {
     // A pipelined request may already have replaced this entry; only drop our own.

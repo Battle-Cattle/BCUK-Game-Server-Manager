@@ -72,9 +72,9 @@ export interface DefinitionStore {
    */
   loadForStart(serverId: string): Promise<LoadResult>;
   /**
-   * @returns How many servers have a state file; 0 when the directory cannot be listed.
+   * @returns How many servers have a state file, or undefined when the directory cannot be listed.
    */
-  count(): number;
+  count(): number | undefined;
 }
 
 /** Room left in a state file, under what is read back, for what later updates add to it. */
@@ -227,15 +227,15 @@ async function loadDefinition(dirs: Directories, policy: Policy, serverId: strin
 /**
  * {@link DefinitionStore.count}.
  * @param dirs - The store's directories.
- * @returns The number of state files.
+ * @returns The number of state files, or undefined when they cannot be listed.
  */
-function countServers(dirs: Directories): number {
+function countServers(dirs: Directories): number | undefined {
   try {
     // Temporary files end in `.tmp`, so they are not counted.
     return readdirSync(dirs.servers).filter((name) => name.endsWith('.json') && SERVER_ID.test(name.slice(0, -5))).length;
-  } catch {
-    // None registered yet, or a state directory that `health` already reports as unavailable.
-    return 0;
+  } catch (error) {
+    // The directory is created by the first registration; anything else is a fault `health` must show.
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : undefined;
   }
 }
 

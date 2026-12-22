@@ -14,7 +14,14 @@ import { createKeyedLock } from '../src/registration/lock.ts';
 import { createDefinitionStore } from '../src/store/definitions.ts';
 
 /** Fails one kind of file system call on paths containing a fragment, while set. */
-const fault = vi.hoisted(() => ({ unlink: '', rename: '' }));
+const fault = vi.hoisted(() => ({
+  unlink: '',
+  rename: '',
+  /** Fails the directory sync after a file under `servers/` was renamed into place. */
+  serversSync: false,
+  /** Run before a launch file is renamed into place. */
+  beforeLaunchRename: undefined as (() => Promise<unknown>) | undefined,
+}));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof Fs>();
@@ -23,12 +30,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
   return {
     ...real,
+    open: async (...args: Parameters<typeof real.open>) => {
+      if (fault.serversSync && String(args[0]).endsWith('/servers')) throw Object.assign(new Error('injected'), { code: 'EIO' });
+      return real.open(...args);
+    },
     unlink: async (path: string) => {
       check(fault.unlink, path);
       return real.unlink(path);
     },
     rename: async (from: string, to: string) => {
       check(fault.rename, to);
+      if (to.includes('/launch/')) await fault.beforeLaunchRename?.();
       return real.rename(from, to);
     },
   };
@@ -123,6 +135,8 @@ beforeEach(async () => {
 afterEach(async () => {
   fault.unlink = '';
   fault.rename = '';
+  fault.serversSync = false;
+  fault.beforeLaunchRename = undefined;
   await ipc.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -137,7 +151,7 @@ describe('registerDefinition and removeDefinition', () => {
     expect(await remove()).toEqual({ status: 200, json: { accepted: true } });
     expect((await call('health', {})).json).toMatchObject({ servers: 0 });
     expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
-    const line = { source: 'supervisor', serverId: 'alpha', requestId: 'req-1', outcome: 'success', actor: { type: 'user', id: 'u1' }, details: { definitionHash: hash } };
+    const line = { source: 'supervisor', serverId: 'alpha', requestId: 'req-1', outcome: 'success', actor: { type: 'user', id: 'u1' }, details: { definitionHash: hash, role: 'admin' } };
     expect(changes()).toMatchObject([{ ...line, type: 'server.register' }, { ...line, type: 'server.remove' }]);
     expect(JSON.stringify(changes())).not.toMatch(/VALUE/);
   });
@@ -236,12 +250,64 @@ describe('registerDefinition and removeDefinition', () => {
     expect(changes()).toHaveLength(1);
   });
 
-  it('does not interleave a register and a remove of one server', async () => {
+  it('holds a remove back while a register of the same server is writing', async () => {
     await register();
-    const results = await Promise.all([register(other), remove(), register()]);
-    expect(results.map((result) => result.status)).toEqual([200, 200, 200]);
-    expect(changes().map((line) => line['type'])).toHaveLength(4);
-    expect(existsSync(stateFile())).toBe(existsSync(launchFile()));
+    const gate = Promise.withResolvers<undefined>();
+    const reached = Promise.withResolvers<undefined>();
+    fault.beforeLaunchRename = () => {
+      reached.resolve(undefined);
+      return gate.promise;
+    };
+    const registering = register(other);
+    await reached.promise;
+    const removing = remove();
+    // Long enough for an unserialised remove to have deleted the state file.
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    expect(existsSync(stateFile())).toBe(true);
+    gate.resolve(undefined);
+    expect([(await registering).status, (await removing).status]).toEqual([200, 200]);
+    expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
+  });
+
+  it('records a change that was committed although the save then failed, once', async () => {
+    await register();
+    fault.serversSync = true;
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    // The same definition again changes nothing, so a second failure adds no line.
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toMatchObject([{ outcome: 'success' }, { type: 'server.register', outcome: 'failure', details: { definitionHash: definitionHash(other) } }]);
+    expect(changes()).toHaveLength(2);
+    expect(log.error).toHaveBeenCalledWith({ operation: 'registerDefinition', serverId: 'alpha', errno: 'EIO' }, expect.any(String));
+  });
+
+  it('logs and audits a failure whose caller has already hung up', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const reached = Promise.withResolvers<undefined>();
+    fault.beforeLaunchRename = () => {
+      reached.resolve(undefined);
+      return gate.promise;
+    };
+    const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: `Bearer ${SECRET}` };
+    const sent = request({ socketPath: join(dir, 's.sock'), path: '/v1/registerDefinition', method: 'POST', headers });
+    sent.on('error', () => undefined);
+    sent.end(JSON.stringify({ serverId: 'alpha', actor, registration }));
+    await reached.promise;
+    sent.destroy();
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    fault.rename = join('servers', 'alpha.json');
+    gate.resolve(undefined);
+    await vi.waitFor(() => { expect(log.error).toHaveBeenCalledWith({ operation: 'registerDefinition', serverId: 'alpha', errno: 'EIO' }, expect.any(String)); });
+  });
+
+  it('leaves out a role the audit schema cannot carry', async () => {
+    await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'Not A Role' }, registration });
+    expect(changes()).toMatchObject([{ details: { definitionHash: definitionHash(registration) } }]);
+    expect(changes()[0]?.['details']).not.toHaveProperty('role');
+  });
+
+  it('reports degraded health when the server records cannot be listed', async () => {
+    writeFileSync(join(dir, 'servers'), 'not a directory');
+    expect((await call('health', {})).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'ok', servers: 0 });
   });
 });
 

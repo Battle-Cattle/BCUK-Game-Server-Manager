@@ -1,7 +1,7 @@
 import type { Actor, OperationName, Registration, ServerState } from '@gsm/contract';
 import { definitionHash, validateRegistration, type Policy, type StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
-import type { AuditSink } from '../ipc/audit.ts';
+import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import { StoreError, type DefinitionStore } from '../store/definitions.ts';
@@ -53,19 +53,43 @@ async function stored<T>(log: Logger, serverId: string, call: () => Promise<T>):
 }
 
 /**
- * Stores a definition unless the server's state forbids changing it.
- * @param deps - Store and logger.
- * @param serverId - The server.
+ * The audit record of a change, without its outcome.
+ * @param type - What happened.
+ * @param request - The request that did it.
+ * @param definitionHash - The definition stored or removed.
+ * @returns The record.
+ */
+function changeOf(type: 'server.register' | 'server.remove', request: RemoveRequest, definitionHash: string): Omit<ChangeRecord, 'outcome'> {
+  const { serverId, actor } = request;
+  return { type, serverId, userId: actor.userId, role: actor.role, requestId: actor.requestId, definitionHash };
+}
+
+/**
+ * Stores a definition, unless the server's state forbids changing it, and records it. A save can fail
+ * after it has already committed the new definition, and repeating it then changes nothing, so that
+ * case is recorded here.
+ * @param deps - What the operations work with.
+ * @param request - The request.
  * @param registration - The validated registration.
  * @returns The definition hash.
  * @throws {RefusedError} `conflict` for a changed definition outside `stopped` and `failed`.
  */
-async function save(deps: RegistrationDeps, serverId: string, registration: Registration): Promise<string> {
+async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, registration: Registration): Promise<string> {
+  const { serverId } = request;
+  const hash = definitionHash(registration);
   const existing: StateRecord | undefined = await stored(deps.log, serverId, () => deps.store.read(serverId));
   // An identical definition is accepted in any state: it rewrites the files, which repairs a lost launch file.
-  const changes = existing !== undefined && existing.definitionHash !== definitionHash(registration);
-  if (changes && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
-  return stored(deps.log, serverId, () => deps.store.save(serverId, registration));
+  const changes = existing?.definitionHash !== hash;
+  if (changes && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
+  try {
+    await stored(deps.log, serverId, () => deps.store.save(serverId, registration));
+  } catch (error) {
+    const committed = await deps.store.read(serverId).then((left) => left?.definitionHash === hash, () => false);
+    if (changes && committed) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
+    throw error;
+  }
+  deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'success' });
+  return hash;
 }
 
 /**
@@ -80,12 +104,8 @@ async function register(deps: RegistrationDeps, lock: KeyedLock, request: Regist
   if (request.secrets !== undefined) throw new RefusedError('not-implemented');
   const result = validateRegistration(request.registration, deps.policy);
   if (!result.ok) throw new RefusedError('refused');
-  const { serverId, actor } = request;
-  return lock(serverId, async () => {
-    const hash = await save(deps, serverId, result.registration);
-    deps.audit.changed({ type: 'server.register', serverId, userId: actor.userId, requestId: actor.requestId, definitionHash: hash, outcome: 'success' });
-    return { serverId, definitionHash: hash };
-  });
+  const { serverId } = request;
+  return lock(serverId, async () => ({ serverId, definitionHash: await saveRecorded(deps, request, result.registration) }));
 }
 
 /**
@@ -96,8 +116,8 @@ async function register(deps: RegistrationDeps, lock: KeyedLock, request: Regist
  * @param existing - The record being removed.
  */
 async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, existing: StateRecord): Promise<void> {
-  const { serverId, actor } = request;
-  const record = { type: 'server.remove', serverId, userId: actor.userId, requestId: actor.requestId, definitionHash: existing.definitionHash } as const;
+  const { serverId } = request;
+  const record = changeOf('server.remove', request, existing.definitionHash);
   try {
     await stored(deps.log, serverId, () => deps.store.remove(serverId));
   } catch (error) {

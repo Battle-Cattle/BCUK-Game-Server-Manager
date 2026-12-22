@@ -33,8 +33,8 @@ export interface HealthSources {
   readonly auditDir: string;
   /** Seconds since the server started listening. */
   readonly uptimeSeconds: () => number;
-  /** How many servers are registered. */
-  readonly serverCount: () => number;
+  /** How many servers are registered, or undefined when the records cannot be listed. */
+  readonly serverCount: () => number | undefined;
   /** Whether the last audit append failed, which directory checks cannot show. */
   readonly auditFailing: () => boolean;
 }
@@ -46,13 +46,15 @@ export interface HealthSources {
  * @returns The report; `degraded` when the state directory or the spool cannot be written.
  */
 export function healthReport(sources: HealthSources): HealthReport {
-  const stateOk = writable(sources.stateDir);
-  const spoolOk = stateOk && !sources.auditFailing() && (writable(sources.auditDir) || !pathExists(sources.auditDir));
+  const servers = sources.serverCount();
+  const dirOk = writable(sources.stateDir);
+  const stateOk = dirOk && servers !== undefined;
+  const spoolOk = dirOk && !sources.auditFailing() && (writable(sources.auditDir) || !pathExists(sources.auditDir));
   return {
     status: stateOk && spoolOk ? 'ok' : 'degraded',
     protocol: { ...PROTOCOL_VERSION },
     uptimeSeconds: sources.uptimeSeconds(),
-    servers: sources.serverCount(),
+    servers: servers ?? 0,
     stateDir: stateOk ? 'ok' : 'unavailable',
     spool: spoolOk ? 'ok' : 'unavailable',
   };

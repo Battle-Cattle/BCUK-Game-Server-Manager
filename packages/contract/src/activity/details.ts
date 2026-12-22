@@ -40,7 +40,11 @@ const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
 /** A launch-definition hash: exactly the 64 hex characters of SHA-256, which the identifier patterns above would refuse. */
 const Sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
 
-const Definition = Type.Object({ definitionHash: Sha256 }, { additionalProperties: false });
+/** The hash, and the role the actor was acting with (ADR 0002 section 7). */
+const Definition = Type.Object(
+  { definitionHash: Sha256, role: Type.Optional(Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' })) },
+  { additionalProperties: false },
+);
 
 const Empty = Type.Object({}, { additionalProperties: false });
 

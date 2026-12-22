@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { ActivityEvent, ErrorCode, OperationName } from '@gsm/contract';
 import { appendAuditLine, type Logger } from '@gsm/contract/runtime';
 
+/** A role name the audit schema can carry; any other text is left out rather than failing the line. */
+const ROLE = /^[a-z][a-z0-9_-]{0,31}$/u;
+
 /** What is known about a refused request. Fixed values, plus the server and request IDs of a validated body (schema-limited identifiers kept for attribution): never a header, path or body text. */
 interface RefusalRecord {
   readonly code: ErrorCode;
@@ -14,10 +17,11 @@ interface RefusalRecord {
 }
 
 /** A change that happened to a server's registration. */
-interface ChangeRecord {
+export interface ChangeRecord {
   readonly type: 'server.register' | 'server.remove';
   readonly serverId: string;
   readonly userId: string;
+  readonly role: string;
   readonly requestId: string;
   readonly definitionHash: string;
   /** `failure` when the change took effect although the call then failed. */
@@ -86,7 +90,7 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
         outcome: record.outcome,
         serverId: record.serverId,
         requestId: record.requestId,
-        details: { definitionHash: record.definitionHash },
+        details: { definitionHash: record.definitionHash, ...(ROLE.test(record.role) ? { role: record.role } : {}) },
       }, { type: record.type, serverId: record.serverId });
     },
     failing: () => failed,
