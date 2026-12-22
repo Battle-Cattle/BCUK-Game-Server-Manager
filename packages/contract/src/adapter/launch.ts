@@ -3,8 +3,8 @@ import Type, { type Static } from 'typebox';
 /** Upper bound for every free-text launch field, so a registration carries no unbounded string. */
 const MAX_TEXT = 1024;
 const Name = Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' });
-/** A path relative to the install root; canonicalised and checked by the holder, never a shell fragment. */
-const RelativePath = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\0]+$' });
+/** A path relative to the install root; canonicalised and checked by the holder, never a shell fragment. No line breaks. */
+const RelativePath = Type.String({ minLength: 1, maxLength: MAX_TEXT, pattern: '^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\0\\r\\n]+$' });
 /** An argument name such as `--bind`; the closed set of arguments is the adapter's. */
 const ArgumentName = Type.String({ pattern: '^-{0,2}[A-Za-z][A-Za-z0-9_-]{0,31}$' });
 const NoNul = Type.String({ pattern: '^[^\\0]*$', maxLength: MAX_TEXT });

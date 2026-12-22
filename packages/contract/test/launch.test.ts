@@ -70,6 +70,10 @@ describe('validateRegistration', () => {
     [{ workingDirectory: '../beta' }, REFUSALS.schema],
     [{ workingDirectory: '/srv' }, REFUSALS.schema],
     [{ workingDirectory: 'a\n/../../etc' }, REFUSALS.schema],
+    [{ workingDirectory: 'dir\n../x' }, REFUSALS.schema],
+    [{ workingDirectory: 'dir\r../x' }, REFUSALS.schema],
+    // A line separator is allowed in a name, but must not hide a later ".." from the check.
+    [{ workingDirectory: 'a\u2028/../etc' }, REFUSALS.schema],
     [{ preStart: { kind: 'copy-staged-files', from: 'staged/../..', to: 'live' } }, REFUSALS.schema],
     [{ preStart: { kind: 'copy-staged-files', from: 'staged', to: 'a\n/..' } }, REFUSALS.schema],
   ])('refuses %j', (change, reason) => {
