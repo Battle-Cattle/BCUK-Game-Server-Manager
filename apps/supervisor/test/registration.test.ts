@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type * as Fs from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -63,7 +63,7 @@ const policy: Policy = {
   environment: ['GREETING'],
   caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
 };
-const registration: Registration = {
+const template: Omit<Registration, 'directories'> = {
   definition: {
     executable: 'java',
     arguments: ['-jar', 'ARGUMENT-VALUE.jar'],
@@ -79,7 +79,20 @@ const registration: Registration = {
   },
   consoleFilter: { refuseInput: [], redactOutput: [] },
 };
-const other: Registration = { ...registration, definition: { ...registration.definition, arguments: ['-jar', 'other.jar'] } };
+let registration: Registration;
+let other: Registration;
+/**
+ * @returns The permitted install root of the test.
+ */
+const root = (): string => join(dir, 'games');
+const rootsOf = (name: string): Registration['directories'] => ({ install: join(root(), name), data: join(root(), name) });
+/**
+ * Makes a server's directory, with the working directory the definition names inside it.
+ * @param name - The directory's name under the install root.
+ */
+function makeInstall(name: string): void {
+  mkdirSync(join(root(), name, 'alpha'), { recursive: true });
+}
 
 let dir: string;
 let ipc: IpcServer;
@@ -131,7 +144,10 @@ function changes(): Record<string, unknown>[] {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'gsm-reg-'));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-reg-')));
+  makeInstall('a');
+  registration = { ...template, directories: rootsOf('a') };
+  other = { ...registration, definition: { ...registration.definition, arguments: ['-jar', 'other.jar'] } };
   vi.clearAllMocks();
   const auditDir = join(dir, 'audit');
   const audit = createAuditSink(auditDir, logger);
@@ -145,7 +161,7 @@ beforeEach(async () => {
     serverCount: () => store.count(),
     secret: new Secret(SECRET),
     log: logger,
-    handlers: registrationHandlers({ store, policy, audit, log: logger }),
+    handlers: registrationHandlers({ store, policy, installRoot: root(), audit, log: logger }),
   });
 });
 afterEach(async () => {
@@ -362,6 +378,126 @@ describe('registerDefinition and removeDefinition', () => {
   it('reports degraded health when the server records cannot be listed', async () => {
     writeFileSync(join(dir, 'servers'), 'not a directory');
     expect((await call('health', {})).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'ok', servers: 0 });
+  });
+});
+
+describe('registered directories (#123)', () => {
+  const at = (directories: Registration['directories']): Registration => ({ ...registration, directories });
+  const registerAs = (serverId: string, value: Registration): ReturnType<typeof call> => call('registerDefinition', { serverId, actor, registration: value });
+  const recorded = (): Record<string, { path: string; inode: string }> =>
+    (JSON.parse(readFileSync(stateFile(), 'utf8')) as { directories: Record<string, { path: string; inode: string }> }).directories;
+
+  it('records the path, device and inode of each directory', async () => {
+    expect(await register()).toMatchObject({ status: 200 });
+    const stats = statSync(join(root(), 'a'), { bigint: true });
+    expect(recorded()['install']).toEqual({ path: join(root(), 'a'), device: String(stats.dev), inode: String(stats.ino) });
+    expect(recorded()['working']).toMatchObject({ path: join(root(), 'a', 'alpha') });
+  });
+
+  it('refuses a registration without the roots', async () => {
+    expect(await call('registerDefinition', { serverId: 'alpha', actor, registration: template })).toMatchObject(refusal(400, 'bad-request'));
+  });
+
+  it('refuses a directory that is missing, a file, a link, reached through a link or outside the install root', async () => {
+    makeInstall('b');
+    symlinkSync(join(root(), 'b'), join(root(), 'link'));
+    symlinkSync(root(), join(dir, 'alias'));
+    writeFileSync(join(root(), 'file'), '');
+    mkdirSync(join(dir, 'outside', 'alpha'), { recursive: true });
+    const inside = join(root(), 'b');
+    for (const path of [join(root(), 'none'), join(root(), 'file'), join(root(), 'link'), join(dir, 'alias', 'b'), join(dir, 'outside'), root()]) {
+      expect(await register(at({ install: path, data: inside }))).toMatchObject(refusal(403, 'refused'));
+      expect(await register(at({ install: inside, data: path }))).toMatchObject(refusal(403, 'refused'));
+    }
+    expect(existsSync(stateFile())).toBe(false);
+  });
+
+  it('refuses a working directory that is a link out of the install root, and everything when the root is missing', async () => {
+    rmSync(join(root(), 'a', 'alpha'), { recursive: true });
+    mkdirSync(join(dir, 'outside'));
+    symlinkSync(join(dir, 'outside'), join(root(), 'a', 'alpha'));
+    expect(await register()).toMatchObject(refusal(403, 'refused'));
+    rmSync(root(), { recursive: true });
+    expect(await register()).toMatchObject(refusal(403, 'refused'));
+  });
+
+  it('refuses a directory equal to, inside or around one of another server', async () => {
+    makeInstall('a/nested');
+    makeInstall('b');
+    await register(at(rootsOf('a/nested')));
+    expect(await registerAs('beta', at(rootsOf('a/nested')))).toMatchObject(refusal(409, 'conflict'));
+    expect(await registerAs('beta', at(rootsOf('a')))).toMatchObject(refusal(409, 'conflict'));
+    expect(await registerAs('beta', at({ install: join(root(), 'b'), data: join(root(), 'a', 'nested', 'alpha') }))).toMatchObject(refusal(409, 'conflict'));
+    expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject({ status: 200 });
+    expect(changes()).toHaveLength(2);
+  });
+
+  it('refuses a directory that the recorded path of another server now leads to', async () => {
+    makeInstall('b');
+    await register();
+    renameSync(join(root(), 'a'), join(root(), 'moved'));
+    symlinkSync(join(root(), 'b'), join(root(), 'a'));
+    expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject(refusal(409, 'conflict'));
+  });
+
+  it('refuses the directory of another server, or one inside it, after it was renamed', async () => {
+    mkdirSync(join(root(), 'a', 'world'));
+    await register();
+    renameSync(join(root(), 'a'), join(root(), 'moved'));
+    expect(await registerAs('beta', at(rootsOf('moved')))).toMatchObject(refusal(409, 'conflict'));
+    const inside = join(root(), 'moved', 'world');
+    mkdirSync(join(inside, 'alpha'));
+    expect(await registerAs('beta', at({ install: inside, data: inside }))).toMatchObject(refusal(409, 'conflict'));
+  });
+
+  it('claims nothing while the directory of another server is not where it was recorded', async () => {
+    await register();
+    makeInstall('b');
+    renameSync(join(root(), 'a'), join(root(), 'b', 'child'));
+    expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject(refusal(409, 'conflict'));
+    expect(log.error).toHaveBeenCalledWith({ serverId: 'beta', moved: ['alpha'] }, expect.any(String));
+    expect(await remove()).toMatchObject({ status: 200 });
+    expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject({ status: 200 });
+  });
+
+  it('refuses a name that may not be UTF-8', async () => {
+    makeInstall('a\uFFFD');
+    expect(await register(at(rootsOf('a\uFFFD')))).toMatchObject(refusal(403, 'refused'));
+  });
+
+  it('lets one of two concurrent registrations claim a directory', async () => {
+    const answers = await Promise.all([registerAs('alpha', registration), registerAs('beta', registration)]);
+    expect(answers.map((answer) => answer.status).sort((a, b) => a - b)).toEqual([200, 409]);
+  });
+
+  it('claims nothing while the record of another server cannot be read', async () => {
+    mkdirSync(join(dir, 'servers'));
+    writeFileSync(join(dir, 'servers', 'beta.json'), 'not json');
+    expect(await register()).toMatchObject(refusal(409, 'conflict'));
+    expect(log.error).toHaveBeenCalledWith({ serverId: 'alpha', unreadable: ['beta'] }, expect.any(String));
+  });
+
+  it('repairs a registration that claims nothing new while the record of another server cannot be read', async () => {
+    await register();
+    writeFileSync(join(dir, 'servers', 'beta.json'), 'not json');
+    rmSync(launchFile());
+    expect(await register()).toMatchObject({ status: 200 });
+    expect(existsSync(launchFile())).toBe(true);
+  });
+
+  it('treats the same paths naming other directories as a change', async () => {
+    await register();
+    const before = recorded()['install']?.inode;
+    renameSync(join(root(), 'a'), join(root(), 'old'));
+    makeInstall('a');
+    setState('running');
+    expect(await register()).toMatchObject(refusal(409, 'conflict'));
+    expect(recorded()['install']?.inode).toBe(before);
+    setState('stopped');
+    fault.serversSync = true;
+    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    expect(recorded()['install']?.inode).not.toBe(before);
+    expect(changes()).toMatchObject([{ outcome: 'success' }, { type: 'server.register', outcome: 'failure' }]);
   });
 });
 

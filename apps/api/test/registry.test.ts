@@ -7,7 +7,7 @@ import { createConfigSchemaRegistry, type ConfigSchemaRegistry } from '../src/db
 import type { Db } from '../src/db/database.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
-import { canonicalDirectory, pathsOverlap } from '../src/registry/paths.ts';
+import { canonicalDirectory, pathsOverlap } from '@gsm/contract/runtime';
 import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer, verifyServerDirectories } from '../src/registry/registry.ts';
 import { RegistryError, type NewServer } from '../src/registry/types.ts';
 

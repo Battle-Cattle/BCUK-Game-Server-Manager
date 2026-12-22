@@ -48,7 +48,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       auditDir,
       audit,
       serverCount: () => store.count(),
-      handlers: registrationHandlers({ store, policy, audit, log }),
+      handlers: registrationHandlers({ store, policy, installRoot: config.installDir, audit, log }),
       secret: config.ipcSecret,
       log,
     });

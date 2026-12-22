@@ -98,6 +98,8 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   // The supervisor stored or removed a launch definition (#140). Only its hash is recorded, never its content.
   'server.register': Definition,
   'server.remove': Definition,
+  // A registered directory was no longer the one registered when it was about to be used (#123). No path is recorded.
+  'server.directory_refused': Type.Object({ cause: Type.Enum(['changed', 'claimed']) }, { additionalProperties: false }),
   // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the
   // path named one. It is built from these fixed values, never from the request's headers, path or body.
   'supervisor.request_refused': Type.Object(

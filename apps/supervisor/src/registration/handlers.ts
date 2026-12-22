@@ -1,19 +1,28 @@
 import type { Actor, OperationName, Registration, ServerState } from '@gsm/contract';
 import { definitionHash, validateRegistration, type Policy, type StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
+import { claimedByOther, hasMoved, identifyDirectories, sameDirectories, type DirectorySet } from '../directories/identity.ts';
 import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
-import { StoreError, type DefinitionStore } from '../store/definitions.ts';
+import { StoreError, type DefinitionEntry, type DefinitionStore } from '../store/definitions.ts';
 import { createKeyedLock, type KeyedLock } from './lock.ts';
 
 /** The states in which a definition may be changed or removed. Until #24 reports running state, only the stored one is read. */
 const CHANGEABLE: ReadonlySet<ServerState> = new Set<ServerState>(['stopped', 'failed']);
 
+/** `server` serialises calls for one server; `claim` serialises the claiming of directories across servers. */
+interface Locks {
+  readonly server: KeyedLock;
+  readonly claim: KeyedLock;
+}
+
 /** What the registration operations work with. */
 export interface RegistrationDeps {
   readonly store: DefinitionStore;
   readonly policy: Policy;
+  /** The permitted directory for installs: every registered root lies below it. */
+  readonly installRoot: string;
   readonly audit: AuditSink;
   readonly log: Logger;
 }
@@ -70,25 +79,27 @@ function changeOf(type: 'server.register' | 'server.remove', request: RemoveRequ
  * and repeating it then changes nothing, so that case is recorded here.
  * @param deps - What the operations work with.
  * @param request - The request.
- * @param registration - The validated registration.
+ * @param claimed - The validated registration and the directories it claims.
  * @returns The definition hash.
  * @throws {RefusedError} `conflict` for a changed definition outside `stopped` and `failed`.
  */
-async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, registration: Registration): Promise<string> {
+async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, claimed: DefinitionEntry): Promise<string> {
+  const { registration, directories } = claimed;
   const { serverId } = request;
   const hash = definitionHash(registration);
   const existing: StateRecord | undefined = await stored(deps.log, serverId, () => deps.store.read(serverId));
   // An identical definition is accepted in any state: it rewrites the files, which repairs a lost launch file.
-  const changes = existing?.definitionHash !== hash;
+  // The same paths naming other directories are a change.
+  const changes = existing?.definitionHash !== hash || !sameDirectories(existing.directories, directories);
   if (changes && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
   const progress = { applied: false };
   try {
-    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, () => { progress.applied = true; }));
+    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, () => { progress.applied = true; }));
   } catch (error) {
     // Rewriting files that were already whole changes nothing.
-    const wasStartable = before.ok && before.definitionHash === hash;
+    const wasStartable = before.ok && !changes;
     if (progress.applied && !wasStartable) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
     throw error;
   }
@@ -97,19 +108,56 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, regi
 }
 
 /**
+ * The directories a registration may claim. Calls must not overlap, so that two servers cannot claim
+ * one directory at once. The claim a server already holds is not checked against the others again: it is
+ * checked before every use.
+ * @param deps - What the operations work with.
+ * @param serverId - The server.
+ * @param registration - The validated registration.
+ * @returns The directories.
+ * @throws {RefusedError} `refused` for a directory that is not canonical or not permitted, `conflict` when
+ * another registration claims one, or cannot be shown not to: its record cannot be read or one of its
+ * directories has been moved.
+ */
+async function claimDirectories(deps: RegistrationDeps, serverId: string, registration: Registration): Promise<DirectorySet> {
+  const directories = identifyDirectories(registration, deps.installRoot);
+  if (directories === undefined) throw new RefusedError('refused');
+  const existing = await stored(deps.log, serverId, () => deps.store.read(serverId));
+  // Asking again for the claim it already holds grants nothing, so another server's fault does not stop the repair.
+  if (existing !== undefined && sameDirectories(existing.directories, directories)) return directories;
+  const { records, unreadable } = await deps.store.list();
+  // Its own unreadable record is left for the save, which refuses it.
+  const unknown = unreadable.filter((id) => id !== serverId);
+  if (unknown.length > 0) deps.log.error({ serverId, unreadable: unknown }, 'a stored server record cannot be used, so no directory can be claimed');
+  const others = records.filter((record) => record.serverId !== serverId);
+  // A directory that has been moved could now be inside one asked for here.
+  const moved = others.filter((record) => hasMoved(record)).map((record) => record.serverId);
+  if (moved.length > 0) deps.log.error({ serverId, moved }, 'a registered directory has been moved, so no directory can be claimed');
+  if (unknown.length > 0 || moved.length > 0 || claimedByOther(directories, others)) throw new RefusedError('conflict');
+  return directories;
+}
+
+/**
  * `registerDefinition`.
  * @param deps - What the operations work with.
- * @param lock - The per-server lock.
+ * @param locks - The per-server lock, and the one under which directories are claimed.
  * @param request - The request.
  * @returns The response.
- * @throws {RefusedError} `not-implemented` with secrets (#124), `refused` for an invalid definition, `conflict` for the state.
+ * @throws {RefusedError} `not-implemented` with secrets (#124), `refused` for an invalid definition or directory,
+ * `conflict` for the state or a directory another server claims.
  */
-async function register(deps: RegistrationDeps, lock: KeyedLock, request: RegisterRequest): Promise<{ serverId: string; definitionHash: string }> {
+async function register(deps: RegistrationDeps, locks: Locks, request: RegisterRequest): Promise<{ serverId: string; definitionHash: string }> {
   if (request.secrets !== undefined) throw new RefusedError('not-implemented');
   const result = validateRegistration(request.registration, deps.policy);
   if (!result.ok) throw new RefusedError('refused');
   const { serverId } = request;
-  return lock(serverId, async () => ({ serverId, definitionHash: await saveRecorded(deps, request, result.registration) }));
+  const { registration } = result;
+  return locks.server(serverId, () =>
+    locks.claim('directories', async () => {
+      const directories = await claimDirectories(deps, serverId, registration);
+      return { serverId, definitionHash: await saveRecorded(deps, request, { registration, directories }) };
+    }),
+  );
 }
 
 /**
@@ -161,10 +209,10 @@ async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRe
  * @returns The handlers, for the local interface.
  */
 export function registrationHandlers(deps: RegistrationDeps): Readonly<Partial<Record<OperationName, Handler>>> {
-  const lock = createKeyedLock();
+  const locks: Locks = { server: createKeyedLock(), claim: createKeyedLock() };
   // The router has checked each request against its operation's schema before a handler sees it.
   return {
-    registerDefinition: (request) => register(deps, lock, request as unknown as RegisterRequest),
-    removeDefinition: (request) => remove(deps, lock, request as unknown as RemoveRequest),
+    registerDefinition: (request) => register(deps, locks, request as unknown as RegisterRequest),
+    removeDefinition: (request) => remove(deps, locks.server, request as unknown as RemoveRequest),
   };
 }

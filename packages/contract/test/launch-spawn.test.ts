@@ -23,6 +23,7 @@ const registration: Registration = {
     probe: { kind: 'none' },
   },
   consoleFilter: { refuseInput: [], redactOutput: [] },
+  directories: { install: '/srv/gsm/servers/alpha', data: '/srv/gsm/servers/alpha' },
 };
 /**
  * The registration with part of its definition replaced.

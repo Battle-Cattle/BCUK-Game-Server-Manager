@@ -11,6 +11,7 @@ export {
   type ConfigSpec,
   type ConfigValues,
 } from './config.ts';
+export { canonicalDirectory, pathsOverlap } from './paths.ts';
 export { createLogger, type Logger } from './logger.ts';
 export { EXIT_CONFIG, startService } from './service.ts';
 export { MAX_BEARER_LENGTH, Secret, readBearerCredential, readCredential } from './secret.ts';

@@ -68,7 +68,11 @@ const registration: Registration = {
     probe: { kind: 'none' },
   },
   consoleFilter: { refuseInput: [], redactOutput: [] },
+  directories: { install: '/srv/gsm/servers/alpha', data: '/srv/gsm/servers/alpha' },
 };
+/** The store keeps what it is given; resolving the paths is the caller's part. */
+const identity = { path: '/srv/gsm/servers/alpha', device: '1', inode: '2' };
+const directories = { install: identity, data: identity, working: identity };
 const other: Registration = { ...registration, definition: { ...registration.definition, arguments: ['-jar', 'other.jar'] } };
 
 let dir: string;
@@ -93,13 +97,13 @@ describe('definition store', () => {
   it('saves both files with their modes and loads the registration for a start', async () => {
     const mask = process.umask(0o077);
     try {
-      expect(await store.save('alpha', registration)).toBe(definitionHash(registration));
+      expect(await store.save('alpha', registration, directories)).toBe(definitionHash(registration));
     } finally {
       process.umask(mask);
     }
     expect([statSync(join(dir, 'servers')).mode & 0o777, statSync(join(dir, 'launch')).mode & 0o777]).toEqual([0o700, 0o750]);
     const hash = definitionHash(registration);
-    expect(json(stateFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration, lifecycle: 'stopped' });
+    expect(json(stateFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration, lifecycle: 'stopped', directories });
     expect(json(launchFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration });
     expect(statSync(stateFile()).mode & 0o777).toBe(0o600);
     // The holder's group reads the launch file, whatever the umask is.
@@ -111,21 +115,21 @@ describe('definition store', () => {
     const changing = structuredClone(registration);
     // The directories are looked for after the records are made and before either is written.
     fault.state.onStat = () => { changing.definition.arguments.push('--late'); };
-    await store.save('alpha', changing);
+    await store.save('alpha', changing, directories);
     fault.state.onStat = undefined;
     expect(await store.loadForStart('alpha')).toMatchObject({ ok: true, registration });
   });
 
   it('keeps the lifecycle state when a definition is saved again', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     change(stateFile(), { lifecycle: 'failed' });
-    await store.save('alpha', other);
+    await store.save('alpha', other, directories);
     expect(await store.read('alpha')).toMatchObject({ lifecycle: 'failed', definitionHash: definitionHash(other) });
   });
 
   it('removes both files, and says when a server was not registered', async () => {
     expect(await store.remove('alpha')).toBe(false);
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     expect(await store.remove('alpha')).toBe(true);
     expect(await store.read('alpha')).toBeUndefined();
     expect([readdirSync(join(dir, 'servers')), readdirSync(join(dir, 'launch'))]).toEqual([[], []]);
@@ -133,7 +137,7 @@ describe('definition store', () => {
 
   it('does not start an unregistered server, even with a launch file left behind', async () => {
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'not-registered' });
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     rmSync(stateFile());
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'not-registered' });
   });
@@ -145,13 +149,13 @@ describe('definition store', () => {
     ['a changed launch hash', () => { change(launchFile(), { definitionHash: definitionHash(other) }); }],
     ['a launch file from another definition', () => { change(launchFile(), { definitionHash: definitionHash(other), registration: other }); }],
   ])('refuses %s as a mismatch', async (_name, tamper) => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     tamper();
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'mismatch' });
   });
 
   it('refuses a definition the current policy no longer allows', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     const stricter = createDefinitionStore(dir, { ...policy, runtimes: {} });
     expect(await stricter.loadForStart('alpha')).toEqual({ ok: false, reason: 'the executable is not a registered runtime' });
   });
@@ -164,11 +168,11 @@ describe('definition store', () => {
     ['an oversized file', 'corrupt', (path) => { writeFileSync(path, ' '.repeat(1024 * 1024 + 1)); }],
     ['a newer version', 'newer-version', (path) => { change(path, { schemaVersion: 2, added: 'later' }); }],
   ])('refuses %s and leaves it unchanged', async (_name, problem, damage) => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     damage(stateFile());
     const before = readFileSync(stateFile(), 'utf8');
     const launchBefore = readFileSync(launchFile(), 'utf8');
-    await expect(store.save('alpha', other)).rejects.toMatchObject({ problem });
+    await expect(store.save('alpha', other, directories)).rejects.toMatchObject({ problem });
     await expect(store.remove('alpha')).rejects.toBeInstanceOf(StoreError);
     await expect(store.read('alpha')).rejects.toBeInstanceOf(StoreError);
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: problem });
@@ -176,28 +180,28 @@ describe('definition store', () => {
   });
 
   it('refuses a damaged launch file at load and replaces it on the next save', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     writeFileSync(launchFile(), 'torn');
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'corrupt' });
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     expect(await store.loadForStart('alpha')).toMatchObject({ ok: true });
   });
 
   it('leaves a launch file from a newer version as it is', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     change(launchFile(), { schemaVersion: 2 });
     const before = readFileSync(launchFile(), 'utf8');
-    await expect(store.save('alpha', other)).rejects.toMatchObject({ problem: 'newer-version' });
+    await expect(store.save('alpha', other, directories)).rejects.toMatchObject({ problem: 'newer-version' });
     await expect(store.remove('alpha')).rejects.toMatchObject({ problem: 'newer-version' });
     expect(await store.loadForStart('alpha')).toEqual({ ok: false, reason: 'newer-version' });
     expect(readFileSync(launchFile(), 'utf8')).toBe(before);
   });
 
   it('clears the temporary files an interrupted write left, and no other server\u2019s', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     const leftovers = [`${launchFile()}.dead.tmp`, `${stateFile()}.dead.tmp`, `${launchFile('alpha-2')}.dead.tmp`];
     for (const path of leftovers) writeFileSync(path, 'partial');
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     expect(readdirSync(join(dir, 'launch')).sort()).toEqual(['alpha-2.json.dead.tmp', 'alpha.json']);
     expect(readdirSync(join(dir, 'servers'))).toEqual(['alpha.json']);
     writeFileSync(`${launchFile()}.dead.tmp`, 'partial');
@@ -206,7 +210,7 @@ describe('definition store', () => {
   });
 
   it('reports a socket at a record path as corrupt', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     const server = createServer();
     await new Promise<void>((resolve) => { server.listen(stateFile('delta'), resolve); });
     await expect(store.read('delta')).rejects.toMatchObject({ problem: 'corrupt' });
@@ -214,10 +218,10 @@ describe('definition store', () => {
   });
 
   it('refuses a registration too large to read back, changing nothing', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     // Each control character is six bytes as JSON.
     const huge = { ...registration, definition: { ...registration.definition, arguments: Array.from({ length: 171 }, () => '\u0001'.repeat(1024)) } };
-    await expect(store.save('alpha', huge)).rejects.toThrow('too large');
+    await expect(store.save('alpha', huge, directories)).rejects.toThrow('too large');
     expect(await store.loadForStart('alpha')).toMatchObject({ ok: true, registration });
   });
 
@@ -228,9 +232,9 @@ describe('definition store', () => {
       // Far enough to reach the creation of both directories.
       for (let step = 1; step <= 14; step += 1) {
         fault.state.countdown = step;
-        await store.save('alpha', registration).catch(() => undefined);
+        await store.save('alpha', registration, directories).catch(() => undefined);
         fault.state.countdown = 0;
-        await store.save('alpha', registration);
+        await store.save('alpha', registration, directories);
         expect([statSync(join(dir, 'launch')).mode & 0o777, statSync(join(dir, 'servers')).mode & 0o777]).toEqual([0o750, 0o700]);
         rmSync(join(dir, 'launch'), { recursive: true });
         rmSync(join(dir, 'servers'), { recursive: true });
@@ -241,7 +245,7 @@ describe('definition store', () => {
   });
 
   it('does not follow a symbolic link or read a directory as a record', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     mkdirSync(stateFile('beta'));
     await expect(store.read('beta')).rejects.toMatchObject({ problem: 'corrupt' });
     symlinkSync(stateFile(), stateFile('gamma'));
@@ -249,26 +253,26 @@ describe('definition store', () => {
   });
 
   it('passes on a failure to read', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     fault.state.countdown = 1;
     await expect(store.read('alpha')).rejects.toThrow('injected');
   });
 
   it.each(['', '../alpha', 'Alpha', 'a/b', 'a'.repeat(41)])('takes no server ID %j', async (id) => {
-    await expect(store.save(id, registration)).rejects.toThrow(RangeError);
+    await expect(store.save(id, registration, directories)).rejects.toThrow(RangeError);
     await expect(store.read(id)).rejects.toThrow(RangeError);
     await expect(store.remove(id)).rejects.toThrow(RangeError);
     await expect(store.loadForStart(id)).rejects.toThrow(RangeError);
   });
 
   it('leaves each file the old one or the new one whole, wherever a save is interrupted', async () => {
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     const whole = (path: string): unknown => json(path)['registration'];
     let failures = 0;
     for (let step = 1; ; step += 1) {
-      await store.save('alpha', registration);
+      await store.save('alpha', registration, directories);
       fault.state.countdown = step;
-      const saved = await store.save('alpha', other).then(
+      const saved = await store.save('alpha', other, directories).then(
         () => true,
         () => false,
       );
@@ -288,7 +292,7 @@ describe('definition store', () => {
 
   it('unregisters first when a removal is interrupted', async () => {
     for (let step = 1; ; step += 1) {
-      await store.save('alpha', registration);
+      await store.save('alpha', registration, directories);
       fault.state.countdown = step;
       const removed = await store.remove('alpha').then(
         () => true,
@@ -304,7 +308,7 @@ describe('definition store', () => {
   it('keeps the mode the installation gave an existing directory', async () => {
     mkdirSync(join(dir, 'launch'));
     chmodSync(join(dir, 'launch'), 0o2750);
-    await store.save('alpha', registration);
+    await store.save('alpha', registration, directories);
     expect(statSync(join(dir, 'launch')).mode & 0o7777).toBe(0o2750);
   });
 });

@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
+import { canonicalDirectory, pathsOverlap } from '@gsm/contract/runtime';
 import type { Db } from '../db/database.ts';
 import { ConfigSchemaError, type ConfigSchemaRegistry } from '../db/config-schemas.ts';
-import { canonicalDirectory, pathsOverlap } from './paths.ts';
 import {
   DESIRED_STATES,
   NewServerSchema,
