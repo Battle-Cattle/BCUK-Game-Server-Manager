@@ -7,6 +7,7 @@ import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createDefinitionStore } from './store/definitions.ts';
+import { createSecretStore } from './store/secrets.ts';
 
 /** The exit code when the local interface cannot start (`EX_UNAVAILABLE`). */
 const EXIT_UNAVAILABLE = 69;
@@ -48,7 +49,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       auditDir,
       audit,
       serverCount: () => store.count(),
-      handlers: registrationHandlers({ store, policy, installRoot: config.installDir, audit, log }),
+      handlers: registrationHandlers({ store, secrets: createSecretStore(config.stateDir), policy, installRoot: config.installDir, audit, log }),
       secret: config.ipcSecret,
       log,
     });

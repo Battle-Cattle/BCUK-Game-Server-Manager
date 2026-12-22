@@ -25,6 +25,17 @@ export interface ChangeRecord {
   readonly outcome: 'success' | 'failure';
 }
 
+/** A server's secrets that were set or removed. No name or value is recorded. */
+export interface SecretRecord {
+  readonly type: 'server.secret_set' | 'server.secret_removed';
+  readonly serverId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly requestId: string;
+  /** The size of the secrets, in bytes. */
+  readonly size: number;
+}
+
 /** A registered directory that was refused when it was about to be used. */
 export interface DirectoryRefusalRecord {
   readonly serverId: string;
@@ -46,6 +57,12 @@ export interface AuditSink {
    * @param record - The change.
    */
   changed(record: ChangeRecord): void;
+  /**
+   * Writes one audit line for secrets that have been set or removed. A failed write is logged and
+   * remembered, never thrown: the change stands.
+   * @param record - The change.
+   */
+  secretChanged(record: SecretRecord): void;
   /**
    * Writes one audit line for a use-time directory check that failed. A failed write is logged and
    * remembered, never thrown: the caller still gets its refusal.
@@ -74,6 +91,30 @@ function refusalEvent(record: RefusalRecord): Omit<ActivityEvent, 'id' | 'occurr
   };
 }
 
+/** Who asked for a change, and for which server. */
+interface Requested {
+  readonly serverId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly requestId: string;
+}
+
+/**
+ * The actor of a change a user asked for.
+ * @param record - The change.
+ * @returns The event's actor, server and request, and the role when it may be recorded.
+ */
+function requested(record: Requested): {
+  readonly event: Pick<ActivityEvent, 'actor' | 'serverId' | 'requestId'>;
+  readonly role: { readonly role?: string };
+} {
+  const { serverId, userId, role, requestId } = record;
+  return {
+    event: { actor: { type: 'user', id: userId }, serverId, requestId },
+    role: isRecordableRole(role) ? { role } : {},
+  };
+}
+
 /**
  * Creates the sink for an audit directory.
  * @param auditDir - The audit directory.
@@ -94,14 +135,18 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
   return {
     refused: (record) => { append(refusalEvent(record), { code: record.code }); },
     changed: (record) => {
-      append({
-        type: record.type,
-        actor: { type: 'user', id: record.userId },
-        outcome: record.outcome,
-        serverId: record.serverId,
-        requestId: record.requestId,
-        details: { definitionHash: record.definitionHash, ...(isRecordableRole(record.role) ? { role: record.role } : {}) },
-      }, { type: record.type, serverId: record.serverId });
+      const { event, role } = requested(record);
+      append(
+        { ...event, type: record.type, outcome: record.outcome, details: { definitionHash: record.definitionHash, ...role } },
+        { type: record.type, serverId: record.serverId },
+      );
+    },
+    secretChanged: (record) => {
+      const { event, role } = requested(record);
+      append(
+        { ...event, type: record.type, outcome: 'success', details: { size: record.size, ...role } },
+        { type: record.type, serverId: record.serverId },
+      );
     },
     directoryRefused: ({ serverId, cause }) => {
       append(
