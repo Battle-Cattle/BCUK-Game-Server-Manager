@@ -74,6 +74,8 @@ const other: Registration = { ...registration, definition: { ...registration.def
 let dir: string;
 let ipc: IpcServer;
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
+/** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
+const logger = log as never;
 const stateFile = (): string => join(dir, 'servers', 'alpha.json');
 const launchFile = (): string => join(dir, 'launch', 'alpha.json');
 const setState = (lifecycle: string): void => {
@@ -122,7 +124,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gsm-reg-'));
   vi.clearAllMocks();
   const auditDir = join(dir, 'audit');
-  const audit = createAuditSink(auditDir, log as never);
+  const audit = createAuditSink(auditDir, logger);
   const store = createDefinitionStore(dir, policy);
   ipc = await startIpcServer({
     socketPath: join(dir, 's.sock'),
@@ -132,8 +134,8 @@ beforeEach(async () => {
     audit,
     serverCount: () => store.count(),
     secret: new Secret(SECRET),
-    log: log as never,
-    handlers: registrationHandlers({ store, policy, audit, log: log as never }),
+    log: logger,
+    handlers: registrationHandlers({ store, policy, audit, log: logger }),
   });
 });
 afterEach(async () => {
