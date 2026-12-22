@@ -107,6 +107,116 @@ function checkForStart(state: StateRecord, launchHash: string, launch: Registrat
   return result.ok ? { ok: true, registration: result.registration, definitionHash: hash } : result;
 }
 
+/** Where the two files of each server are. */
+interface Directories {
+  readonly servers: string;
+  readonly launch: string;
+}
+
+/**
+ * A server's file in one of the directories. The ID becomes a file name, so it is checked here whatever
+ * the caller did.
+ * @param dir - The directory.
+ * @param serverId - The server.
+ * @returns The path.
+ * @throws {RangeError} When the ID is not a server ID.
+ */
+function fileIn(dir: string, serverId: string): string {
+  if (!SERVER_ID.test(serverId)) throw new RangeError('not a server ID');
+  return join(dir, `${serverId}.json`);
+}
+
+/**
+ * Reads a server's state record.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns The record, or undefined when the server is not registered.
+ * @throws {StoreError} When the file is corrupt or newer.
+ */
+async function readState(dirs: Directories, serverId: string): Promise<StateRecord | undefined> {
+  fileIn(dirs.servers, serverId);
+  const parsed = await readRecord(parseStateRecord, dirs.servers, serverId);
+  if (parsed === undefined) return undefined;
+  if (parsed.kind !== 'ok') throw new StoreError(parsed.kind);
+  return parsed.record;
+}
+
+/**
+ * The state record of a server whose files may be replaced or removed.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns The record, or undefined when the server is not registered.
+ * @throws {StoreError} When a file must be left as it is. A corrupt launch file is derived data and may be replaced.
+ */
+async function readChangeable(dirs: Directories, serverId: string): Promise<StateRecord | undefined> {
+  const existing = await readState(dirs, serverId);
+  const stored = await readRecord(parseLaunchRecord, dirs.launch, serverId);
+  if (stored?.kind === 'newer-version') throw new StoreError(stored.kind);
+  return existing;
+}
+
+/**
+ * Creates the two directories when they are missing.
+ * @param dirs - The store's directories.
+ */
+async function ensureDirectories(dirs: Directories): Promise<void> {
+  await ensureDirectory(dirs.launch, 0o750);
+  await ensureDirectory(dirs.servers, 0o700);
+}
+
+/**
+ * {@link DefinitionStore.save}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @param registration - A validated registration.
+ * @returns The definition hash.
+ */
+async function saveDefinition(dirs: Directories, serverId: string, registration: Registration): Promise<string> {
+  const existing = await readChangeable(dirs, serverId);
+  const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
+  const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
+  const stateText = JSON.stringify(state);
+  // The launch text is the shorter of the two, so this covers both.
+  if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
+  await ensureDirectories(dirs);
+  await writeFileAtomically(fileIn(dirs.launch, serverId), JSON.stringify(record), 0o640);
+  await writeFileAtomically(fileIn(dirs.servers, serverId), stateText, 0o600);
+  return record.definitionHash;
+}
+
+/**
+ * {@link DefinitionStore.remove}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns False when it was not registered.
+ */
+async function removeDefinition(dirs: Directories, serverId: string): Promise<boolean> {
+  const existing = await readChangeable(dirs, serverId);
+  await ensureDirectories(dirs);
+  await removeFile(fileIn(dirs.servers, serverId));
+  // Also clears a launch file that a stopped registration or removal left behind.
+  await removeFile(fileIn(dirs.launch, serverId));
+  return existing !== undefined;
+}
+
+/**
+ * {@link DefinitionStore.loadForStart}.
+ * @param dirs - The store's directories.
+ * @param policy - The current policy.
+ * @param serverId - The server.
+ * @returns The registration to start, or why there is none.
+ */
+async function loadDefinition(dirs: Directories, policy: Policy, serverId: string): Promise<LoadResult> {
+  fileIn(dirs.servers, serverId);
+  const state = await readRecord(parseStateRecord, dirs.servers, serverId);
+  if (state === undefined) return { ok: false, reason: 'not-registered' };
+  if (state.kind !== 'ok') return { ok: false, reason: state.kind };
+  const stored = await readRecord(parseLaunchRecord, dirs.launch, serverId);
+  if (stored === undefined) return { ok: false, reason: 'mismatch' };
+  if (stored.kind !== 'ok') return { ok: false, reason: stored.kind };
+  return checkForStart(state.record, stored.record.definitionHash, stored.record.registration, policy);
+}
+
 /**
  * Creates the store under the supervisor's state directory: `servers/` (the supervisor only) and
  * `launch/` (also read by the game user's group, which the installation gives the directory).
@@ -115,68 +225,11 @@ function checkForStart(state: StateRecord, launchHash: string, launch: Registrat
  * @returns The store.
  */
 export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
-  const servers = join(stateDir, 'servers');
-  const launch = join(stateDir, 'launch');
-  const fileIn = (dir: string, serverId: string): string => {
-    // The ID becomes a file name, so it is checked here whatever the caller did.
-    if (!SERVER_ID.test(serverId)) throw new RangeError('not a server ID');
-    return join(dir, `${serverId}.json`);
-  };
-
-  const read = async (serverId: string): Promise<StateRecord | undefined> => {
-    fileIn(servers, serverId);
-    const parsed = await readRecord(parseStateRecord, servers, serverId);
-    if (parsed === undefined) return undefined;
-    if (parsed.kind !== 'ok') throw new StoreError(parsed.kind);
-    return parsed.record;
-  };
-
-  /**
-   * The state record of a server whose files may be replaced or removed.
-   * @param serverId - The server.
-   * @returns The record, or undefined when the server is not registered.
-   * @throws {StoreError} When a file must be left as it is. A corrupt launch file is derived data and may be replaced.
-   */
-  const changeable = async (serverId: string): Promise<StateRecord | undefined> => {
-    const existing = await read(serverId);
-    const stored = await readRecord(parseLaunchRecord, launch, serverId);
-    if (stored?.kind === 'newer-version') throw new StoreError(stored.kind);
-    return existing;
-  };
-
+  const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
   return {
-    read,
-    async save(serverId, registration) {
-      const existing = await changeable(serverId);
-      const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
-      const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
-      const stateText = JSON.stringify(state);
-      // The launch text is the shorter of the two, so this covers both.
-      if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
-      await ensureDirectory(launch, 0o750);
-      await ensureDirectory(servers, 0o700);
-      await writeFileAtomically(fileIn(launch, serverId), JSON.stringify(record), 0o640);
-      await writeFileAtomically(fileIn(servers, serverId), stateText, 0o600);
-      return record.definitionHash;
-    },
-    async remove(serverId) {
-      const existing = await changeable(serverId);
-      await ensureDirectory(launch, 0o750);
-      await ensureDirectory(servers, 0o700);
-      await removeFile(fileIn(servers, serverId));
-      // Also clears a launch file that a stopped registration or removal left behind.
-      await removeFile(fileIn(launch, serverId));
-      return existing !== undefined;
-    },
-    async loadForStart(serverId) {
-      fileIn(servers, serverId);
-      const state = await readRecord(parseStateRecord, servers, serverId);
-      if (state === undefined) return { ok: false, reason: 'not-registered' };
-      if (state.kind !== 'ok') return { ok: false, reason: state.kind };
-      const stored = await readRecord(parseLaunchRecord, launch, serverId);
-      if (stored === undefined) return { ok: false, reason: 'mismatch' };
-      if (stored.kind !== 'ok') return { ok: false, reason: stored.kind };
-      return checkForStart(state.record, stored.record.definitionHash, stored.record.registration, policy);
-    },
+    save: (serverId, registration) => saveDefinition(dirs, serverId, registration),
+    read: (serverId) => readState(dirs, serverId),
+    remove: (serverId) => removeDefinition(dirs, serverId),
+    loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),
   };
 }
