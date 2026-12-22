@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, readdir, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, mkdir, open, readdir, rename, rmdir, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 /** The largest stored file that is read: far above what a request body of 64 KiB can produce. */
-const MAX_FILE_BYTES = 1024 * 1024;
+export const MAX_FILE_BYTES = 1024 * 1024;
 
 /** The set-group-ID mode bit, which `node:fs` has no constant for. */
 const SET_GROUP_ID = 0o2000;
@@ -35,18 +35,37 @@ async function syncDirectory(dir: string): Promise<void> {
 }
 
 /**
- * Creates a directory under an existing one if it is missing, with the mode asked for whatever the
- * process's umask is. An existing one keeps its owner and mode, which the installation sets.
+ * Creates a directory with exactly the mode asked for, whatever the umask is. It is prepared under
+ * another name and renamed into place, so an interruption never leaves it with the wrong mode.
+ * @param dir - The directory, which did not exist.
+ * @param mode - Its mode.
+ */
+async function createDirectory(dir: string, mode: number): Promise<void> {
+  const temporary = `${dir}.${randomUUID()}.tmp`;
+  await mkdir(temporary, { mode });
+  try {
+    // A set-group-ID bit inherited from the parent is kept.
+    await chmod(temporary, mode | ((await stat(temporary)).mode & SET_GROUP_ID));
+    await rename(temporary, dir);
+  } catch (error) {
+    await rmdir(temporary).catch(() => undefined);
+    // Another call created it first and has already put a file in it.
+    if (codeOf(error) !== 'ENOTEMPTY' && codeOf(error) !== 'EEXIST') throw error;
+  }
+}
+
+/**
+ * Creates a directory under an existing one if it is missing. An existing one keeps its owner and mode,
+ * which the installation sets.
  * @param dir - The directory.
  * @param mode - The mode of a new one.
  */
 export async function ensureDirectory(dir: string, mode: number): Promise<void> {
   try {
-    await mkdir(dir, { mode });
-    // A set-group-ID bit inherited from the parent is kept.
-    await chmod(dir, mode | ((await stat(dir)).mode & SET_GROUP_ID));
+    await stat(dir);
   } catch (error) {
-    if (codeOf(error) !== 'EEXIST') throw error;
+    if (codeOf(error) !== 'ENOENT') throw error;
+    await createDirectory(dir, mode);
   }
   // Synced even when it existed: an earlier run may have stopped between the two steps.
   await syncDirectory(dirname(dir));

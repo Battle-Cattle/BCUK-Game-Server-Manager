@@ -11,7 +11,7 @@ import {
   type Refusal,
   type StateRecord,
 } from '@gsm/contract/launch';
-import { ensureDirectory, readStoredFile, removeFile, writeFileAtomically } from './files.ts';
+import { ensureDirectory, MAX_FILE_BYTES, readStoredFile, removeFile, writeFileAtomically } from './files.ts';
 
 /** Why a stored file cannot be used. */
 export type StoreProblem = 'corrupt' | 'newer-version';
@@ -48,6 +48,7 @@ export interface DefinitionStore {
    * @param registration - A registration that passed `validateRegistration`.
    * @returns The definition hash.
    * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
+   * @throws {RangeError} When the records would be too large to read back; nothing is written.
    */
   save(serverId: string, registration: Registration): Promise<string>;
   /**
@@ -70,6 +71,9 @@ export interface DefinitionStore {
    */
   loadForStart(serverId: string): Promise<LoadResult>;
 }
+
+/** Room left in a state file, under what is read back, for what later updates add to it. */
+const MAX_SAVED_BYTES = MAX_FILE_BYTES - 64 * 1024;
 
 const SERVER_ID = new RegExp(SERVER_ID_PATTERN, 'u');
 
@@ -145,11 +149,14 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     async save(serverId, registration) {
       const existing = await changeable(serverId);
       const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
+      const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
+      const stateText = JSON.stringify(state);
+      // The launch text is the shorter of the two, so this covers both.
+      if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
       await ensureDirectory(launch, 0o750);
       await ensureDirectory(servers, 0o700);
       await writeFileAtomically(fileIn(launch, serverId), JSON.stringify(record), 0o640);
-      const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped' };
-      await writeFileAtomically(fileIn(servers, serverId), JSON.stringify(state), 0o600);
+      await writeFileAtomically(fileIn(servers, serverId), stateText, 0o600);
       return record.definitionHash;
     },
     async remove(serverId) {

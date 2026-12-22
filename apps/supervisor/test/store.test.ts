@@ -198,6 +198,32 @@ describe('definition store', () => {
     await new Promise((resolve) => { server.close(resolve); });
   });
 
+  it('refuses a registration too large to read back, changing nothing', async () => {
+    await store.save('alpha', registration);
+    // Each control character is six bytes as JSON.
+    const huge = { ...registration, definition: { ...registration.definition, arguments: Array.from({ length: 171 }, () => '\u0001'.repeat(1024)) } };
+    await expect(store.save('alpha', huge)).rejects.toThrow('too large');
+    expect(await store.loadForStart('alpha')).toMatchObject({ ok: true, registration });
+  });
+
+  it('sets the mode of a new directory even when its creation was interrupted before', async () => {
+    const mask = process.umask(0o777);
+    try {
+      // mkdir succeeds and the step after it fails.
+      for (let step = 1; step <= 8; step += 1) {
+        fault.state.countdown = step;
+        await store.save('alpha', registration).catch(() => undefined);
+        fault.state.countdown = 0;
+        await store.save('alpha', registration);
+        expect(statSync(join(dir, 'launch')).mode & 0o777).toBe(0o750);
+        rmSync(join(dir, 'launch'), { recursive: true });
+        rmSync(join(dir, 'servers'), { recursive: true });
+      }
+    } finally {
+      process.umask(mask);
+    }
+  });
+
   it('does not follow a symbolic link or read a directory as a record', async () => {
     await store.save('alpha', registration);
     mkdirSync(stateFile('beta'));
