@@ -354,7 +354,7 @@ describe('request validation', () => {
     const reply = await call('/v1/listStates');
     expect(reply.status).toBe(500);
     expect(JSON.stringify(reply.json)).not.toContain('boom');
-    expect(log.error).toHaveBeenCalledWith('request handler failed');
+    expect(log.error).toHaveBeenCalledWith(expect.objectContaining({ errno: undefined }), 'request handler failed');
   });
 
   it('runs a registered handler', async () => {

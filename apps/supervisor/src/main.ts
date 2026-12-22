@@ -2,8 +2,11 @@ import { ConfigError, createLogger, EXIT_CONFIG } from '@gsm/contract/runtime';
 import { loadPolicy } from '@gsm/contract/launch';
 import { join } from 'node:path';
 import { loadSupervisorConfig } from './config.ts';
+import { createAuditSink } from './ipc/audit.ts';
 import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
+import { registrationHandlers } from './registration/handlers.ts';
+import { createDefinitionStore } from './store/definitions.ts';
 
 /** The exit code when the local interface cannot start (`EX_UNAVAILABLE`). */
 const EXIT_UNAVAILABLE = 69;
@@ -34,13 +37,18 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
   try {
     const config = loadSupervisorConfig(env);
     const log = createLogger('gsm-supervisor', config.logLevel);
-    // Loaded now so a bad policy stops the start; the registration handlers of #140 are its first user.
-    loadPolicy(config.policyPath, policyOwner);
+    const policy = loadPolicy(config.policyPath, policyOwner);
+    const auditDir = join(config.stateDir, 'audit');
+    const audit = createAuditSink(auditDir, log);
+    const store = createDefinitionStore(config.stateDir, policy);
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
       stateDir: config.stateDir,
-      auditDir: join(config.stateDir, 'audit'),
+      auditDir,
+      audit,
+      serverCount: () => store.count(),
+      handlers: registrationHandlers({ store, policy, audit, log }),
       secret: config.ipcSecret,
       log,
     });

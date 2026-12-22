@@ -89,8 +89,9 @@ async function removeLeftovers(path: string): Promise<void> {
  * @param path - The file.
  * @param text - The new contents.
  * @param mode - The file's mode, whatever the process's umask is.
+ * @param renamed - Called once the new contents are in place, before the directory sync that can still fail.
  */
-export async function writeFileAtomically(path: string, text: string, mode: number): Promise<void> {
+export async function writeFileAtomically(path: string, text: string, mode: number, renamed?: () => void): Promise<void> {
   await removeLeftovers(path);
   const temporary = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temporary, 'wx', mode);
@@ -103,6 +104,7 @@ export async function writeFileAtomically(path: string, text: string, mode: numb
       await handle.close();
     }
     await rename(temporary, path);
+    renamed?.();
   } catch (error) {
     // Best effort: a leftover temporary file is never read, and the first failure is the one to report.
     await unlink(temporary).catch(() => undefined);
@@ -114,11 +116,13 @@ export async function writeFileAtomically(path: string, text: string, mode: numb
 /**
  * Removes a file, if it is there, and makes the removal durable.
  * @param path - The file.
+ * @param removed - Called once a file that was there is gone, before the directory sync that can still fail.
  */
-export async function removeFile(path: string): Promise<void> {
+export async function removeFile(path: string, removed?: () => void): Promise<void> {
   await removeLeftovers(path);
   try {
     await unlink(path);
+    removed?.();
   } catch (error) {
     if (codeOf(error) !== 'ENOENT') throw error;
   }

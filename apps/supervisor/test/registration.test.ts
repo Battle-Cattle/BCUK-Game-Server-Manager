@@ -1,0 +1,385 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type * as Fs from 'node:fs/promises';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isValidResponse, SERVER_STATES, type Registration } from '@gsm/contract';
+import { definitionHash, type Policy } from '@gsm/contract/launch';
+import { Secret } from '@gsm/contract/runtime';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAuditSink } from '../src/ipc/audit.ts';
+import { startIpcServer, type IpcServer } from '../src/ipc/server.ts';
+import { registrationHandlers } from '../src/registration/handlers.ts';
+import { createKeyedLock } from '../src/registration/lock.ts';
+import { createDefinitionStore } from '../src/store/definitions.ts';
+
+/** Fails one kind of file system call on paths containing a fragment, while set. */
+const fault = vi.hoisted(() => ({
+  unlink: '',
+  rename: '',
+  /** Fails the directory sync after a file under `servers/` was renamed into place. */
+  serversSync: false,
+  /** Fails the next open of a path containing this, once. */
+  openOnce: '',
+  /** After a file under `servers/` is renamed or unlinked, fails the next read of a record. */
+  unreadableAfterChange: false,
+  /** Run before a launch file is renamed into place. */
+  beforeLaunchRename: undefined as (() => Promise<unknown>) | undefined,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof Fs>();
+  const check = (fragment: string, path: unknown): void => {
+    if (fragment !== '' && String(path).includes(fragment)) throw Object.assign(new Error('injected'), { code: 'EIO' });
+  };
+  return {
+    ...real,
+    open: async (...args: Parameters<typeof real.open>) => {
+      if (fault.serversSync && String(args[0]).endsWith('/servers')) throw Object.assign(new Error('injected'), { code: 'EIO' });
+      if (fault.openOnce !== '' && String(args[0]).includes(fault.openOnce)) {
+        fault.openOnce = '';
+        throw Object.assign(new Error('injected'), { code: 'EIO' });
+      }
+      return await real.open(...args);
+    },
+    unlink: async (path: string) => {
+      check(fault.unlink, path);
+      await real.unlink(path);
+      if (fault.unreadableAfterChange && path.endsWith('/servers/alpha.json')) fault.openOnce = 'alpha.json';
+    },
+    rename: async (from: string, to: string) => {
+      check(fault.rename, to);
+      if (to.includes('/launch/')) await fault.beforeLaunchRename?.();
+      await real.rename(from, to);
+      if (fault.unreadableAfterChange && to.endsWith('/servers/alpha.json')) fault.openOnce = 'alpha.json';
+    },
+  };
+});
+
+const SECRET = 'correct-horse-battery-staple-secret';
+const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
+const policy: Policy = {
+  runtimes: { java: '/usr/bin/java' },
+  environment: ['GREETING'],
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
+};
+const registration: Registration = {
+  definition: {
+    executable: 'java',
+    arguments: ['-jar', 'ARGUMENT-VALUE.jar'],
+    workingDirectory: 'alpha',
+    environment: { GREETING: 'ENVIRONMENT-VALUE' },
+    limits: {},
+    ports: [],
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false },
+    stop: { kind: 'none' },
+    expectedRestartExitCodes: [],
+    preStart: { kind: 'none' },
+    probe: { kind: 'none' },
+  },
+  consoleFilter: { refuseInput: [], redactOutput: [] },
+};
+const other: Registration = { ...registration, definition: { ...registration.definition, arguments: ['-jar', 'other.jar'] } };
+
+let dir: string;
+let ipc: IpcServer;
+const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
+/** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
+const logger = log as never;
+const stateFile = (): string => join(dir, 'servers', 'alpha.json');
+const launchFile = (): string => join(dir, 'launch', 'alpha.json');
+const setState = (lifecycle: string): void => {
+  const record = JSON.parse(readFileSync(stateFile(), 'utf8')) as Record<string, unknown>;
+  record['lifecycle'] = lifecycle;
+  writeFileSync(stateFile(), JSON.stringify(record));
+};
+
+/**
+ * Sends one operation over the socket.
+ * @param operation - The operation name.
+ * @param body - The request body.
+ * @returns The status and parsed answer.
+ */
+async function call(operation: string, body: object): Promise<{ status: number; json: unknown }> {
+  return new Promise((resolve, reject) => {
+    const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: `Bearer ${SECRET}` };
+    const req = request({ socketPath: join(dir, 's.sock'), path: `/v1/${operation}`, method: 'POST', headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => { resolve({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); });
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+const register = (value: Registration = registration, extra: object = {}): ReturnType<typeof call> =>
+  call('registerDefinition', { serverId: 'alpha', actor, registration: value, ...extra });
+const remove = (): ReturnType<typeof call> => call('removeDefinition', { serverId: 'alpha', actor });
+const refusal = (status: number, code: string): object => ({ status, json: { error: { code } } });
+
+/**
+ * @returns The audit lines of registration changes, in order.
+ */
+function changes(): Record<string, unknown>[] {
+  const audit = join(dir, 'audit');
+  if (!existsSync(audit)) return [];
+  return readdirSync(audit)
+    .flatMap((file) => readFileSync(join(audit, file), 'utf8').split('\n').filter(Boolean))
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((line) => line['type'] !== 'supervisor.request_refused');
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'gsm-reg-'));
+  vi.clearAllMocks();
+  const auditDir = join(dir, 'audit');
+  const audit = createAuditSink(auditDir, logger);
+  const store = createDefinitionStore(dir, policy);
+  ipc = await startIpcServer({
+    socketPath: join(dir, 's.sock'),
+    socketGroup: String(process.getgid?.() ?? 0),
+    stateDir: dir,
+    auditDir,
+    audit,
+    serverCount: () => store.count(),
+    secret: new Secret(SECRET),
+    log: logger,
+    handlers: registrationHandlers({ store, policy, audit, log: logger }),
+  });
+});
+afterEach(async () => {
+  fault.unlink = '';
+  fault.rename = '';
+  fault.serversSync = false;
+  fault.openOnce = '';
+  fault.unreadableAfterChange = false;
+  fault.beforeLaunchRename = undefined;
+  await ipc.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('registerDefinition and removeDefinition', () => {
+  it('registers and removes, writing one audit line each with the hash and no definition value', async () => {
+    const hash = definitionHash(registration);
+    const registered = await register();
+    expect(registered).toEqual({ status: 200, json: { serverId: 'alpha', definitionHash: hash } });
+    expect(isValidResponse('registerDefinition', registered.json)).toBe(true);
+    expect((await call('health', {})).json).toMatchObject({ servers: 1 });
+    expect(await remove()).toEqual({ status: 200, json: { accepted: true } });
+    expect((await call('health', {})).json).toMatchObject({ servers: 0 });
+    expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
+    const line = { source: 'supervisor', serverId: 'alpha', requestId: 'req-1', outcome: 'success', actor: { type: 'user', id: 'u1' }, details: { definitionHash: hash, role: 'admin' } };
+    expect(changes()).toMatchObject([{ ...line, type: 'server.register' }, { ...line, type: 'server.remove' }]);
+    expect(JSON.stringify(changes())).not.toMatch(/VALUE/);
+  });
+
+  it('accepts an identical definition in every state, restoring the launch file, and audits it again', async () => {
+    await register();
+    let lines = 1;
+    for (const state of SERVER_STATES) {
+      lines += 1;
+      setState(state);
+      rmSync(launchFile());
+      expect(await register()).toMatchObject({ status: 200 });
+      expect(existsSync(launchFile())).toBe(true);
+      expect(readFileSync(stateFile(), 'utf8')).toContain(`"lifecycle":"${state}"`);
+    }
+    expect(changes()).toHaveLength(lines);
+  });
+
+  it.each(['unknown', 'starting', 'running', 'stopping', 'stale'])('refuses to change or remove a server that is %s', async (state) => {
+    await register();
+    setState(state);
+    const before = readFileSync(stateFile(), 'utf8');
+    expect(await register(other)).toMatchObject(refusal(409, 'conflict'));
+    expect(await remove()).toMatchObject(refusal(409, 'conflict'));
+    expect(readFileSync(stateFile(), 'utf8')).toBe(before);
+    expect(changes()).toHaveLength(1);
+  });
+
+  it.each(['stopped', 'failed'])('changes and removes a server that is %s', async (state) => {
+    await register();
+    setState(state);
+    expect(await register(other)).toMatchObject({ status: 200, json: { definitionHash: definitionHash(other) } });
+    expect(await remove()).toMatchObject({ status: 200 });
+  });
+
+  it('refuses secrets, an invalid definition and an unknown server, saving and recording nothing', async () => {
+    expect(await register(registration, { secrets: { probe: 'hunter2' } })).toMatchObject(refusal(501, 'not-implemented'));
+    expect(await register({ ...registration, definition: { ...registration.definition, executable: 'bash' } })).toMatchObject(refusal(403, 'refused'));
+    expect(await remove()).toMatchObject(refusal(404, 'unknown-server'));
+    expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
+    expect(changes()).toEqual([]);
+  });
+
+  it('accepts a probe that names a secret', async () => {
+    const probed: Registration = {
+      ...registration,
+      definition: {
+        ...registration.definition,
+        ports: [{ name: 'query', protocol: 'tcp', purpose: 'query', exposure: 'loopback', default: 25_575 }],
+        probe: { kind: 'http-json', port: 'query', request: '/players', extractor: 'number-field', requestTimeoutMs: 100, maxAgeMs: 200, cacheAllowanceMs: 0, secretId: 'probe' },
+      },
+    };
+    expect(await register(probed)).toMatchObject({ status: 200 });
+  });
+
+  it('answers conflict for a corrupt record and leaves it as it is', async () => {
+    mkdirSync(join(dir, 'servers'));
+    writeFileSync(stateFile(), 'not json');
+    expect(await register()).toMatchObject(refusal(409, 'conflict'));
+    expect(await remove()).toMatchObject(refusal(409, 'conflict'));
+    expect(readFileSync(stateFile(), 'utf8')).toBe('not json');
+    expect(log.error).toHaveBeenCalledWith({ serverId: 'alpha', problem: 'corrupt' }, expect.any(String));
+  });
+
+  it('still succeeds when the audit line cannot be written, and health says so', async () => {
+    writeFileSync(join(dir, 'audit'), 'not a directory');
+    expect(await register()).toMatchObject({ status: 200 });
+    expect(existsSync(stateFile())).toBe(true);
+    expect((await call('health', {})).json).toMatchObject({ status: 'degraded', spool: 'unavailable' });
+    expect(log.error).toHaveBeenCalledWith({ type: 'server.register', serverId: 'alpha' }, expect.any(String));
+  });
+
+  it('completes a registration on the repeat after a failed write', async () => {
+    await register();
+    fault.rename = join('servers', 'alpha.json');
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    fault.rename = '';
+    expect(await register(other)).toMatchObject({ status: 200 });
+    const hash = definitionHash(other);
+    expect([readFileSync(stateFile(), 'utf8'), readFileSync(launchFile(), 'utf8')].every((text) => text.includes(hash))).toBe(true);
+    expect(changes()).toHaveLength(2);
+  });
+
+  it('records a failed repeat only when it repaired the files', async () => {
+    await register();
+    fault.rename = join('servers', 'alpha.json');
+    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toHaveLength(1);
+    rmSync(launchFile());
+    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toMatchObject([{ outcome: 'success' }, { type: 'server.register', outcome: 'failure' }]);
+  });
+
+  it('writes and records nothing when the files cannot be read before the save', async () => {
+    await register();
+    fault.openOnce = join('launch', 'alpha.json');
+    fault.rename = join('servers', 'alpha.json');
+    const files = (): string[] => [readFileSync(stateFile(), 'utf8'), readFileSync(launchFile(), 'utf8')];
+    const before = files();
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    expect(files()).toEqual(before);
+    expect(changes()).toHaveLength(1);
+  });
+
+  it('records a change that took effect although nothing can be read afterwards', async () => {
+    await register();
+    fault.serversSync = true;
+    fault.unreadableAfterChange = true;
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    fault.openOnce = '';
+    expect(await remove()).toMatchObject(refusal(500, 'internal'));
+    expect(changes().slice(1)).toMatchObject([{ type: 'server.register', outcome: 'failure' }, { type: 'server.remove', outcome: 'failure' }]);
+  });
+
+  it('records a removal that failed after unregistering, and the repeat clears what is left', async () => {
+    await register();
+    fault.unlink = join('launch', 'alpha.json');
+    expect(await remove()).toMatchObject(refusal(500, 'internal'));
+    fault.unlink = '';
+    expect(await remove()).toMatchObject(refusal(404, 'unknown-server'));
+    expect(existsSync(launchFile())).toBe(false);
+    expect(changes()).toMatchObject([{ type: 'server.register' }, { type: 'server.remove', outcome: 'failure' }]);
+  });
+
+  it('records nothing for a removal that unregistered nothing', async () => {
+    await register();
+    fault.unlink = join('servers', 'alpha.json');
+    expect(await remove()).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toHaveLength(1);
+  });
+
+  it('holds a remove back while a register of the same server is writing', async () => {
+    await register();
+    const gate = Promise.withResolvers<undefined>();
+    const reached = Promise.withResolvers<undefined>();
+    fault.beforeLaunchRename = () => {
+      reached.resolve(undefined);
+      return gate.promise;
+    };
+    const registering = register(other);
+    await reached.promise;
+    const removing = remove();
+    // Long enough for an unserialised remove to have deleted the state file.
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    expect(existsSync(stateFile())).toBe(true);
+    gate.resolve(undefined);
+    expect([(await registering).status, (await removing).status]).toEqual([200, 200]);
+    expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
+  });
+
+  it('records a change that was committed although the save then failed, once', async () => {
+    await register();
+    fault.serversSync = true;
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    // The same definition again changes nothing, so a second failure adds no line.
+    expect(await register(other)).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toMatchObject([{ outcome: 'success' }, { type: 'server.register', outcome: 'failure', details: { definitionHash: definitionHash(other) } }]);
+    expect(changes()).toHaveLength(2);
+    expect(log.error).toHaveBeenCalledWith({ operation: 'registerDefinition', serverId: 'alpha', errno: 'EIO' }, expect.any(String));
+  });
+
+  it('logs and audits a failure whose caller has already hung up', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const reached = Promise.withResolvers<undefined>();
+    fault.beforeLaunchRename = () => {
+      reached.resolve(undefined);
+      return gate.promise;
+    };
+    const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: `Bearer ${SECRET}` };
+    const sent = request({ socketPath: join(dir, 's.sock'), path: '/v1/registerDefinition', method: 'POST', headers });
+    sent.on('error', () => undefined);
+    sent.end(JSON.stringify({ serverId: 'alpha', actor, registration }));
+    await reached.promise;
+    sent.destroy();
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    fault.rename = join('servers', 'alpha.json');
+    gate.resolve(undefined);
+    await vi.waitFor(() => { expect(log.error).toHaveBeenCalledWith({ operation: 'registerDefinition', serverId: 'alpha', errno: 'EIO' }, expect.any(String)); });
+  });
+
+  it('leaves out a role the audit schema cannot carry', async () => {
+    await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'Not A Role' }, registration });
+    // Credential-shaped: recording it would get the whole line refused.
+    await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'xoxb-1234567890' }, registration });
+    expect(changes()).toHaveLength(2);
+    expect(changes()[1]?.['details']).not.toHaveProperty('role');
+    expect(changes()[0]?.['details']).not.toHaveProperty('role');
+  });
+
+  it('reports degraded health when the server records cannot be listed', async () => {
+    writeFileSync(join(dir, 'servers'), 'not a directory');
+    expect((await call('health', {})).json).toMatchObject({ status: 'degraded', stateDir: 'unavailable', spool: 'ok', servers: 0 });
+  });
+});
+
+describe('the keyed lock', () => {
+  it('runs tasks of one key in order, other keys at once, and survives a failed task', async () => {
+    const lock = createKeyedLock();
+    const order: string[] = [];
+    const gate = Promise.withResolvers<undefined>();
+    const first = lock('a', async () => {
+      await gate.promise;
+      order.push('first');
+      throw new Error('failed task');
+    });
+    const second = lock('a', () => Promise.resolve(order.push('second')));
+    await lock('b', () => Promise.resolve(order.push('other key')));
+    gate.resolve(undefined);
+    await expect(first).rejects.toThrow('failed task');
+    await second;
+    expect(order).toEqual(['other key', 'first', 'second']);
+  });
+});

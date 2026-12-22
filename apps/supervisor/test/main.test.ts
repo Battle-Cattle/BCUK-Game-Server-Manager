@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +53,29 @@ describe('supervisor startup', () => {
     const stop = new AbortController();
     const running = run(env, stop.signal, uid);
     await vi.waitFor(() => { expect(existsSync(env.GSM_SOCKET_PATH)).toBe(true); });
+    /**
+     * Sends one operation to the running supervisor.
+     * @param operation - The operation name.
+     * @param body - The request body.
+     * @returns The status and the answer.
+     */
+    const send = (operation: string, body: object): Promise<{ status: number | undefined; json: unknown }> =>
+      new Promise((resolve, reject) => {
+        const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: 'Bearer bearer' };
+        const sent = request({ socketPath: env.GSM_SOCKET_PATH, path: `/v1/${operation}`, method: 'POST', headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => { resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); });
+        });
+        sent.on('error', reject);
+        sent.end(JSON.stringify(body));
+      });
+    // The registration handlers are wired: an unregistered server is unknown rather than not implemented.
+    expect((await send('removeDefinition', { serverId: 'alpha', actor: { userId: 'u1', role: 'admin', requestId: 'req-1' } })).status).toBe(404);
+    // And `health` counts the store's records.
+    mkdirSync(join(dir, 'servers'), { recursive: true });
+    writeFileSync(join(dir, 'servers', 'beta.json'), '{}');
+    expect((await send('health', {})).json).toMatchObject({ servers: 1 });
     stop.abort();
     expect(await running).toBe(0);
     expect(await run({ ...env, GSM_LOG_LEVEL: 'loud' }, stop.signal)).toBe(78);

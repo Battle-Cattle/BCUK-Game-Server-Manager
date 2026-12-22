@@ -37,12 +37,34 @@ const RegistryId = Type.String({ pattern: '^[a-z][a-z0-9._-]{0,63}$' });
 const DiscordId = Type.String({ pattern: '^[0-9]{5,32}$' });
 const Count = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
 
+/** A launch-definition hash: exactly the 64 hex characters of SHA-256, which the identifier patterns above would refuse. */
+const Sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
+
+/** A role name. It comes from the request, so nothing credential-shaped passes. */
+const Role = Type.String({ pattern: `^${NO_VENDOR_TOKEN}${NO_LONG_RUN}[a-z][a-z0-9_-]{0,31}$` });
+
+/** The hash, and the role the actor was acting with (ADR 0002 section 7). */
+const Definition = Type.Object(
+  { definitionHash: Sha256, role: Type.Optional(Role) },
+  { additionalProperties: false },
+);
+
 const Empty = Type.Object({}, { additionalProperties: false });
 
 /** Why a server was started, stopped or restarted. */
 const LifecycleReason = Type.Enum(['user', 'schedule', 'inactivity', 'update', 'backup', 'boot', 'crash_recovery']);
 
 const Created = Type.Object({ adapter: RegistryId, launchDefinitionId: Type.Optional(RegistryId) }, { additionalProperties: false });
+
+/**
+ * Whether a role may be recorded in an event. A recorder leaves out one that may not, since an event
+ * with it would be refused whole.
+ * @param role - The role from the request.
+ * @returns True when it may be recorded.
+ */
+export function isRecordableRole(role: string): boolean {
+  return Value.Check(Role, role);
+}
 
 /** What each event type may carry. The keys are checked against the type catalogue at compile time. */
 export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchema>> = {
@@ -73,6 +95,9 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     },
     { additionalProperties: false },
   ),
+  // The supervisor stored or removed a launch definition (#140). Only its hash is recorded, never its content.
+  'server.register': Definition,
+  'server.remove': Definition,
   // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the
   // path named one. It is built from these fixed values, never from the request's headers, path or body.
   'supervisor.request_refused': Type.Object(
