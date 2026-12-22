@@ -19,6 +19,8 @@ const fault = vi.hoisted(() => ({
   rename: '',
   /** Fails the directory sync after a file under `servers/` was renamed into place. */
   serversSync: false,
+  /** Fails the next open of a path containing this, once. */
+  openOnce: '',
   /** Run before a launch file is renamed into place. */
   beforeLaunchRename: undefined as (() => Promise<unknown>) | undefined,
 }));
@@ -32,6 +34,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...real,
     open: async (...args: Parameters<typeof real.open>) => {
       if (fault.serversSync && String(args[0]).endsWith('/servers')) throw Object.assign(new Error('injected'), { code: 'EIO' });
+      if (fault.openOnce !== '' && String(args[0]).includes(fault.openOnce)) {
+        fault.openOnce = '';
+        throw Object.assign(new Error('injected'), { code: 'EIO' });
+      }
       return await real.open(...args);
     },
     unlink: async (path: string) => {
@@ -142,6 +148,7 @@ afterEach(async () => {
   fault.unlink = '';
   fault.rename = '';
   fault.serversSync = false;
+  fault.openOnce = '';
   fault.beforeLaunchRename = undefined;
   await ipc.close();
   rmSync(dir, { recursive: true, force: true });
@@ -249,6 +256,14 @@ describe('registerDefinition and removeDefinition', () => {
     rmSync(launchFile());
     expect(await register()).toMatchObject(refusal(500, 'internal'));
     expect(changes()).toMatchObject([{ outcome: 'success' }, { type: 'server.register', outcome: 'failure' }]);
+  });
+
+  it('writes and records nothing when the files cannot be read before the save', async () => {
+    await register();
+    fault.openOnce = join('launch', 'alpha.json');
+    fault.rename = join('servers', 'alpha.json');
+    expect(await register()).toMatchObject(refusal(500, 'internal'));
+    expect(changes()).toHaveLength(1);
   });
 
   it('records a removal that failed after unregistering, and the repeat clears what is left', async () => {

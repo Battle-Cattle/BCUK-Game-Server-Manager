@@ -65,16 +65,6 @@ function changeOf(type: 'server.register' | 'server.remove', request: RemoveRequ
 }
 
 /**
- * The definition a start would use.
- * @param store - The store.
- * @param serverId - The server.
- * @returns Its hash, or undefined when there is none or the files cannot be read.
- */
-function startableHash(store: DefinitionStore, serverId: string): Promise<string | undefined> {
-  return store.loadForStart(serverId).then((loaded) => (loaded.ok ? loaded.definitionHash : undefined), () => undefined);
-}
-
-/**
  * Stores a definition, unless the server's state forbids changing it, and records it. A save can fail
  * after it has already taken effect (committed a new definition, or repaired the files of the same one),
  * and repeating it then changes nothing, so that case is recorded here.
@@ -91,11 +81,13 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, regi
   // An identical definition is accepted in any state: it rewrites the files, which repairs a lost launch file.
   const changes = existing?.definitionHash !== hash;
   if (changes && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
-  const before = await startableHash(deps.store, serverId);
+  // The definition a start would use now. If this cannot be read, the call fails before writing anything.
+  const before = await deps.store.loadForStart(serverId);
   try {
     await stored(deps.log, serverId, () => deps.store.save(serverId, registration));
   } catch (error) {
-    const tookEffect = before !== hash && (await startableHash(deps.store, serverId)) === hash;
+    const wasStartable = before.ok && before.definitionHash === hash;
+    const tookEffect = !wasStartable && (await deps.store.loadForStart(serverId).then((left) => left.ok && left.definitionHash === hash, () => false));
     if (tookEffect) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
     throw error;
   }
