@@ -598,6 +598,26 @@ describe('secrets', () => {
     expect(existsSync(secretFile())).toBe(false);
   });
 
+  it('leaves the stored secret as it is when the save is refused', async () => {
+    await send(PLANTED);
+    writeFileSync(launchFile(), JSON.stringify({ schemaVersion: 2 }));
+    expect(await send('replacement')).toMatchObject(refusal(409, 'conflict'));
+    expect(kept()).toEqual({ probe: PLANTED });
+    expect(secretLines()).toHaveLength(1);
+  });
+
+  it('does not keep a leftover secret when the new registration fails after committing', async () => {
+    await send(PLANTED);
+    fault.unlink = join('secrets', 'alpha');
+    await remove();
+    fault.unlink = '';
+    fault.serversSync = true;
+    expect(await register(probed('probe'))).toMatchObject(refusal(500, 'internal'));
+    fault.serversSync = false;
+    expect(await register(probed('probe'))).toMatchObject({ status: 200 });
+    expect(existsSync(secretFile())).toBe(false);
+  });
+
   it('leaves no partial file when the write fails, and saves no definition', async () => {
     fault.rename = join('secrets', 'alpha');
     expect(await send(PLANTED)).toMatchObject(refusal(500, 'internal'));

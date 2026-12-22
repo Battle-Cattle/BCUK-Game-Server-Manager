@@ -122,10 +122,14 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   }
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
-  await storeSecrets(deps, request, secrets);
+  const beforeWrite = async (): Promise<void> => {
+    // A file left by an earlier registration of this ID must not become this one's.
+    if (existing === undefined) await clearSecrets(deps, request);
+    await storeSecrets(deps, request, secrets);
+  };
   const progress = { applied: false };
   try {
-    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, () => { progress.applied = true; }));
+    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, { beforeWrite, applied: () => { progress.applied = true; } }));
   } catch (error) {
     // Rewriting files that were already whole changes nothing.
     const wasStartable = before.ok && !changes;
