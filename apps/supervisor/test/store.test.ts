@@ -29,7 +29,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     };
   return {
     ...real,
-    stat: async (path: string) => {
+    stat: (path: string) => {
       fault.state.onStat?.();
       return real.stat(path);
     },
