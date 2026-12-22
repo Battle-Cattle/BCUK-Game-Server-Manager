@@ -128,3 +128,17 @@ export function claimedByOther(mine: DirectorySet, others: readonly StateRecord[
     return theirs.some((recorded) => pathClaims(own, recorded.path) || objects.some((object) => sameObject(object, recorded)));
   });
 }
+
+/**
+ * Whether a registration's install or data directory is no longer at its recorded path. It may have been
+ * moved anywhere, including inside a directory another server asks for, which no check of that
+ * directory's own path or parents would show.
+ * @param record - A registration.
+ * @returns True when a directory is missing from its path or another object is there.
+ */
+export function hasMoved({ directories }: StateRecord): boolean {
+  return [directories.install, directories.data].some((recorded) => {
+    const there = identityAt(recorded.path);
+    return there === undefined || !sameObject(there, recorded);
+  });
+}

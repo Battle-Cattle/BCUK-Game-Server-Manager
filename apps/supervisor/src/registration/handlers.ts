@@ -1,7 +1,7 @@
 import type { Actor, OperationName, Registration, ServerState } from '@gsm/contract';
 import { definitionHash, validateRegistration, type Policy, type StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
-import { claimedByOther, identifyDirectories, sameDirectories, type DirectorySet } from '../directories/identity.ts';
+import { claimedByOther, hasMoved, identifyDirectories, sameDirectories, type DirectorySet } from '../directories/identity.ts';
 import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
@@ -115,7 +115,8 @@ async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, clai
  * @param registration - The validated registration.
  * @returns The directories.
  * @throws {RefusedError} `refused` for a directory that is not canonical or not permitted, `conflict` when
- * another registration claims one, or cannot be read to show that it does not.
+ * another registration claims one, or cannot be shown not to: its record cannot be read or one of its
+ * directories has been moved.
  */
 async function claimDirectories(deps: RegistrationDeps, serverId: string, registration: Registration): Promise<DirectorySet> {
   const directories = identifyDirectories(registration, deps.installRoot);
@@ -125,7 +126,10 @@ async function claimDirectories(deps: RegistrationDeps, serverId: string, regist
   const unknown = unreadable.filter((id) => id !== serverId);
   if (unknown.length > 0) deps.log.error({ serverId, unreadable: unknown }, 'a stored server record cannot be used, so no directory can be claimed');
   const others = records.filter((record) => record.serverId !== serverId);
-  if (unknown.length > 0 || claimedByOther(directories, others)) throw new RefusedError('conflict');
+  // A directory that has been moved could now be inside one asked for here.
+  const moved = others.filter((record) => hasMoved(record)).map((record) => record.serverId);
+  if (moved.length > 0) deps.log.error({ serverId, moved }, 'a registered directory has been moved, so no directory can be claimed');
+  if (unknown.length > 0 || moved.length > 0 || claimedByOther(directories, others)) throw new RefusedError('conflict');
   return directories;
 }
 

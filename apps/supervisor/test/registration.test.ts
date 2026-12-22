@@ -450,6 +450,16 @@ describe('registered directories (#123)', () => {
     expect(await registerAs('beta', at({ install: inside, data: inside }))).toMatchObject(refusal(409, 'conflict'));
   });
 
+  it('claims nothing while the directory of another server is not where it was recorded', async () => {
+    await register();
+    makeInstall('b');
+    renameSync(join(root(), 'a'), join(root(), 'b', 'child'));
+    expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject(refusal(409, 'conflict'));
+    expect(log.error).toHaveBeenCalledWith({ serverId: 'beta', moved: ['alpha'] }, expect.any(String));
+    expect(await remove()).toMatchObject({ status: 200 });
+    expect(await registerAs('beta', at(rootsOf('b')))).toMatchObject({ status: 200 });
+  });
+
   it('refuses a name that may not be UTF-8', async () => {
     makeInstall('a\uFFFD');
     expect(await register(at(rootsOf('a\uFFFD')))).toMatchObject(refusal(403, 'refused'));
