@@ -35,6 +35,8 @@ export interface Session {
   /** Counts the times the supervisor may have changed. */
   peer: number;
   state: ConnectionState;
+  /** Another major was seen and no compatible answer since. A failed probe does not lift it. */
+  incompatible: boolean;
   /** The version the supervisor last reported; unset after any sign that it may have changed. */
   version: ProtocolVersion | undefined;
   /** The uptime the last `health` answer reported: a smaller one shows a restart. */
@@ -49,6 +51,8 @@ export interface Session {
  * @param state - The new state.
  */
 function move(session: Session, state: ConnectionState): void {
+  if (state === 'refused-version') session.incompatible = true;
+  else if (state === 'connected') session.incompatible = false;
   if (session.state === state) return;
   session.state = state;
   session.options.log.info({ connection: state }, 'supervisor connection changed');

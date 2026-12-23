@@ -317,6 +317,7 @@ describe('supervisor client', () => {
 
   it('offers health again once a probe succeeds', async () => {
     const api = client();
+    await api.health();
     healthReply = { status: 501, body: failure('not-implemented') };
     await api.health();
     expect(api.offers('health')).toBe(false);
@@ -325,7 +326,10 @@ describe('supervisor client', () => {
     expect(api.offers('health')).toBe(true);
   });
 
-  it('does not send once a later probe has shown another major', async () => {
+  it.each([
+    ['', undefined],
+    [', even after a failed probe', { status: 401, body: failure('unauthorized') }],
+  ])('does not send once a later probe has shown another major%s', async (_case, failed) => {
     let release = (): void => {};
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -338,9 +342,16 @@ describe('supervisor client', () => {
     });
     healthReply = { status: 200, body: health(2) };
     await api.health();
+    if (failed !== undefined) {
+      healthReply = failed;
+      await api.health();
+    }
     release();
     expect(await pending).toEqual({ ok: false, problem: 'unsupported-version' });
+    expect(api.offers('removeDefinition')).toBe(false);
     expect(paths()).not.toContain('/v1/removeDefinition');
+    healthReply = undefined;
+    expect(await api.call('removeDefinition', onServer)).toMatchObject({ ok: true });
   });
 
   it.each([{ retries: Infinity }, { retries: -1 }, { retryDelayMs: 0.5 }, { timeoutMs: 0 }])('refuses the limit %o', (extra) => {

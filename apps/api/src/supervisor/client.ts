@@ -104,7 +104,7 @@ async function attempt(session: Session, name: CallableOperation, request: Reado
     // Taken from the answer: a concurrent failure may already have cleared the session's.
     version = (health.value as HealthReport).protocol;
     // A later probe may meanwhile have shown a supervisor this client must not send to.
-    if (session.state === 'refused-version') return { ok: false, problem: 'unsupported-version' };
+    if (session.incompatible) return { ok: false, problem: 'unsupported-version' };
   }
   const { isAvailable = isOperationAvailable, fieldMinors = FIELD_MINORS } = session.options;
   if (!isAvailable(name, version)) return { ok: false, problem: 'unavailable' };
@@ -168,11 +168,11 @@ export function createSupervisorClient(options: SupervisorClientOptions): Superv
     retries: whole('retries', retries, 0, Number.MAX_SAFE_INTEGER),
     retryDelayMs: whole('retryDelayMs', retryDelayMs, 0, MAX_TIMER_MS),
   };
-  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', version: undefined, uptimeSeconds: 0, missing: new Set() };
+  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', incompatible: false, version: undefined, uptimeSeconds: 0, missing: new Set() };
   const { isAvailable = isOperationAvailable } = options;
   return {
     call: (name, request) => call(session, name, request),
-    offers: (name) => session.state !== 'refused-version' && !session.missing.has(name) && (session.version === undefined || isAvailable(name, session.version)),
+    offers: (name) => !session.incompatible && !session.missing.has(name) && (session.version === undefined || isAvailable(name, session.version)),
     health: async () => {
       const result = await call(session, 'health', {});
       if (result.ok) return { connection: session.state, report: result.value as HealthReport };
