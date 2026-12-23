@@ -295,6 +295,10 @@ describe('supervisor client', () => {
     loop.loop = loop;
     expect(await api.call('removeDefinition', loop)).toEqual({ ok: false, problem: 'invalid-request' });
     expect(paths()).toEqual(['/v1/health']);
+    // Nothing was sent, so the connection and the version are still known.
+    await api.call('removeDefinition', onServer);
+    expect(paths()).toEqual(['/v1/health', '/v1/removeDefinition']);
+    expect(log.info).toHaveBeenCalledTimes(1);
   });
 
   it.each([{ retries: Infinity }, { retries: -1 }, { retryDelayMs: 0.5 }, { timeoutMs: 0 }])('refuses the limit %o', (extra) => {

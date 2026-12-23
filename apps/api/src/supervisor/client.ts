@@ -173,7 +173,8 @@ function noteSupport(session: Session, name: OperationName, result: CallResult):
  */
 function note(session: Session, name: OperationName, result: CallResult): void {
   noteSupport(session, name, result);
-  if (result.ok || result.problem === 'unavailable') return;
+  // A request that could not be written never left, so it says nothing about the supervisor.
+  if (result.ok || result.problem === 'unavailable' || result.problem === 'invalid-request') return;
   if (result.problem === 'refused') {
     noteRefusal(session, result.code);
   } else {
