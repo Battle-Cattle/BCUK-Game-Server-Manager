@@ -17,6 +17,8 @@ let seen: { readonly path: string; readonly body: Record<string, unknown> }[];
 /** How it answers anything but `health`; `undefined` leaves the request unanswered. */
 let answer: (path: string) => { status: number; body: unknown } | undefined;
 let major: number;
+/** Fields added to the `health` answer. */
+let healthExtra: object;
 let dir: string;
 let server: Server;
 
@@ -35,7 +37,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   for await (const chunk of request as AsyncIterable<Buffer>) chunks.push(chunk);
   const path = request.url ?? '';
   seen.push({ path, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> });
-  const reply = path === '/v1/health' ? { status: 200, body: health(major) } : answer(path);
+  const reply = path === '/v1/health' ? { status: 200, body: { ...health(major), ...healthExtra } } : answer(path);
   if (reply === undefined) return;
   response.writeHead(reply.status).end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body));
 }
@@ -53,6 +55,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gsm-client-'));
   seen = [];
   major = 1;
+  healthExtra = {};
   answer = () => ({ status: 200, body: { accepted: true } });
   vi.clearAllMocks();
   await listen();
@@ -94,6 +97,7 @@ describe('supervisor client', () => {
     const api = client();
     expect(await api.call('start', onServer)).toEqual({ ok: false, problem: 'unsupported-version' });
     expect(await api.health()).toEqual({ connection: 'refused-version' });
+    expect(api.offers('start')).toBe(false);
     expect(paths()).toEqual(['/v1/health', '/v1/health']);
   });
 
@@ -116,14 +120,47 @@ describe('supervisor client', () => {
     expect(seen[1]?.body).toEqual(onServer);
   });
 
-  it('shows a not-implemented operation as unavailable until the version is read again', async () => {
+  it('shows a not-implemented operation as unavailable until the supervisor may have changed', async () => {
     answer = () => ({ status: 501, body: failure('not-implemented') });
     const api = client();
     expect(await api.call('getState', { serverId: 'alpha' })).toEqual({ ok: false, problem: 'unavailable' });
     expect(paths()).toEqual(['/v1/health', '/v1/getState']);
     expect(api.offers('getState')).toBe(false);
     await api.health();
+    expect(api.offers('getState')).toBe(false);
+    healthExtra = { uptimeSeconds: 0 };
+    await api.health();
     expect(api.offers('getState')).toBe(true);
+  });
+
+  it('forgets a not-implemented operation after the connection is lost', async () => {
+    answer = () => ({ status: 501, body: failure('not-implemented') });
+    const api = client();
+    await api.call('getState', { serverId: 'alpha' });
+    await close();
+    await api.health();
+    await listen();
+    await api.health();
+    expect(api.offers('getState')).toBe(true);
+  });
+
+  it('ignores response fields a newer minor added', async () => {
+    healthExtra = { added: true };
+    answer = () => ({ status: 200, body: { accepted: true, added: 1 } });
+    const api = client();
+    expect(await api.health()).toEqual({ connection: 'connected', report: health() });
+    expect(await api.call('removeDefinition', onServer)).toEqual({ ok: true, value: { accepted: true } });
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, 2 ** 31])('refuses a timeout of %s', (timeoutMs) => {
+    expect(() => client({ timeoutMs })).toThrow(RangeError);
+  });
+
+  it('reports a protocol upgrade as an invalid response', async () => {
+    await close();
+    server = createServer((request) => request.socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n'));
+    await new Promise<void>((resolve) => server.listen(socket(), resolve));
+    expect(await client({ timeoutMs: 1000 }).call('start', onServer)).toEqual({ ok: false, problem: 'invalid-response' });
   });
 
   it.each(['start', 'gracefulStop', 'restart', 'removeDefinition'] as const)('never sends %s again', async (name) => {

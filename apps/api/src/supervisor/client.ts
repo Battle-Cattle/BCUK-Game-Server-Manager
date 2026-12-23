@@ -5,6 +5,7 @@ import {
   formatProtocol,
   isOperationAvailable,
   isValidResponse,
+  OPERATIONS,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   stripNewerFields,
@@ -23,6 +24,10 @@ type CallableOperation = Exclude<OperationName, 'streamEvents' | 'streamConsole'
 
 /** Reads that change nothing, so sending one again is safe. Nothing else is ever retried. */
 const RETRIED: ReadonlySet<OperationName> = new Set(['health', 'getState', 'listStates', 'getInactivityState', 'getJob']);
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+/** The longest delay a Node timer holds. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /** What the client knows about the supervisor. */
 type ConnectionState = 'disconnected' | 'connected' | 'reconnecting' | 'refused-version';
@@ -85,7 +90,9 @@ interface Session {
   state: ConnectionState;
   /** The version the supervisor last reported; unset after any sign that it may have changed. */
   version: ProtocolVersion | undefined;
-  /** Operations answered `not-implemented` since the version was last read. */
+  /** The uptime the last `health` answer reported: a smaller one shows a restart. */
+  uptimeSeconds: number;
+  /** Operations answered `not-implemented` by the supervisor as it is now known. */
   readonly missing: Set<OperationName>;
 }
 
@@ -142,7 +149,7 @@ function lost(session: Session, problem: TransportProblem): CallResult {
  * @returns The answer.
  */
 async function send(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
-  const { socketPath, secret, timeoutMs = 10_000 } = session.options;
+  const { socketPath, secret, timeoutMs = DEFAULT_TIMEOUT_MS } = session.options;
   const headers = {
     authorization: `Bearer ${secret.reveal()}`,
     'content-type': 'application/json',
@@ -150,7 +157,11 @@ async function send(session: Session, name: CallableOperation, request: Readonly
   };
   const answer = await exchange({ socketPath, path: `/v1/${name}`, headers, body: JSON.stringify(request), timeoutMs });
   if ('problem' in answer) return lost(session, answer.problem);
-  if (answer.status === 200 && isValidResponse(name, answer.body)) return { ok: true, value: answer.body };
+  if (answer.status === 200) {
+    // A newer minor may add response fields (ADR 0002 section 7): drop those this contract does not know.
+    const value = Value.Clean(OPERATIONS[name].response, answer.body);
+    if (isValidResponse(name, value)) return { ok: true, value };
+  }
   if (answer.status !== 200 && Value.Check(ErrorResponseSchema, answer.body)) return refusal(session, name, answer.body.error.code);
   return lost(session, 'invalid-response');
 }
@@ -163,8 +174,11 @@ async function send(session: Session, name: CallableOperation, request: Readonly
 async function probe(session: Session): Promise<CallResult> {
   const result = await send(session, 'health', {});
   if (!result.ok) return result;
-  const { protocol } = result.value as HealthReport;
-  session.missing.clear();
+  const { protocol, uptimeSeconds } = result.value as HealthReport;
+  // `health` does not say which operations are implemented, so forget them only when the supervisor may have changed.
+  const unchanged = session.version?.minor === protocol.minor && uptimeSeconds >= session.uptimeSeconds;
+  if (!unchanged) session.missing.clear();
+  session.uptimeSeconds = uptimeSeconds;
   if (protocol.major !== PROTOCOL_VERSION.major) {
     session.version = undefined;
     move(session, 'refused-version');
@@ -229,13 +243,16 @@ async function call(session: Session, name: CallableOperation, request: Readonly
  * A client for the supervisor's Unix socket. It connects when first used.
  * @param options - The socket, the bearer secret, the logger and the limits.
  * @returns The client.
+ * @throws {RangeError} When `timeoutMs` is not a whole number of milliseconds a timer can hold.
  */
 export function createSupervisorClient(options: SupervisorClientOptions): SupervisorClient {
-  const session: Session = { options, state: 'disconnected', version: undefined, missing: new Set() };
+  const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS) throw new RangeError('timeoutMs is out of range');
+  const session: Session = { options, state: 'disconnected', version: undefined, uptimeSeconds: 0, missing: new Set() };
   const { isAvailable = isOperationAvailable } = options;
   return {
     call: (name, request) => call(session, name, request),
-    offers: (name) => !session.missing.has(name) && (session.version === undefined || isAvailable(name, session.version)),
+    offers: (name) => session.state !== 'refused-version' && !session.missing.has(name) && (session.version === undefined || isAvailable(name, session.version)),
     health: async () => {
       const result = await call(session, 'health', {});
       return result.ok ? { connection: session.state, report: result.value as HealthReport } : { connection: session.state };

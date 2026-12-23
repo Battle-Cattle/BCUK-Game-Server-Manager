@@ -51,6 +51,11 @@ export function exchange(outgoing: Outgoing): Promise<Exchange> {
         resolve(failed('invalid-response'));
       });
     });
+    // Without this, a `101` answer ends the request with neither a response nor an error.
+    request.on('upgrade', (_response, socket) => {
+      socket.destroy();
+      resolve({ problem: 'invalid-response' });
+    });
     request.on('error', () => {
       resolve(failed('unreachable'));
     });
