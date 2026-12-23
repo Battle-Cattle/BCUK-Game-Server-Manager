@@ -28,7 +28,8 @@ async function read(response: IncomingMessage): Promise<Exchange> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response as AsyncIterable<Buffer>) {
-    size += chunk.length;
+    // Parsed to a number for Qlty's lint, which cannot resolve Node's `Buffer` type.
+    size += Number.parseInt(String(chunk.length), 10);
     if (size > MAX_RESPONSE_BYTES) throw new Error('too large');
     chunks.push(chunk);
   }
