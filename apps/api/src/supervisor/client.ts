@@ -83,7 +83,7 @@ async function probe(session: Session): Promise<CallResult> {
   const report = result.value as HealthReport;
   if (latest) {
     noteSupport(session, 'health', result, sent);
-    learn(session, report);
+    learn(session, report, sent);
   }
   return report.protocol.major === PROTOCOL_VERSION.major ? result : { ok: false, problem: 'unsupported-version' };
 }
@@ -101,8 +101,8 @@ async function attempt(session: Session, name: CallableOperation, request: Reado
   if (version === undefined) {
     const health = await probe(session);
     if (!health.ok) return health;
-    // Taken from the answer: a concurrent failure may already have cleared the session's.
-    version = (health.value as HealthReport).protocol;
+    // A later probe's report stands; this one's is for when a concurrent failure has cleared it.
+    version = session.version ?? (health.value as HealthReport).protocol;
     // A later probe may meanwhile have shown a supervisor this client must not send to.
     if (session.incompatible) return { ok: false, problem: 'unsupported-version' };
   }
@@ -168,7 +168,7 @@ export function createSupervisorClient(options: SupervisorClientOptions): Superv
     retries: whole('retries', retries, 0, Number.MAX_SAFE_INTEGER),
     retryDelayMs: whole('retryDelayMs', retryDelayMs, 0, MAX_TIMER_MS),
   };
-  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', incompatible: false, version: undefined, uptimeSeconds: 0, missing: new Set(), answered: new Map() };
+  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', incompatible: false, judged: 0, version: undefined, uptimeSeconds: 0, missing: new Set(), answered: new Map() };
   const { isAvailable = isOperationAvailable } = options;
   return {
     call: (name, request) => call(session, name, request),

@@ -347,6 +347,62 @@ describe('supervisor client', () => {
     expect(api.offers('removeDefinition')).toBe(true);
   });
 
+  it('goes by a later probe for the minor when its own is overtaken', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    healthReply = { status: 200, body: { ...health(), protocol: { major: 1, minor: 1 } }, after: held };
+    const api = client({ fieldMinors: { start: { applyUpdate: 1 } } });
+    const pending = api.call('start', { ...onServer, applyUpdate: true });
+    await vi.waitFor(() => {
+      expect(paths()).toContain('/v1/health');
+    });
+    healthReply = undefined;
+    await api.health();
+    release();
+    await pending;
+    expect(seen.at(-1)).toEqual({ path: '/v1/start', body: onServer });
+  });
+
+  it('ignores a version refusal to a request sent before one that succeeded', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const api = client();
+    await api.health();
+    answer = () => ({ status: 400, body: failure('unsupported-version'), after: held });
+    const first = api.call('removeDefinition', onServer);
+    await vi.waitFor(() => {
+      expect(paths()).toContain('/v1/removeDefinition');
+    });
+    answer = () => ({ status: 200, body: { accepted: true } });
+    await api.call('removeDefinition', onServer);
+    release();
+    expect(await first).toEqual({ ok: false, problem: 'unsupported-version' });
+    expect(api.offers('removeDefinition')).toBe(true);
+  });
+
+  it('keeps a version refusal that a probe sent earlier answers after', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const api = client();
+    await api.health();
+    healthReply = { status: 200, body: health(), after: held };
+    const probed = api.health();
+    await vi.waitFor(() => {
+      expect(paths()).toHaveLength(2);
+    });
+    answer = () => ({ status: 400, body: failure('unsupported-version') });
+    await api.call('removeDefinition', onServer);
+    release();
+    expect(await probed).toMatchObject({ connection: 'refused-version' });
+    expect(api.offers('removeDefinition')).toBe(false);
+  });
+
   it('offers health again once a probe succeeds', async () => {
     const api = client();
     await api.health();

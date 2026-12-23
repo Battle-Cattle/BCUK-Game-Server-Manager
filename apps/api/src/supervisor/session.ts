@@ -37,6 +37,8 @@ export interface Session {
   state: ConnectionState;
   /** Another major was seen and no compatible answer since. A failed probe does not lift it. */
   incompatible: boolean;
+  /** The latest request sent whose answer showed whether the majors match; an earlier one cannot overrule it. */
+  judged: number;
   /** The version the supervisor last reported; unset after any sign that it may have changed. */
   version: ProtocolVersion | undefined;
   /** The uptime the last `health` answer reported: a smaller one shows a restart. */
@@ -58,6 +60,18 @@ function move(session: Session, state: ConnectionState): void {
   if (session.state === state) return;
   session.state = state;
   session.options.log.info({ connection: state }, 'supervisor connection changed');
+}
+
+/**
+ * Takes an answer's say on whether the majors match, unless a request sent later has already had its say.
+ * @param session - The client's memory.
+ * @param sent - The number of the request answered.
+ * @returns True when this answer's say stands.
+ */
+function judge(session: Session, sent: number): boolean {
+  if (sent < session.judged) return false;
+  session.judged = sent;
+  return true;
 }
 
 /**
@@ -97,13 +111,15 @@ export function noteSupport(session: Session, name: OperationName, result: CallR
 export function note(session: Session, name: OperationName, result: CallResult, sent: number): void {
   noteSupport(session, name, result, sent);
   // A request that could not be written never left, so it says nothing about the supervisor.
+  if (result.ok) judge(session, sent);
   if (result.ok || result.problem === 'unavailable' || result.problem === 'invalid-request') return;
   if (result.problem === 'refused') {
     noteRefusal(session, result.code);
   } else {
     session.version = undefined;
-    if (result.problem === 'unsupported-version') move(session, 'refused-version');
-    else if (session.state !== 'disconnected') move(session, 'reconnecting');
+    if (result.problem === 'unsupported-version') {
+      if (judge(session, sent)) move(session, 'refused-version');
+    } else if (session.state !== 'disconnected') move(session, 'reconnecting');
   }
 }
 
@@ -111,8 +127,9 @@ export function note(session: Session, name: OperationName, result: CallResult, 
  * Records what a successful `health` answer says.
  * @param session - The client's memory.
  * @param report - The answer.
+ * @param sent - The number of the request it answers.
  */
-export function learn(session: Session, report: HealthReport): void {
+export function learn(session: Session, report: HealthReport, sent: number): void {
   const { protocol, uptimeSeconds } = report;
   // `health` does not say which operations are implemented, so forget them only when the supervisor may have changed.
   const unchanged = session.version?.minor === protocol.minor && uptimeSeconds >= session.uptimeSeconds;
@@ -122,6 +139,7 @@ export function learn(session: Session, report: HealthReport): void {
   }
   session.uptimeSeconds = uptimeSeconds;
   session.settled = session.sent;
+  if (!judge(session, sent)) return;
   if (protocol.major !== PROTOCOL_VERSION.major) {
     session.version = undefined;
     move(session, 'refused-version');
