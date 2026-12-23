@@ -1,0 +1,170 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Secret } from '@gsm/contract/runtime';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSupervisorClient, type SupervisorClient, type SupervisorClientOptions } from '../src/supervisor/client.ts';
+
+const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
+const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
+const onServer = { serverId: 'alpha', actor };
+const health = (major = 1): object => ({ status: 'ok', protocol: { major, minor: 0 }, uptimeSeconds: 1, servers: 0, stateDir: 'ok', spool: 'ok' });
+const failure = (code: string): object => ({ error: { code, message: 'no' } });
+
+/** What the stand-in supervisor was sent. */
+let seen: { readonly path: string; readonly body: Record<string, unknown> }[];
+/** How it answers anything but `health`; `undefined` leaves the request unanswered. */
+let answer: (path: string) => { status: number; body: unknown } | undefined;
+let major: number;
+let dir: string;
+let server: Server;
+
+const socket = (): string => join(dir, 's.sock');
+const client = (extra: Partial<SupervisorClientOptions> = {}): SupervisorClient =>
+  createSupervisorClient({ socketPath: socket(), secret: new Secret('correct-horse-battery-staple-secret'), log: log as never, retryDelayMs: 1, ...extra });
+const paths = (): string[] => seen.map((request) => request.path);
+
+/**
+ * Records a request and answers it.
+ * @param request - The request.
+ * @param response - Where to answer.
+ */
+async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request as AsyncIterable<Buffer>) chunks.push(chunk);
+  const path = request.url ?? '';
+  seen.push({ path, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> });
+  const reply = path === '/v1/health' ? { status: 200, body: health(major) } : answer(path);
+  if (reply === undefined) return;
+  response.writeHead(reply.status).end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body));
+}
+
+const listen = async (): Promise<void> => {
+  server = createServer((request, response) => void serve(request, response));
+  await new Promise<void>((resolve) => server.listen(socket(), resolve));
+};
+const close = async (): Promise<void> => {
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+};
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'gsm-client-'));
+  seen = [];
+  major = 1;
+  answer = () => ({ status: 200, body: { accepted: true } });
+  vi.clearAllMocks();
+  await listen();
+});
+afterEach(async () => {
+  await close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('supervisor client', () => {
+  it('reads health once, then sends operations', async () => {
+    const api = client();
+    expect(await api.call('removeDefinition', onServer)).toEqual({ ok: true, value: { accepted: true } });
+    expect(await api.call('removeDefinition', onServer)).toMatchObject({ ok: true });
+    expect(paths()).toEqual(['/v1/health', '/v1/removeDefinition', '/v1/removeDefinition']);
+    expect(log.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the health and the connection state', async () => {
+    const api = client();
+    expect(await api.health()).toEqual({ connection: 'connected', report: health() });
+    await close();
+    expect(await api.health()).toEqual({ connection: 'reconnecting' });
+    await listen();
+    expect(await api.health()).toMatchObject({ connection: 'connected' });
+  });
+
+  it('is disconnected while the supervisor was never reached', async () => {
+    await close();
+    const api = client();
+    expect(await api.call('getState', { serverId: 'alpha' })).toEqual({ ok: false, problem: 'unreachable' });
+    expect(await api.health()).toEqual({ connection: 'disconnected' });
+    expect(api.offers('start')).toBe(true);
+    await listen();
+  });
+
+  it('refuses a supervisor of another major and sends it nothing else', async () => {
+    major = 2;
+    const api = client();
+    expect(await api.call('start', onServer)).toEqual({ ok: false, problem: 'unsupported-version' });
+    expect(await api.health()).toEqual({ connection: 'refused-version' });
+    expect(paths()).toEqual(['/v1/health', '/v1/health']);
+  });
+
+  it('takes an unsupported-version answer the same way', async () => {
+    answer = () => ({ status: 426, body: failure('unsupported-version') });
+    const api = client();
+    expect(await api.call('start', onServer)).toEqual({ ok: false, problem: 'unsupported-version' });
+    answer = () => ({ status: 200, body: { accepted: true } });
+    await api.call('removeDefinition', onServer);
+    expect(paths()).toEqual(['/v1/health', '/v1/start', '/v1/health', '/v1/removeDefinition']);
+  });
+
+  it('omits a newer field and does not send a newer operation', async () => {
+    const api = client({ isAvailable: (name) => name !== 'runJob', fieldMinors: { start: { applyUpdate: 1 } } });
+    expect(await api.call('runJob', { ...onServer, job: 'download' })).toEqual({ ok: false, problem: 'unavailable' });
+    expect(api.offers('runJob')).toBe(false);
+    answer = () => ({ status: 403, body: failure('refused') });
+    await api.call('start', { ...onServer, applyUpdate: true });
+    expect(paths()).toEqual(['/v1/health', '/v1/start']);
+    expect(seen[1]?.body).toEqual(onServer);
+  });
+
+  it('shows a not-implemented operation as unavailable until the version is read again', async () => {
+    answer = () => ({ status: 501, body: failure('not-implemented') });
+    const api = client();
+    expect(await api.call('getState', { serverId: 'alpha' })).toEqual({ ok: false, problem: 'unavailable' });
+    expect(paths()).toEqual(['/v1/health', '/v1/getState']);
+    expect(api.offers('getState')).toBe(false);
+    await api.health();
+    expect(api.offers('getState')).toBe(true);
+  });
+
+  it.each(['start', 'gracefulStop', 'restart', 'removeDefinition'] as const)('never sends %s again', async (name) => {
+    answer = () => undefined;
+    expect(await client({ timeoutMs: 50 }).call(name, onServer)).toEqual({ ok: false, problem: 'timeout' });
+    expect(paths()).toEqual(['/v1/health', `/v1/${name}`]);
+  });
+
+  it.each(['refused', 'conflict'])('reports a registration answered %s once', async (code) => {
+    answer = () => ({ status: 403, body: failure(code) });
+    expect(await client().call('registerDefinition', onServer)).toEqual({ ok: false, problem: 'refused', code });
+    expect(paths()).toEqual(['/v1/health', '/v1/registerDefinition']);
+  });
+
+  it('sends a read again a bounded number of times', async () => {
+    answer = () => ({ status: 503, body: failure('busy') });
+    expect(await client().call('listStates', {})).toEqual({ ok: false, problem: 'refused', code: 'busy' });
+    expect(paths().filter((path) => path === '/v1/listStates')).toHaveLength(3);
+  });
+
+  it.each(['bad-request', 'unknown-operation'])('reads the version again after %s', async (code) => {
+    answer = () => ({ status: 400, body: failure(code) });
+    const api = client();
+    expect(await api.call('start', onServer)).toEqual({ ok: false, problem: 'refused', code });
+    await api.call('start', onServer);
+    expect(paths()).toEqual(['/v1/health', '/v1/start', '/v1/health', '/v1/start']);
+  });
+
+  it.each([
+    ['a body that does not match the operation', 200, { wrong: true }],
+    ['an error that does not match the contract', 500, { wrong: true }],
+    ['a body that is not JSON', 200, 'x'],
+    ['a body over the limit', 200, 'x'.repeat(4 * 1024 * 1024 + 1)],
+  ])('reports %s as an invalid response', async (_name, status, body) => {
+    answer = () => ({ status, body });
+    expect(await client().call('start', onServer)).toEqual({ ok: false, problem: 'invalid-response' });
+  });
+
+  it('logs neither the secret nor a request', async () => {
+    answer = () => ({ status: 403, body: failure('refused') });
+    await client().call('sendConsoleInput', { ...onServer, text: 'CONSOLE-TEXT' });
+    expect(JSON.stringify(Object.values(log).flatMap((method) => method.mock.calls))).not.toMatch(/CONSOLE-TEXT|correct-horse/u);
+  });
+});

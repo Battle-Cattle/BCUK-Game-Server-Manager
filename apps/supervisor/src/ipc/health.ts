@@ -1,15 +1,5 @@
 import { accessSync, constants, lstatSync, statSync } from 'node:fs';
-import { PROTOCOL_VERSION } from '@gsm/contract';
-
-/** The answer to `health` (the response schema of the contract). */
-export interface HealthReport {
-  readonly status: 'ok' | 'degraded';
-  readonly protocol: { readonly major: number; readonly minor: number };
-  readonly uptimeSeconds: number;
-  readonly servers: number;
-  readonly stateDir: 'ok' | 'unavailable';
-  readonly spool: 'ok' | 'unavailable';
-}
+import { PROTOCOL_VERSION, type HealthReport } from '@gsm/contract';
 
 /**
  * Whether a path is a directory this process can read, write and enter: the audit writer creates
