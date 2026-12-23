@@ -12,7 +12,7 @@ import { createDefinitionStore } from '../src/store/definitions.ts';
 const policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
   environment: [],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
 /** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */

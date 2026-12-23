@@ -4,11 +4,12 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isValidResponse, SERVER_STATES, type Registration } from '@gsm/contract';
-import { definitionHash, type Policy } from '@gsm/contract/launch';
+import { definitionHash, type Policy, type StateRecord } from '@gsm/contract/launch';
 import { Secret } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuditSink } from '../src/ipc/audit.ts';
 import { startIpcServer, type IpcServer } from '../src/ipc/server.ts';
+import { activeHold, holdHandlers } from '../src/inactivity/hold.ts';
 import { registrationHandlers } from '../src/registration/handlers.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import { createDefinitionStore } from '../src/store/definitions.ts';
@@ -62,7 +63,7 @@ const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
 const policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
   environment: ['GREETING'],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const template: Omit<Registration, 'directories'> = {
   definition: {
@@ -158,6 +159,7 @@ beforeEach(async () => {
   const auditDir = join(dir, 'audit');
   const audit = createAuditSink(auditDir, logger);
   const store = createDefinitionStore(dir, policy);
+  const serverLock = createKeyedLock();
   ipc = await startIpcServer({
     socketPath: join(dir, 's.sock'),
     socketGroup: String(process.getgid?.() ?? 0),
@@ -167,7 +169,10 @@ beforeEach(async () => {
     serverCount: () => store.count(),
     secret: new Secret(SECRET),
     log: logger,
-    handlers: registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), audit, log: logger }),
+    handlers: {
+      ...registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), audit, log: logger, serverLock }),
+      ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log: logger, serverLock }),
+    },
   });
 });
 afterEach(async () => {
@@ -745,5 +750,90 @@ describe('the keyed lock', () => {
     await expect(first).rejects.toThrow('failed task');
     await second;
     expect(order).toEqual(['other key', 'first', 'second']);
+  });
+});
+
+describe('inactivity.hold', () => {
+  const START = Date.parse('2026-01-01T00:00:00.000Z');
+  const MINUTE = 60_000;
+  const at = (ms: number): string => new Date(START + ms).toISOString();
+  const hold = (ttlMs: number, reason = 'backup', serverId = 'alpha'): ReturnType<typeof call> =>
+    call('inactivity.hold', { serverId, actor, reason, ttlMs });
+  const held = (ms: number): object => ({ status: 200, json: { holdUntil: at(ms) } });
+  const storedHold = (): unknown => (JSON.parse(readFileSync(stateFile(), 'utf8')) as Record<string, unknown>)['holdUntil'];
+  const holdLines = (): Record<string, unknown>[] => changes().filter((line) => line['type'] === 'server.hold_set');
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: START });
+    await register();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('stores the hold, answers when it ends and audits each call', async () => {
+    const answer = await hold(MINUTE);
+    expect(answer).toEqual(held(MINUTE));
+    expect(isValidResponse('inactivity.hold', answer.json)).toBe(true);
+    expect(storedHold()).toBe(at(MINUTE));
+    expect(holdLines()).toMatchObject([
+      { serverId: 'alpha', requestId: 'req-1', outcome: 'success', actor: { id: 'u1' }, details: { reason: 'backup', ttlMs: MINUTE, role: 'admin' } },
+    ]);
+  });
+
+  it('is renewed, and an expired one does not count', async () => {
+    await hold(MINUTE);
+    vi.setSystemTime(START + 50_000);
+    expect(await hold(MINUTE)).toEqual(held(50_000 + MINUTE));
+    vi.setSystemTime(START + 10 * MINUTE);
+    expect(await hold(1000, 'save')).toEqual(held(10 * MINUTE + 1000));
+  });
+
+  it('is never shortened by a shorter one', async () => {
+    await hold(10 * MINUTE);
+    expect(await hold(1000, 'save')).toEqual(held(10 * MINUTE));
+    expect(storedHold()).toBe(at(10 * MINUTE));
+  });
+
+  it('survives a registration change and a restart', async () => {
+    await hold(MINUTE);
+    expect(await register(other)).toMatchObject({ status: 200 });
+    expect(storedHold()).toBe(at(MINUTE));
+    const store = createDefinitionStore(dir, policy);
+    expect(await store.read('alpha')).toMatchObject({ holdUntil: at(MINUTE) });
+    expect(await store.loadForStart('alpha')).toMatchObject({ ok: true });
+  });
+
+  it('refuses an unknown server and a corrupt record', async () => {
+    expect(await hold(MINUTE, 'backup', 'beta')).toMatchObject(refusal(404, 'unknown-server'));
+    writeFileSync(stateFile(), 'not json');
+    expect(await hold(MINUTE)).toMatchObject(refusal(409, 'conflict'));
+    expect(holdLines()).toEqual([]);
+  });
+
+  it('records nothing when the hold cannot be written', async () => {
+    fault.rename = '/servers/';
+    expect(await hold(MINUTE)).toMatchObject({ status: 500 });
+    expect(storedHold()).toBeUndefined();
+    expect(holdLines()).toEqual([]);
+  });
+
+  it('records a failure when the hold is written but the call fails', async () => {
+    fault.serversSync = true;
+    expect(await hold(MINUTE)).toMatchObject({ status: 500 });
+    expect(storedHold()).toBe(at(MINUTE));
+    expect(holdLines()).toMatchObject([{ outcome: 'failure' }]);
+  });
+});
+
+describe('activeHold', () => {
+  const now = Date.parse('2026-01-01T00:00:00.000Z');
+  const ends = (holdUntil?: string): number | undefined => activeHold({ holdUntil } as StateRecord, now, 1000);
+
+  it.each([
+    ['no hold', undefined, undefined],
+    ['one that has expired', '2026-01-01T00:00:00.000Z', undefined],
+    ['one still running', '2026-01-01T00:00:00.500Z', now + 500],
+    ['one a clock moved back left far ahead', '2026-01-02T00:00:00.000Z', now + 1000],
+  ])('reads %s', (_, holdUntil, expected) => {
+    expect(ends(holdUntil)).toBe(expected);
   });
 });

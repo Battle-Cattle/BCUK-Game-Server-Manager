@@ -8,7 +8,7 @@ import { REFUSALS, loadPolicy, validateRegistration, type Policy, type Refusal }
 const policy: Policy = {
   runtimes: { java: '/usr/lib/jvm/bin/java' },
   environment: ['TZ'],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40 },
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const port = { name: 'rcon', protocol: 'tcp', purpose: 'management', exposure: 'loopback', default: 25575 };
 const probe = { kind: 'http-json', port: 'rcon', request: '/players', extractor: 'number-field', requestTimeoutMs: 200, maxAgeMs: 300, cacheAllowanceMs: 0 };
@@ -120,7 +120,7 @@ describe('loadPolicy', () => {
     expect(load()).toEqual({
       runtimes: {},
       environment: [],
-      caps: { memoryMb: 8192, tasks: 1024, cpuWeight: 1000, stopTimeoutMs: 600000, probeRequestTimeoutMs: 30000, probeMaxAgeMs: 600000, probeCacheAllowanceMs: 600000 },
+      caps: { memoryMb: 8192, tasks: 1024, cpuWeight: 1000, stopTimeoutMs: 600000, probeRequestTimeoutMs: 30000, probeMaxAgeMs: 600000, probeCacheAllowanceMs: 600000, holdMs: 600_000 },
     });
   });
 

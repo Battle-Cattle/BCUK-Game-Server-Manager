@@ -47,7 +47,7 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 {
   "runtimes": { "java": "/usr/lib/jvm/java-25-openjdk-amd64/bin/java" },
   "environment": [],
-  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000 }
+  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 }
 }
 ```
 
@@ -68,6 +68,10 @@ The store creates missing `servers/` and `launch/` directories, but it cannot gi
 ## Secrets (#151)
 
 A registration may carry `secrets`, keyed by the name its probe's `secretId` uses; one the probe does not name is `refused`. The supervisor keeps them in `<state dir>/secrets/<id>` (mode `0600`, directory `0700`, written like the other files), outside the definition hash, the state and launch files, every response, log and audit line. Registering without `secrets` keeps the stored one, registering a probe that no longer names it removes it, and so does removing the server, or repeating a removal that was interrupted. Another value is a change of the registration, so only a `stopped` or `failed` server takes it. The secrets are written once nothing about the stored files refuses the save, and before the definition is committed, so a saved definition does not lack them. Until it is committed the file keeps the old secrets beside the new, so a process stopped in between leaves the old definition its own. That holds for another name only: a new value under the same name replaces the old one, so after such a stop the new value is kept, and the caller, having had no answer, sends the value it wants again. An audit line for a change of secrets is written once the file is in place, which can be before the directory sync that makes it durable. If the definition is then not committed, the previous secrets are put back; if that fails too, it is logged and the caller sends the secret again. Only a secret the saved definition names is kept: any other, left by a change that could not finish or by an earlier registration of the ID, is removed before a new definition is committed, so it is never taken up later. Each change writes `server.secret_set` or `server.secret_removed` with the size in bytes only. A file that cannot be used counts as holding none, so sending the secrets again to a `stopped` or `failed` server repairs it.
+
+## Inactivity hold (#152)
+
+`inactivity.hold` keeps a `holdUntil` time in `servers/<id>.json`, so it survives a restart. One call holds for `ttlMs`, cut to the policy's `holdMs` (default 10 minutes, the most the contract allows); a longer operation renews it. A call only ever moves the end later, so a short hold for a save never cuts off a longer one for a backup. Changing the registration keeps the hold, removing the server drops it, and nothing clears it: it ends by expiry. Read it with `activeHold` (`apps/supervisor/src/inactivity/hold.ts`), which counts a time further ahead than one call could set, left by a clock moved back, as that far ahead at most. A clock moved forward ends a hold early; the countdown of #61 must allow for that. Each call writes `server.hold_set` with the reason and the time held for. Nothing reads the hold yet: `getInactivityState` arrives with #61.
 
 ## Directory identity (#123)
 

@@ -5,7 +5,9 @@ import { loadSupervisorConfig } from './config.ts';
 import { createAuditSink } from './ipc/audit.ts';
 import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
+import { holdHandlers } from './inactivity/hold.ts';
 import { registrationHandlers } from './registration/handlers.ts';
+import { createKeyedLock } from './registration/lock.ts';
 import { createDefinitionStore } from './store/definitions.ts';
 import { createSecretStore } from './store/secrets.ts';
 
@@ -42,6 +44,8 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const auditDir = join(config.stateDir, 'audit');
     const audit = createAuditSink(auditDir, log);
     const store = createDefinitionStore(config.stateDir, policy);
+    const secrets = createSecretStore(config.stateDir);
+    const serverLock = createKeyedLock();
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
@@ -49,7 +53,10 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       auditDir,
       audit,
       serverCount: () => store.count(),
-      handlers: registrationHandlers({ store, secrets: createSecretStore(config.stateDir), policy, installRoot: config.installDir, audit, log }),
+      handlers: {
+        ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, audit, log, serverLock }),
+        ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
+      },
       secret: config.ipcSecret,
       log,
     });
