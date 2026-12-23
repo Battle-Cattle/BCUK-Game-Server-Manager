@@ -18,8 +18,8 @@ function canonical(value: unknown): string {
 }
 
 /**
- * The launch-definition hash (ADR 0002): SHA-256 over the whole registration, the launch definition and
- * the console filter, so a change to either is a different definition.
+ * The launch-definition hash (ADR 0002): SHA-256 over the whole registration (launch definition, console
+ * filter, directory roots and jobs), so a change to any of them is a different definition.
  * @param registration - A validated registration.
  * @returns 64 lower-case hex characters.
  */
