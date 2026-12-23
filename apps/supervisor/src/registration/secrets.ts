@@ -82,8 +82,7 @@ function sizeNotIn(secrets: Secrets, other: Secrets): number {
   let total = 0;
   for (const [name, secret] of secrets) {
     if (other.get(name)?.reveal() === secret.reveal()) continue;
-    const bytes: number = Buffer.byteLength(secret.reveal());
-    total += bytes;
+    total += Buffer.byteLength(secret.reveal());
   }
   return total;
 }

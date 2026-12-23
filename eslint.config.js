@@ -18,6 +18,7 @@ const NEEDS_RESOLVED_TYPES = [
   '@typescript-eslint/no-unsafe-return',
   '@typescript-eslint/no-redundant-type-constituents',
   '@typescript-eslint/restrict-template-expressions',
+  '@typescript-eslint/restrict-plus-operands',
 ];
 
 export default tseslint.config(
