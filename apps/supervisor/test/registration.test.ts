@@ -978,6 +978,23 @@ describe('jobs (#154)', () => {
     expect(requests()).toEqual([]);
   });
 
+  it('keeps a removal behind a registration that is still checking its tool', async () => {
+    let release = (): void => undefined;
+    const checking = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const store = createDefinitionStore(dir, policy);
+    const tools = { verify: () => checking.then(() => ({ ok: true as const, path: 'unused' })) };
+    const audit = createAuditSink(join(dir, 'audit'), logger);
+    const serverLock = createKeyedLock();
+    const handlers = registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, log: logger, serverLock });
+    const registered = handlers.registerDefinition?.({ serverId: 'alpha', actor, registration: withJobs() });
+    const removed = handlers.removeDefinition?.({ serverId: 'alpha', actor: { ...actor, requestId: 'req-2' } });
+    release();
+    await Promise.all([registered, removed]);
+    expect(await store.read('alpha')).toBeUndefined();
+  });
+
   it('knows no tool without a registry, under another owner or by a path', async () => {
     admit('downloader');
     const owner = Number.parseInt(String(process.getuid?.() ?? 0), 10);

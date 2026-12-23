@@ -215,15 +215,16 @@ async function requireTools(deps: RegistrationDeps, serverId: string, registrati
 async function register(deps: RegistrationDeps, locks: Locks, request: RegisterRequest): Promise<{ serverId: string; definitionHash: string }> {
   const result = validateRegistration(request.registration, deps.policy);
   if (!result.ok) throw new RefusedError('refused');
-  await requireTools(deps, request.serverId, result.registration);
   const { serverId } = request;
   const { registration } = result;
-  return locks.server(serverId, () =>
-    locks.claim('directories', async () => {
+  // Nothing is awaited before joining the server's queue, so a later removal cannot overtake this.
+  return locks.server(serverId, async () => {
+    await requireTools(deps, serverId, registration);
+    return locks.claim('directories', async () => {
       const directories = await claimDirectories(deps, serverId, registration);
       return { serverId, definitionHash: await saveRecorded(deps, request, { registration, directories }) };
-    }),
-  );
+    });
+  });
 }
 
 /**
