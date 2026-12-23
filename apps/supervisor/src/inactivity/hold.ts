@@ -1,4 +1,4 @@
-import type { Actor, OperationName } from '@gsm/contract';
+import { MAX_HOLD_MS, type Actor, type OperationName } from '@gsm/contract';
 import type { StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import type { AuditSink, HoldRecord } from '../ipc/audit.ts';
@@ -28,17 +28,17 @@ interface HoldRequest {
 }
 
 /**
- * When the hold on a server ends, never further from now than one call could set. A clock moved back
- * leaves a stored time beyond that: it reads as `maxMs` ahead at every read until the clock is within
- * `maxMs` of it, so the hold lasts longer than asked, until the next call stores a nearer one.
+ * When the hold on a server ends, never further from now than any call could set ({@link MAX_HOLD_MS}).
+ * The policy's lower cap limits new calls only, so lowering it does not shorten a hold already granted.
+ * A clock moved back leaves a stored time beyond that: it reads as `MAX_HOLD_MS` ahead at every read
+ * until the clock is that close to it, unless a call stores a nearer one first.
  * @param record - The server's record.
  * @param now - The time, in milliseconds since the epoch.
- * @param maxMs - The longest one call may hold for.
  * @returns The end of the hold, or undefined when the server is not held.
  */
-export function activeHold(record: StateRecord, now: number, maxMs: number): number | undefined {
+export function activeHold(record: StateRecord, now: number): number | undefined {
   if (record.holdUntil === undefined) return undefined;
-  const until = Math.min(Date.parse(record.holdUntil), now + maxMs);
+  const until = Math.min(Date.parse(record.holdUntil), now + MAX_HOLD_MS);
   return until > now ? until : undefined;
 }
 
@@ -57,7 +57,7 @@ async function hold(deps: HoldDeps, request: HoldRequest): Promise<{ holdUntil: 
     if (record === undefined) throw new RefusedError('unknown-server');
     const ttlMs = Math.min(request.ttlMs, deps.maxMs);
     const now = Date.now();
-    const holdUntil = new Date(Math.max(now + ttlMs, activeHold(record, now, deps.maxMs) ?? 0)).toISOString();
+    const holdUntil = new Date(Math.max(now + ttlMs, activeHold(record, now) ?? 0)).toISOString();
     const line: Omit<HoldRecord, 'outcome'> = { serverId, userId: actor.userId, role: actor.role, requestId: actor.requestId, reason, ttlMs };
     const progress = { written: false };
     try {

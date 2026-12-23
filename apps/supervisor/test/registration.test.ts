@@ -779,6 +779,30 @@ describe('inactivity.hold', () => {
     ]);
   });
 
+  /**
+   * Sends a hold to a handler whose policy caps one call at five seconds.
+   * @param ttlMs - What the call asks for.
+   * @returns The handler's answer.
+   */
+  const holdCapped = async (ttlMs: number): Promise<unknown> => {
+    const audit = createAuditSink(join(dir, 'audit'), logger);
+    const store = createDefinitionStore(dir, policy);
+    const handlers = holdHandlers({ store, maxMs: 5000, audit, log: logger, serverLock: createKeyedLock() });
+    return await handlers['inactivity.hold']?.({ serverId: 'alpha', actor, reason: 'save', ttlMs });
+  };
+
+  it('caps each call, not the total, at the policy cap', async () => {
+    expect(await holdCapped(MINUTE)).toEqual({ holdUntil: at(5000) });
+    vi.setSystemTime(START + 4000);
+    expect(await holdCapped(MINUTE)).toEqual({ holdUntil: at(9000) });
+    expect(holdLines()).toMatchObject([{ details: { ttlMs: 5000 } }, { details: { ttlMs: 5000 } }]);
+  });
+
+  it('keeps a longer hold granted before the policy cap was lowered', async () => {
+    await hold(10 * MINUTE);
+    expect(await holdCapped(1000)).toEqual({ holdUntil: at(10 * MINUTE) });
+  });
+
   it('is renewed, and an expired one does not count', async () => {
     await hold(MINUTE);
     vi.setSystemTime(START + 50_000);
@@ -832,13 +856,13 @@ describe('inactivity.hold', () => {
 
 describe('activeHold', () => {
   const now = Date.parse('2026-01-01T00:00:00.000Z');
-  const ends = (holdUntil?: string): number | undefined => activeHold({ holdUntil } as StateRecord, now, 1000);
+  const ends = (holdUntil?: string): number | undefined => activeHold({ holdUntil } as StateRecord, now);
 
   it.each([
     ['no hold', undefined, undefined],
     ['one that has expired', '2026-01-01T00:00:00.000Z', undefined],
     ['one still running', '2026-01-01T00:00:00.500Z', now + 500],
-    ['one a clock moved back left far ahead', '2026-01-02T00:00:00.000Z', now + 1000],
+    ['one a clock moved back left far ahead', '2026-01-02T00:00:00.000Z', now + 600_000],
   ])('reads %s', (_, holdUntil, expected) => {
     expect(ends(holdUntil)).toBe(expected);
   });

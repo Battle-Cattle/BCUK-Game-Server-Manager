@@ -4,6 +4,8 @@ import { ActorSchema, NameSchema, ProtocolVersionSchema, SERVER_STATES, ServerId
 import { RegistrationSchema, SecretsSchema } from './registration.ts';
 
 const MAX_ARG = 1024;
+/** The longest one `inactivity.hold` call can ask to hold for. */
+export const MAX_HOLD_MS = 600_000;
 const strict = { additionalProperties: false } as const;
 const Ack = Type.Object({ accepted: Type.Literal(true) }, strict);
 const OnServer = { serverId: ServerIdSchema, actor: ActorSchema };
@@ -125,7 +127,7 @@ export const OPERATIONS = {
     ),
   ),
   'inactivity.hold': op(
-    Type.Object({ ...OnServer, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: 600_000 }) }, strict),
+    Type.Object({ ...OnServer, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: MAX_HOLD_MS }) }, strict),
     Type.Object({ holdUntil: Timestamp }, strict),
   ),
   runJob: op(JobSchema, Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 64 }) }, strict)),
