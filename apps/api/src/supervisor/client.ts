@@ -112,6 +112,17 @@ function move(session: Session, state: ConnectionState): void {
 }
 
 /**
+ * The failure a supervisor's error code means.
+ * @param code - The error code.
+ * @returns The failure.
+ */
+function failureOf(code: ErrorCode): CallResult {
+  if (code === 'not-implemented') return { ok: false, problem: 'unavailable' };
+  if (code === 'unsupported-version') return { ok: false, problem: code };
+  return { ok: false, problem: 'refused', code };
+}
+
+/**
  * Reads an exchange against the contract. It changes nothing.
  * @param name - The operation.
  * @param answer - What came back.
@@ -123,11 +134,7 @@ function read(name: CallableOperation, answer: Exchange): CallResult {
   // A newer minor may add response fields (ADR 0002 section 7): drop those this contract does not know.
   const body = Value.Clean(ok ? OPERATIONS[name].response : ErrorResponseSchema, answer.body);
   if (ok && isValidResponse(name, body)) return { ok, value: body };
-  if (ok || !Value.Check(ErrorResponseSchema, body)) return { ok: false, problem: 'invalid-response' };
-  const { code } = body.error;
-  if (code === 'not-implemented') return { ok: false, problem: 'unavailable' };
-  if (code === 'unsupported-version') return { ok: false, problem: code };
-  return { ok: false, problem: 'refused', code };
+  return !ok && Value.Check(ErrorResponseSchema, body) ? failureOf(body.error.code) : { ok: false, problem: 'invalid-response' };
 }
 
 /**
