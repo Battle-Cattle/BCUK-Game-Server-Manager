@@ -120,6 +120,24 @@ describe('supervisor client', () => {
     expect(seen[1]?.body).toEqual(onServer);
   });
 
+  it('corrects itself after the supervisor was replaced by an older one unseen', async () => {
+    healthExtra = { protocol: { major: 1, minor: 1 } };
+    const api = client({ fieldMinors: { start: { applyUpdate: 1 } } });
+    await api.health();
+    healthExtra = {};
+    answer = () => ({ status: 400, body: failure('bad-request') });
+    await api.call('start', { ...onServer, applyUpdate: true });
+    await api.call('start', { ...onServer, applyUpdate: true });
+    expect(seen.filter((request) => request.path === '/v1/start').map((request) => request.body)).toEqual([{ ...onServer, applyUpdate: true }, onServer]);
+  });
+
+  it('uses the version its own probe read when another call fails at the same moment', async () => {
+    const api = client({ fieldMinors: { start: { applyUpdate: 1 } }, retries: 0 });
+    answer = (path) => (path === '/v1/getState' ? { status: 400, body: failure('bad-request') } : { status: 403, body: failure('refused') });
+    await Promise.all([api.call('getState', { serverId: 'alpha' }), api.call('start', { ...onServer, applyUpdate: true })]);
+    expect(seen.find((request) => request.path === '/v1/start')?.body).toEqual(onServer);
+  });
+
   it('shows a not-implemented operation as unavailable until the supervisor may have changed', async () => {
     answer = () => ({ status: 501, body: failure('not-implemented') });
     const api = client();

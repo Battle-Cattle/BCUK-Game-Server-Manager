@@ -198,12 +198,13 @@ async function probe(session: Session): Promise<CallResult> {
  */
 async function attempt(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
   if (name === 'health') return probe(session);
-  if (session.version === undefined) {
+  let { version } = session;
+  if (version === undefined) {
     const health = await probe(session);
     if (!health.ok) return health;
+    // Taken from the answer: a concurrent failure may already have cleared the session's.
+    version = (health.value as HealthReport).protocol;
   }
-  // `probe` or an earlier call set it; a concurrent failure may have cleared it again.
-  const version = session.version ?? PROTOCOL_VERSION;
   const { isAvailable = isOperationAvailable, fieldMinors = FIELD_MINORS } = session.options;
   if (!isAvailable(name, version)) return { ok: false, problem: 'unavailable' };
   return send(session, name, stripNewerFields(name, request, version, fieldMinors));
