@@ -365,22 +365,38 @@ describe('supervisor client', () => {
     expect(seen.at(-1)).toEqual({ path: '/v1/start', body: onServer });
   });
 
-  it('ignores a version refusal to a request sent before one that succeeded', async () => {
-    let release = (): void => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
+  it.each(['before', 'after'])('drops a version refusal %s a request sent later succeeds', async (order) => {
+    const gates = [0, 1].map(() => {
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { held, release };
     });
+    const [refusal, success] = gates as [(typeof gates)[number], (typeof gates)[number]];
     const api = client();
     await api.health();
-    answer = () => ({ status: 400, body: failure('unsupported-version'), after: held });
+    answer = () => ({ status: 400, body: failure('unsupported-version'), after: refusal.held });
     const first = api.call('removeDefinition', onServer);
     await vi.waitFor(() => {
-      expect(paths()).toContain('/v1/removeDefinition');
+      expect(paths()).toHaveLength(2);
     });
-    answer = () => ({ status: 200, body: { accepted: true } });
-    await api.call('removeDefinition', onServer);
-    release();
-    expect(await first).toEqual({ ok: false, problem: 'unsupported-version' });
+    answer = () => ({ status: 200, body: { accepted: true }, after: success.held });
+    const second = api.call('removeDefinition', onServer);
+    await vi.waitFor(() => {
+      expect(paths()).toHaveLength(3);
+    });
+    const arrivals = [
+      async (): Promise<void> => {
+        refusal.release();
+        expect(await first).toEqual({ ok: false, problem: 'unsupported-version' });
+      },
+      async (): Promise<void> => {
+        success.release();
+        expect(await second).toMatchObject({ ok: true });
+      },
+    ];
+    for (const arrive of order === 'before' ? arrivals : arrivals.reverse()) await arrive();
     expect(api.offers('removeDefinition')).toBe(true);
   });
 

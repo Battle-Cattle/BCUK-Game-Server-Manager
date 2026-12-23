@@ -111,7 +111,8 @@ export function noteSupport(session: Session, name: OperationName, result: CallR
 export function note(session: Session, name: OperationName, result: CallResult, sent: number): void {
   noteSupport(session, name, result, sent);
   // A request that could not be written never left, so it says nothing about the supervisor.
-  if (result.ok) judge(session, sent);
+  // A success for a request sent after the refused one shows the majors do match.
+  if (result.ok && judge(session, sent) && session.incompatible) move(session, 'connected');
   if (result.ok || result.problem === 'unavailable' || result.problem === 'invalid-request') return;
   if (result.problem === 'refused') {
     noteRefusal(session, result.code);
