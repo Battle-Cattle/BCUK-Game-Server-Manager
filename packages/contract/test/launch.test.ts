@@ -33,6 +33,25 @@ const refusal = (change: object, rules: Policy = policy): Refusal | undefined =>
 };
 
 describe('validateRegistration', () => {
+  it('refuses two jobs, or two options of a job, with one name', () => {
+    const job = {
+      name: 'download',
+      toolId: 'downloader',
+      arguments: [],
+      options: [{ name: 'force', arguments: ['--force'] }],
+      workingDirectory: 'alpha',
+      environment: {},
+      limits: {},
+      timeoutMs: 1000,
+      consoleCommands: [],
+      redactOutput: [],
+    };
+    const check = (jobs: unknown): unknown => validateRegistration({ definition, consoleFilter, directories, jobs }, policy);
+    expect(check([job, { ...job, name: 'bootstrap' }])).toMatchObject({ ok: true });
+    expect(check([job, { ...job, toolId: 'other' }])).toEqual({ ok: false, reason: REFUSALS.duplicateJob });
+    expect(check([{ ...job, options: [...job.options, { name: 'force', arguments: [] }] }])).toEqual({ ok: false, reason: REFUSALS.duplicateJob });
+  });
+
   it.each(['', '/', 'alpha', '/srv/../etc', '/srv/./alpha', '/srv//alpha', '/srv/alpha/', '/srv/a\0'])('refuses the directory root %j', (path) => {
     for (const roots of [{ ...directories, install: path }, { ...directories, data: path }]) {
       expect(validateRegistration({ definition, consoleFilter, directories: roots }, policy)).toEqual({ ok: false, reason: REFUSALS.schema });

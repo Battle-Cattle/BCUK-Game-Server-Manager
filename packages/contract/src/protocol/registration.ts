@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import { LaunchDefinitionSchema } from '../adapter/launch.ts';
 import { NameSchema, SecretValueSchema, TextSchema } from './common.ts';
+import { JobDefinitionSchema } from './jobs.ts';
 
 const MAX_RULES = 16;
 
@@ -32,7 +33,13 @@ const DirectoriesSchema = Type.Object({ install: DirectoryPath, data: DirectoryP
 
 /** The data a registration carries: the launch definition of #20, the console filter and the directory roots. Secrets travel beside it, once. */
 export const RegistrationSchema = Type.Object(
-  { definition: LaunchDefinitionSchema, consoleFilter: ConsoleFilterSchema, directories: DirectoriesSchema },
+  {
+    definition: LaunchDefinitionSchema,
+    consoleFilter: ConsoleFilterSchema,
+    directories: DirectoriesSchema,
+    /** The only jobs `runJob` can start for this server. */
+    jobs: Type.Optional(Type.Array(JobDefinitionSchema, { maxItems: 8 })),
+  },
   { additionalProperties: false },
 );
 export type Registration = Static<typeof RegistrationSchema>;

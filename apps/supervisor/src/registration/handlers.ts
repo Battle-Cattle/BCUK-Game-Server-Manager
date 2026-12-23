@@ -196,6 +196,8 @@ async function claimDirectories(deps: RegistrationDeps, serverId: string, regist
 async function register(deps: RegistrationDeps, locks: Locks, request: RegisterRequest): Promise<{ serverId: string; definitionHash: string }> {
   const result = validateRegistration(request.registration, deps.policy);
   if (!result.ok) throw new RefusedError('refused');
+  // Job definitions are not validated against the tool registry and policy yet (#154), so none is stored.
+  if (result.registration.jobs !== undefined) throw new RefusedError('not-implemented');
   const { serverId } = request;
   const { registration } = result;
   return locks.server(serverId, () =>

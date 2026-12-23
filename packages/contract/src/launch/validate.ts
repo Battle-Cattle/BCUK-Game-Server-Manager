@@ -16,6 +16,7 @@ export const REFUSALS = {
   probePort: 'the probe port is not a declared loopback TCP management or query port',
   probeTiming: 'a probe time is above its cap',
   probeUnverified: 'a probe cache allowance or bypass request has no verification test',
+  duplicateJob: 'two jobs, or two options of a job, have the same name',
 } as const;
 export type Refusal = (typeof REFUSALS)[keyof typeof REFUSALS];
 
@@ -121,9 +122,19 @@ const checkProbe: Check = (definition, policy) => {
 const CHECKS: readonly Check[] = [checkRuntime, checkEnvironment, checkLimits, checkStop, checkPortNames, checkReadiness, checkProbe];
 
 /**
+ * Whether two items share a name.
+ * @param items - Named items.
+ * @returns True when a name is used twice.
+ */
+function repeats(items: readonly { readonly name: string }[]): boolean {
+  return new Set(items.map((item) => item.name)).size !== items.length;
+}
+
+/**
  * Validates a registration against the schema and the policy. The supervisor runs it before storing a
  * definition and the holder again before running one (ADR 0002 D5). Paths are checked lexically only:
- * symbolic links and directory identity are checked where the directories are opened.
+ * symbolic links and directory identity are checked where the directories are opened. Of its jobs only
+ * the names are checked (the rest is #154), so a result with jobs is not yet approved by the policy.
  * @param registration - The untrusted registration data.
  * @param policy - The policy from the root-owned file, never from the data being checked.
  * @returns The typed registration, or the first refusal.
@@ -134,5 +145,7 @@ export function validateRegistration(registration: unknown, policy: Policy): Val
     const reason = check(registration.definition, policy);
     if (reason !== undefined) return { ok: false, reason };
   }
+  const jobs = registration.jobs ?? [];
+  if (repeats(jobs) || jobs.some((job) => repeats(job.options))) return { ok: false, reason: REFUSALS.duplicateJob };
   return { ok: true, registration };
 }

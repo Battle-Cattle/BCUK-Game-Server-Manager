@@ -241,6 +241,23 @@ describe('registerDefinition and removeDefinition', () => {
     expect(changes()).toEqual([]);
   });
 
+  it('refuses a registration with jobs until they are validated (#154), storing nothing', async () => {
+    const job = {
+      name: 'download',
+      toolId: 'downloader',
+      arguments: [],
+      options: [],
+      workingDirectory: registration.definition.workingDirectory,
+      environment: {},
+      limits: {},
+      timeoutMs: 1000,
+      consoleCommands: [],
+      redactOutput: [],
+    };
+    expect(await register({ ...registration, jobs: [job] })).toMatchObject(refusal(501, 'not-implemented'));
+    expect(await call('removeDefinition', { serverId: 'alpha', actor })).toMatchObject(refusal(404, 'unknown-server'));
+  });
+
   it('accepts a probe that names a secret', async () => {
     const probed: Registration = {
       ...registration,

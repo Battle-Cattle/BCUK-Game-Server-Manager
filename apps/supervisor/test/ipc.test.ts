@@ -747,6 +747,9 @@ describe('limits', () => {
     expect((await send('alpha')).status).toBe(501);
     expect((await send('alpha')).status).toBe(429);
     expect((await send('beta')).status).toBe(501);
+    // A job's input shares the server's allowance.
+    const toJob = await call('/v1/sendJobInput', { body: JSON.stringify({ serverId: 'alpha', actor, jobId: 'job-1', text: 'x' }) });
+    expect(toJob.status).toBe(429);
   });
 
   it('refuses console input over its length', async () => {

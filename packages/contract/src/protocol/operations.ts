@@ -1,14 +1,15 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import { PlayerCountResultSchema } from '../adapter/player-count.ts';
-import { ActorSchema, NameSchema, ProtocolVersionSchema, SERVER_STATES, ServerIdSchema, TextSchema } from './common.ts';
+import { ActorSchema, NameSchema, ProtocolVersionSchema, SERVER_STATES, ServerIdSchema } from './common.ts';
+import { JobIdSchema, JobLineSchema, JobReportSchema } from './jobs.ts';
 import { RegistrationSchema, SecretsSchema } from './registration.ts';
 
-const MAX_ARG = 1024;
 /** The longest one `inactivity.hold` call can ask to hold for. */
 export const MAX_HOLD_MS = 600_000;
 const strict = { additionalProperties: false } as const;
 const Ack = Type.Object({ accepted: Type.Literal(true) }, strict);
 const OnServer = { serverId: ServerIdSchema, actor: ActorSchema };
+const OnJob = { ...OnServer, jobId: JobIdSchema };
 const ReasonField = Type.String({ minLength: 1, maxLength: 200, pattern: '^[^\\0]*$' });
 const Timestamp = Type.String({ minLength: 1, maxLength: 40 });
 
@@ -44,19 +45,6 @@ export const InactivityPolicySchema = Type.Object(
   strict,
 );
 export type InactivityPolicy = Static<typeof InactivityPolicySchema>;
-
-/** A one-shot job: a registered tool (never a path) with arguments, run as the game user (ADR 0005 section 7). */
-const JobSchema = Type.Object(
-  {
-    ...OnServer,
-    toolId: NameSchema,
-    arguments: Type.Array(Type.String({ maxLength: MAX_ARG, pattern: '^[^\\0]*$' }), { maxItems: 32 }),
-    /** The only console lines the job accepts; anything else is refused. */
-    registeredCommands: Type.Array(TextSchema, { maxItems: 8 }),
-    timeoutMs: Type.Integer({ minimum: 1000, maximum: 3_600_000 }),
-  },
-  strict,
-);
 
 /** What the supervisor knows of a protocol operation: its name, its schemas and the minor that added it. */
 export interface OperationSpec {
@@ -130,7 +118,20 @@ export const OPERATIONS = {
     Type.Object({ ...OnServer, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: MAX_HOLD_MS }) }, strict),
     Type.Object({ holdUntil: Timestamp }, strict),
   ),
-  runJob: op(JobSchema, Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 64 }) }, strict)),
+  /**
+   * Starts a registered job of a registered server. It is idempotent on the server, `actor.userId` and
+   * `actor.requestId`: sending one again answers the same `jobId` and runs nothing, so a lost reply is
+   * safe to retry, and the same key with another job or other options is `conflict`. A new request ID
+   * starts a new job.
+   */
+  runJob: op(
+    Type.Object({ ...OnServer, job: NameSchema, options: Type.Optional(Type.Array(NameSchema, { maxItems: 16, uniqueItems: true })) }, strict),
+    Type.Object({ jobId: JobIdSchema }, strict),
+  ),
+  getJob: op(Type.Object({ serverId: ServerIdSchema, jobId: JobIdSchema }, strict), JobReportSchema),
+  /** The job's console. Both are refused to any user but the one who started the job. */
+  sendJobInput: op(Type.Object({ ...OnJob, text: Type.String({ minLength: 1, maxLength: 256, pattern: '^[^\\0\\r\\n]*$' }) }, strict), Ack),
+  streamJob: op(Type.Object({ ...OnJob, afterSeq: Type.Optional(Type.Integer({ minimum: 0 })) }, strict), JobLineSchema, true),
 } as const satisfies Record<string, OperationSpec>;
 
 export type OperationName = keyof typeof OPERATIONS;
