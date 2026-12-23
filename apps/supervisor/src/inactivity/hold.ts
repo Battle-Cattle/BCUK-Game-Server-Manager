@@ -38,7 +38,9 @@ interface HoldRequest {
  */
 export function activeHold(record: StateRecord, now: number): number | undefined {
   if (record.holdUntil === undefined) return undefined;
-  const until = Math.min(Date.parse(record.holdUntil), now + MAX_HOLD_MS);
+  // Typed here: Qlty's analysis cannot resolve the contract package's constants.
+  const longest: number = MAX_HOLD_MS;
+  const until = Math.min(Date.parse(record.holdUntil), now + longest);
   return until > now ? until : undefined;
 }
 
