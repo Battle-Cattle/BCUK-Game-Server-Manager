@@ -301,6 +301,48 @@ describe('supervisor client', () => {
     expect(log.info).toHaveBeenCalledTimes(1);
   });
 
+  it('does not send a request that throws while being read, or one with a header Node refuses', async () => {
+    const api = client();
+    const throwing = {
+      ...onServer,
+      get extra(): never {
+        throw new Error('no');
+      },
+    };
+    expect(await api.call('removeDefinition', throwing)).toEqual({ ok: false, problem: 'invalid-request' });
+    expect(paths()).toEqual(['/v1/health']);
+    const badSecret = client({ secret: new Secret('correct-horse-battery\nstaple-secret') });
+    expect(await badSecret.health()).toEqual({ connection: 'disconnected', failure: { problem: 'invalid-request' } });
+  });
+
+  it('offers health again once a probe succeeds', async () => {
+    const api = client();
+    healthReply = { status: 501, body: failure('not-implemented') };
+    await api.health();
+    expect(api.offers('health')).toBe(false);
+    healthReply = undefined;
+    await api.health();
+    expect(api.offers('health')).toBe(true);
+  });
+
+  it('does not send once a later probe has shown another major', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    healthReply = { status: 200, body: health(), after: held };
+    const api = client();
+    const pending = api.call('removeDefinition', onServer);
+    await vi.waitFor(() => {
+      expect(paths()).toContain('/v1/health');
+    });
+    healthReply = { status: 200, body: health(2) };
+    await api.health();
+    release();
+    expect(await pending).toEqual({ ok: false, problem: 'unsupported-version' });
+    expect(paths()).not.toContain('/v1/removeDefinition');
+  });
+
   it.each([{ retries: Infinity }, { retries: -1 }, { retryDelayMs: 0.5 }, { timeoutMs: 0 }])('refuses the limit %o', (extra) => {
     expect(() => client(extra)).toThrow(RangeError);
   });

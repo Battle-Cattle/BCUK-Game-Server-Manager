@@ -40,25 +40,25 @@ export interface SupervisorClient {
  * Sends one request with the client's socket, secret and time limit.
  * @param session - The client's memory.
  * @param name - The operation.
- * @param request - The request.
+ * @param prepare - Makes the request to send.
  * @returns The answer.
  */
-function sendFor(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
+function sendFor(session: Session, name: CallableOperation, prepare: () => unknown): Promise<CallResult> {
   const { socketPath, secret } = session.options;
-  return send({ socketPath, secret, timeoutMs: session.limits.timeoutMs }, name, request);
+  return send({ socketPath, secret, timeoutMs: session.limits.timeoutMs }, name, prepare);
 }
 
 /**
  * Sends one operation other than `health` and notes what its answer says.
  * @param session - The client's memory.
  * @param name - The operation.
- * @param request - The request.
+ * @param prepare - Makes the request to send.
  * @returns The answer.
  */
-async function operate(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
+async function operate(session: Session, name: CallableOperation, prepare: () => unknown): Promise<CallResult> {
   const sent = ++session.sent;
   const { peer } = session;
-  const result = await sendFor(session, name, request);
+  const result = await sendFor(session, name, prepare);
   if (sent > session.settled) note(session, name, result);
   // A health answer in between says nothing about which operations the same supervisor has.
   else if (peer === session.peer) noteSupport(session, name, result);
@@ -72,7 +72,7 @@ async function operate(session: Session, name: CallableOperation, request: Reado
  */
 async function probe(session: Session): Promise<CallResult> {
   const sent = ++session.sent;
-  const result = await sendFor(session, 'health', {});
+  const result = await sendFor(session, 'health', () => ({}));
   // Probes count in the order they left, so a later one's answer replaces an earlier one's.
   const latest = sent > session.probed;
   if (latest) session.probed = sent;
@@ -81,7 +81,10 @@ async function probe(session: Session): Promise<CallResult> {
     return result;
   }
   const report = result.value as HealthReport;
-  if (latest) learn(session, report);
+  if (latest) {
+    noteSupport(session, 'health', result);
+    learn(session, report);
+  }
   return report.protocol.major === PROTOCOL_VERSION.major ? result : { ok: false, problem: 'unsupported-version' };
 }
 
@@ -100,10 +103,12 @@ async function attempt(session: Session, name: CallableOperation, request: Reado
     if (!health.ok) return health;
     // Taken from the answer: a concurrent failure may already have cleared the session's.
     version = (health.value as HealthReport).protocol;
+    // A later probe may meanwhile have shown a supervisor this client must not send to.
+    if (session.state === 'refused-version') return { ok: false, problem: 'unsupported-version' };
   }
   const { isAvailable = isOperationAvailable, fieldMinors = FIELD_MINORS } = session.options;
   if (!isAvailable(name, version)) return { ok: false, problem: 'unavailable' };
-  return operate(session, name, stripNewerFields(name, request, version, fieldMinors));
+  return operate(session, name, () => stripNewerFields(name, request, version, fieldMinors));
 }
 
 /**

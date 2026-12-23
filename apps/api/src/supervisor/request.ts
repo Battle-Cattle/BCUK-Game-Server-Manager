@@ -17,7 +17,7 @@ export type CallableOperation = Exclude<OperationName, 'streamEvents' | 'streamC
 
 /**
  * Why a call has no result. `unavailable` means this supervisor does not do the operation, which is not
- * a fault. `invalid-request` means the request could not be written as JSON, so nothing was sent. `refused` carries the supervisor's error code. After `unreachable`, `timeout` or
+ * a fault. `invalid-request` means the request could not be written, so nothing was sent. `refused` carries the supervisor's error code. After `unreachable`, `timeout` or
  * `invalid-response`, a request that changes something may or may not have been applied.
  */
 export type CallFailure =
@@ -54,13 +54,13 @@ function read(name: CallableOperation, answer: Exchange): CallResult {
 }
 
 /**
- * Writes a request as JSON.
- * @param request - The request.
- * @returns The text, or `undefined` for a value JSON cannot hold.
+ * Prepares a request and writes it as JSON.
+ * @param prepare - Makes the request to send.
+ * @returns The text, or `undefined` when preparing or writing it throws.
  */
-function encode(request: Readonly<Record<string, unknown>>): string | undefined {
+function encode(prepare: () => unknown): string | undefined {
   try {
-    return JSON.stringify(request);
+    return JSON.stringify(prepare());
   } catch {
     return undefined;
   }
@@ -77,17 +77,19 @@ interface Target {
  * Sends one request once and reads the answer against the contract.
  * @param target - The socket, the bearer secret and the time allowed.
  * @param name - The operation.
- * @param request - The request.
- * @returns The answer.
+ * @param prepare - Makes the request to send.
+ * @returns The answer; `invalid-request` when the request cannot be written and nothing was sent.
  */
-export async function send(target: Target, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
+export async function send(target: Target, name: CallableOperation, prepare: () => unknown): Promise<CallResult> {
   const { socketPath, secret, timeoutMs } = target;
   const headers = {
     authorization: `Bearer ${secret.reveal()}`,
     'content-type': 'application/json',
     [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION),
   };
-  const body = encode(request);
+  const body = encode(prepare);
   if (body === undefined) return { ok: false, problem: 'invalid-request' };
-  return read(name, await exchange({ socketPath, path: `/v1/${name}`, headers, body, timeoutMs }));
+  // It rejects only when Node will not build the request, such as for a header it cannot hold.
+  const answer = await exchange({ socketPath, path: `/v1/${name}`, headers, body, timeoutMs }).catch(() => undefined);
+  return answer === undefined ? { ok: false, problem: 'invalid-request' } : read(name, answer);
 }
