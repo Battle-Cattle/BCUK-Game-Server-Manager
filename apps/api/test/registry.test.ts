@@ -9,7 +9,7 @@ import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { canonicalDirectory, pathsOverlap } from '@gsm/contract/runtime';
 import { createServer, deleteServer, getServer, listServers, setDesiredState, setObservedState, updateServer, verifyServerDirectories } from '../src/registry/registry.ts';
-import { RegistryError, type NewServer } from '../src/registry/types.ts';
+import { RegistryError, type NewServer, type ServerRef } from '../src/registry/types.ts';
 
 let dir: string;
 let db: Db;
@@ -62,6 +62,17 @@ function input(id: string, port: number, overrides: Partial<NewServer> = {}): Ne
     }
   }
   return made;
+}
+
+/**
+ * The registration a server id holds now; for an id that is not registered, one that matches nothing.
+ * @param id - The server id.
+ * @returns The reference.
+ */
+function ref(id: string): ServerRef {
+  // Read straight from the table: some tests leave a game block no record can be built from.
+  const row = db.prepare('SELECT registration_id FROM servers WHERE id = ?').get(id) as { registration_id: string } | undefined;
+  return { id, registrationId: row?.registration_id ?? 'none' };
 }
 
 /**
@@ -132,7 +143,7 @@ describe('registering servers', () => {
     expect(codeOf(() => createServer(db, schemas, input('a', 1, { ports: twice })))).toBe('port_conflict');
     const both = [{ name: 'game', port: 1000, protocol: 'tcp' as const }, { name: 'query', port: 1000, protocol: 'udp' as const }];
     createServer(db, schemas, input('b', 1, { ports: both }));
-    expect(codeOf(() => updateServer(db, schemas, 'b', { ports: twice }))).toBe('port_conflict');
+    expect(codeOf(() => updateServer(db, schemas, ref('b'), { ports: twice }))).toBe('port_conflict');
   });
 
   it('rejects game data that does not match the adapter schema, and an unknown adapter', () => {
@@ -144,27 +155,59 @@ describe('registering servers', () => {
 describe('desired and observed state', () => {
   it('update independently, so a start request is never a started server', () => {
     createServer(db, schemas, input('a', 25565));
-    setDesiredState(db, 'a', 'running');
+    setDesiredState(db, ref('a'), 'running');
     expect(getServer(db, schemas, 'a')).toMatchObject({ desiredState: 'running', observedState: 'unknown' });
-    setObservedState(db, 'a', 'running');
-    setDesiredState(db, 'a', 'stopped');
+    setObservedState(db, ref('a'), 'running');
+    setDesiredState(db, ref('a'), 'stopped');
     expect(getServer(db, schemas, 'a')).toMatchObject({ desiredState: 'stopped', observedState: 'running' });
   });
 
   it('refuses unknown states and missing servers', () => {
     createServer(db, schemas, input('a', 25565));
     expect(codeOf(() => {
-      setDesiredState(db, 'a', 'paused' as never);
+      setDesiredState(db, ref('a'), 'paused' as never);
     })).toBe('invalid');
     expect(codeOf(() => {
-      setObservedState(db, 'a', 'guessing' as never);
+      setObservedState(db, ref('a'), 'guessing' as never);
     })).toBe('invalid');
     expect(codeOf(() => {
-      setDesiredState(db, 'zzz', 'running');
+      setDesiredState(db, ref('zzz'), 'running');
     })).toBe('not_found');
     expect(codeOf(() => {
-      setObservedState(db, 'zzz', 'running');
+      setObservedState(db, ref('zzz'), 'running');
     })).toBe('not_found');
+  });
+});
+
+describe('registration identity (#97)', () => {
+  it('rejects work meant for a registration that was deleted and replaced under the same id', () => {
+    const old = createServer(db, schemas, input('a', 25565));
+    deleteServer(db, old, 'a');
+    const replacement = createServer(db, schemas, input('a', 25565));
+    expect(replacement.registrationId).not.toBe(old.registrationId);
+    for (const stale of [
+      () => {
+        setDesiredState(db, old, 'running');
+      },
+      () => {
+        setObservedState(db, old, 'failed');
+      },
+      () => {
+        updateServer(db, schemas, old, { displayName: 'late' });
+      },
+      () => {
+        deleteServer(db, old, 'a');
+      },
+    ]) {
+      expect(codeOf(stale)).toBe('stale_registration');
+    }
+    expect(getServer(db, schemas, 'a')).toEqual(replacement);
+  });
+
+  it('keeps the identity through changes', () => {
+    const made = createServer(db, schemas, input('a', 25565));
+    setObservedState(db, made, 'running');
+    expect(updateServer(db, schemas, made, { displayName: 'renamed' }).registrationId).toBe(made.registrationId);
   });
 });
 
@@ -194,7 +237,7 @@ describe('metadata versioning', () => {
 
   it('ignores undefined entries in an update instead of wiping stored fields', () => {
     createServer(db, schemas, input('a', 25565));
-    const updated = updateServer(db, schemas, 'a', { ports: undefined, installDir: undefined, displayName: 'Kept' });
+    const updated = updateServer(db, schemas, ref('a'), { ports: undefined, installDir: undefined, displayName: 'Kept' });
     expect(updated).toMatchObject({ displayName: 'Kept', installDir: join(dir, 'a') });
     expect(updated.ports).toEqual([{ name: 'game', port: 25565, protocol: 'tcp' }]);
   });
@@ -202,54 +245,54 @@ describe('metadata versioning', () => {
   it('repairs an unreadable game block only by a replacement, never one newer than this build', () => {
     createServer(db, schemas, input('a', 25565));
     db.prepare('UPDATE servers SET game_data = ? WHERE id = ?').run('{"motd":5}', 'a');
-    expect(codeOf(() => updateServer(db, schemas, 'a', { displayName: 'x' }))).toBe('invalid');
-    expect(updateServer(db, schemas, 'a', { gameData: { motd: 'fixed', slots: 1 } }).gameData).toEqual({ motd: 'fixed', slots: 1 });
+    expect(codeOf(() => updateServer(db, schemas, ref('a'), { displayName: 'x' }))).toBe('invalid');
+    expect(updateServer(db, schemas, ref('a'), { gameData: { motd: 'fixed', slots: 1 } }).gameData).toEqual({ motd: 'fixed', slots: 1 });
     db.prepare('UPDATE servers SET game_schema_version = 9 WHERE id = ?').run('a');
-    expect(codeOf(() => updateServer(db, schemas, 'a', { gameData: { motd: 'x', slots: 1 } }))).toBe('invalid');
+    expect(codeOf(() => updateServer(db, schemas, ref('a'), { gameData: { motd: 'x', slots: 1 } }))).toBe('invalid');
   });
 
   it('keeps an explicit null game block on update', () => {
     createServer(db, schemas, input('n', 25570, { game: 'nullable', gameData: { a: 'x' } }));
-    expect(updateServer(db, schemas, 'n', { gameData: null }).gameData).toBeNull();
-    expect(updateServer(db, schemas, 'n', { displayName: 'Same data' }).gameData).toBeNull();
+    expect(updateServer(db, schemas, ref('n'), { gameData: null }).gameData).toBeNull();
+    expect(updateServer(db, schemas, ref('n'), { displayName: 'Same data' }).gameData).toBeNull();
   });
 });
 
 describe('updating and deleting', () => {
   it('changes editable fields and keeps the rest, including the states', () => {
     createServer(db, schemas, input('a', 25565));
-    setObservedState(db, 'a', 'running');
-    const updated = updateServer(db, schemas, 'a', { displayName: 'Renamed', ports: [{ name: 'game', port: 25570, protocol: 'tcp' }], gameData: { motd: 'new', slots: 5 } });
+    setObservedState(db, ref('a'), 'running');
+    const updated = updateServer(db, schemas, ref('a'), { displayName: 'Renamed', ports: [{ name: 'game', port: 25570, protocol: 'tcp' }], gameData: { motd: 'new', slots: 5 } });
     expect(updated).toMatchObject({ displayName: 'Renamed', observedState: 'running', gameData: { motd: 'new', slots: 5 } });
     expect(updated.ports).toEqual([{ name: 'game', port: 25570, protocol: 'tcp' }]);
   });
 
   it('keeps its own ports and directories without conflicting with itself', () => {
     createServer(db, schemas, input('a', 25565));
-    expect(() => updateServer(db, schemas, 'a', { displayName: 'Same' })).not.toThrow();
+    expect(() => updateServer(db, schemas, ref('a'), { displayName: 'Same' })).not.toThrow();
   });
 
   it('applies the same conflict rules as registration, rolling back on failure', () => {
     createServer(db, schemas, input('a', 25565));
     createServer(db, schemas, input('b', 25566));
-    expect(codeOf(() => updateServer(db, schemas, 'b', { ports: [{ name: 'game', port: 25565, protocol: 'tcp' }] }))).toBe('port_conflict');
-    expect(codeOf(() => updateServer(db, schemas, 'b', { installDir: join(dir, 'a') }))).toBe('directory_overlap');
+    expect(codeOf(() => updateServer(db, schemas, ref('b'), { ports: [{ name: 'game', port: 25565, protocol: 'tcp' }] }))).toBe('port_conflict');
+    expect(codeOf(() => updateServer(db, schemas, ref('b'), { installDir: join(dir, 'a') }))).toBe('directory_overlap');
     expect(getServer(db, schemas, 'b')?.ports).toEqual([{ name: 'game', port: 25566, protocol: 'tcp' }]);
-    expect(codeOf(() => updateServer(db, schemas, 'zzz', { displayName: 'x' }))).toBe('not_found');
-    expect(codeOf(() => updateServer(db, schemas, 'a', Object.assign({ displayName: 'x' }, { id: 'other' })))).toBe('invalid');
+    expect(codeOf(() => updateServer(db, schemas, ref('zzz'), { displayName: 'x' }))).toBe('not_found');
+    expect(codeOf(() => updateServer(db, schemas, ref('a'), Object.assign({ displayName: 'x' }, { id: 'other' })))).toBe('invalid');
   });
 
   it('deletes only with the id as confirmation and frees its ports', () => {
     createServer(db, schemas, input('a', 25565));
     expect(codeOf(() => {
-      deleteServer(db, 'a', 'yes');
+      deleteServer(db, ref('a'), 'yes');
     })).toBe('confirmation_required');
     expect(getServer(db, schemas, 'a')).toBeDefined();
-    deleteServer(db, 'a', 'a');
+    deleteServer(db, ref('a'), 'a');
     expect(getServer(db, schemas, 'a')).toBeUndefined();
     expect(db.prepare('SELECT COUNT(*) AS n FROM server_ports').get()).toEqual({ n: 0 });
     expect(codeOf(() => {
-      deleteServer(db, 'a', 'a');
+      deleteServer(db, ref('a'), 'a');
     })).toBe('not_found');
     expect(() => createServer(db, schemas, input('b', 25565))).not.toThrow();
   });
