@@ -32,8 +32,8 @@ const launch = {
   probe: { kind: 'none' },
 };
 const valid: Record<OperationName, unknown> = {
-  registerDefinition: { serverId: 'alpha', actor, registration: { definition: launch, consoleFilter: { refuseInput: [], redactOutput: [] }, directories } },
-  removeDefinition: { serverId: 'alpha', actor },
+  registerDefinition: { serverId: 'alpha', registrationId: '11111111-1111-4111-8111-111111111111', actor, registration: { definition: launch, consoleFilter: { refuseInput: [], redactOutput: [] }, directories } },
+  removeDefinition: { serverId: 'alpha', registrationId: '11111111-1111-4111-8111-111111111111', actor },
   start: { serverId: 'alpha', actor },
   gracefulStop: { serverId: 'alpha', actor },
   restart: { serverId: 'alpha', actor },

@@ -47,6 +47,7 @@ export interface RegistrationDeps {
 /** A `removeDefinition` request that passed its schema. */
 interface RemoveRequest {
   readonly serverId: string;
+  readonly registrationId: string;
   readonly actor: Actor;
 }
 
@@ -127,14 +128,16 @@ async function afterFailedSave(deps: RegistrationDeps, request: RemoveRequest, f
  * a secret the probe does not name.
  */
 async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, claimed: DefinitionEntry): Promise<string> {
-  const { registration, directories } = claimed;
+  const { registration, directories, registrationId } = claimed;
   const { serverId } = request;
   const hash = definitionHash(registration);
   const existing: StateRecord | undefined = await stored(deps.log, serverId, () => deps.store.read(serverId));
   // An identical definition is accepted in any state: it rewrites the files, which repairs a lost launch file.
   // The same paths naming other directories are a change, and so is another secret (ADR 0005 section 8).
-  const changes = existing?.definitionHash !== hash || !sameDirectories(existing.directories, directories);
-  const secrets = await plannedSecrets(deps, request, registration, existing);
+  // Another registration of the ID is a change too, and takes over nothing, the stored secrets included.
+  const same = existing?.registrationId === registrationId ? existing : undefined;
+  const changes = same?.definitionHash !== hash || !sameDirectories(same.directories, directories);
+  const secrets = await plannedSecrets(deps, request, registration, same);
   if ((changes || changesSecrets(secrets)) && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) {
     throw new RefusedError('conflict');
   }
@@ -147,7 +150,7 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
       progress.secretsReplaced = replaced;
     });
   try {
-    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, { beforeWrite, applied: () => { progress.applied = true; } }));
+    await stored(deps.log, serverId, () => deps.store.save(serverId, claimed, { beforeWrite, applied: () => { progress.applied = true; } }));
     await dropSecrets(deps, request, secrets);
   } catch (error) {
     // Rewriting files that were already whole changes nothing.
@@ -222,7 +225,7 @@ async function register(deps: RegistrationDeps, locks: Locks, request: RegisterR
     await requireTools(deps, serverId, registration);
     return locks.claim('directories', async () => {
       const directories = await claimDirectories(deps, serverId, registration);
-      return { serverId, definitionHash: await saveRecorded(deps, request, { registration, directories }) };
+      return { serverId, definitionHash: await saveRecorded(deps, request, { registrationId: request.registrationId, registration, directories }) };
     });
   });
 }
@@ -254,7 +257,7 @@ async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, ex
  * @param lock - The per-server lock.
  * @param request - The request.
  * @returns The response.
- * @throws {RefusedError} `unknown-server`, or `conflict` for the state.
+ * @throws {RefusedError} `unknown-server`, or `conflict` for the state or another registration of the ID.
  */
 async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRequest): Promise<{ accepted: true }> {
   const { serverId } = request;
@@ -266,6 +269,8 @@ async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRe
       await clearSecrets(deps, request);
       throw new RefusedError('unknown-server');
     }
+    // A removal of an earlier registration must not take the one that replaced it.
+    if (existing.registrationId !== request.registrationId) throw new RefusedError('conflict');
     if (!CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
     await removeRecorded(deps, request, existing);
     return { accepted: true } as const;

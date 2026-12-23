@@ -71,7 +71,7 @@ describe('supervisor startup', () => {
         sent.end(JSON.stringify(body));
       });
     // The registration handlers are wired: an unregistered server is unknown rather than not implemented.
-    expect((await send('removeDefinition', { serverId: 'alpha', actor: { userId: 'u1', role: 'admin', requestId: 'req-1' } })).status).toBe(404);
+    expect((await send('removeDefinition', { serverId: 'alpha', registrationId: '11111111-1111-4111-8111-111111111111', actor: { userId: 'u1', role: 'admin', requestId: 'req-1' } })).status).toBe(404);
     // And `health` counts the store's records.
     mkdirSync(join(dir, 'servers'), { recursive: true });
     writeFileSync(join(dir, 'servers', 'beta.json'), '{}');

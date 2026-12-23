@@ -6,10 +6,12 @@ import {
   parseLaunchRecord,
   parseStateRecord,
   RECORD_VERSION,
+  type LaunchRecord,
   validateRegistration,
   type ParsedRecord,
   type Policy,
   type Refusal,
+  type RunRecord,
   type StateRecord,
 } from '@gsm/contract/launch';
 import { sameDirectories, type DirectorySet } from '../directories/identity.ts';
@@ -41,8 +43,18 @@ type LoadResult =
 
 /** A registration and what its directory paths name. */
 export interface DefinitionEntry {
+  /** The manager's identity for this registration of the server ID. */
+  readonly registrationId: string;
   readonly registration: Registration;
   readonly directories: DirectorySet;
+}
+
+/** What the supervisor knows of a server's process, replaced as a whole. */
+interface ProcessState {
+  readonly lifecycle: StateRecord['lifecycle'];
+  readonly desired: StateRecord['desired'];
+  /** Omitted once no process of the run can be alive. */
+  readonly run?: RunRecord;
 }
 
 /** What a caller of a save is told. */
@@ -65,16 +77,27 @@ interface DefinitionList {
  */
 export interface DefinitionStore {
   /**
-   * Stores a validated registration. The state file is written last and commits it.
+   * Stores a validated registration. The state file is written last and commits it. Under a new
+   * `registrationId` nothing is carried over from what was stored before.
    * @param serverId - The server.
-   * @param registration - A registration that passed `validateRegistration`.
-   * @param directories - What its directory paths named, from `identifyDirectories`.
+   * @param entry - A registration that passed `validateRegistration`, what its directory paths named
+   *   (from `identifyDirectories`) and the manager's identity for it.
    * @param hooks - What the caller is told on the way.
    * @returns The definition hash.
    * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
    * @throws {RangeError} When the records would be too large to read back; nothing is written.
    */
-  save(serverId: string, registration: Registration, directories: DirectorySet, hooks?: SaveHooks): Promise<string>;
+  save(serverId: string, entry: DefinitionEntry, hooks?: SaveHooks): Promise<string>;
+  /**
+   * Records what is known of a server's process. The launch file is not touched.
+   * @param serverId - The server.
+   * @param registrationId - The registration the state belongs to.
+   * @param state - The new process state.
+   * @returns False, writing nothing, when the server is not registered under that identity.
+   * @throws {StoreError} When the state file is corrupt or newer.
+   * @throws {RangeError} When the state does not match its schema; nothing is written.
+   */
+  setProcessState(serverId: string, registrationId: string, state: ProcessState): Promise<boolean>;
   /**
    * @returns Every state record that can be read, and the servers whose record cannot.
    * @throws {Error} When the directory cannot be listed.
@@ -206,6 +229,29 @@ async function ensureDirectories(dirs: Directories): Promise<void> {
 }
 
 /**
+ * What was stored for this registration. Another one's hold, process and desired state are not its own.
+ * @param found - The stored record of the server ID.
+ * @param registrationId - The registration.
+ * @returns The record, or undefined when there is none for this registration.
+ */
+function sameRegistration(found: StateRecord | undefined, registrationId: string): StateRecord | undefined {
+  return found?.registrationId === registrationId ? found : undefined;
+}
+
+/**
+ * The state record a save writes. What the supervisor knows of the server outlives a change of its
+ * definition, so a hold is never dropped by one.
+ * @param existing - The record of the same registration, if any.
+ * @param record - What both files hold.
+ * @param entry - The registration being saved.
+ * @returns The new state record.
+ */
+function stateOf(existing: StateRecord | undefined, record: LaunchRecord, entry: DefinitionEntry): StateRecord {
+  const { registrationId, directories } = entry;
+  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', directories };
+}
+
+/**
  * {@link DefinitionStore.save}.
  * @param dirs - The store's directories.
  * @param serverId - The server.
@@ -219,11 +265,10 @@ async function saveDefinition(
   entry: DefinitionEntry,
   hooks: SaveHooks = {},
 ): Promise<string> {
-  const { registration, directories } = entry;
-  const existing = await readChangeable(dirs, serverId);
+  const { registrationId, registration, directories } = entry;
+  const existing = sameRegistration(await readChangeable(dirs, serverId), registrationId);
   const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
-  // What the supervisor knows of the server outlives a registration change, so a hold is never dropped by one.
-  const state: StateRecord = { ...existing, ...record, lifecycle: existing?.lifecycle ?? 'stopped', directories };
+  const state = stateOf(existing, record, entry);
   // The hash and both texts are taken with no await between them, so a caller that changes its object cannot split them.
   const launchText = JSON.stringify(record);
   const stateText = JSON.stringify(state);
@@ -237,6 +282,27 @@ async function saveDefinition(
   await writeFileAtomically(fileIn(dirs.launch, serverId), launchText, 0o640, repairs ? applied : undefined);
   await writeFileAtomically(fileIn(dirs.servers, serverId), stateText, 0o600, applied);
   return record.definitionHash;
+}
+
+/**
+ * {@link DefinitionStore.setProcessState}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @param registrationId - The registration the state belongs to.
+ * @param state - The new process state.
+ * @returns False when the server is not registered under that identity.
+ */
+async function saveProcessState(dirs: Directories, serverId: string, registrationId: string, state: ProcessState): Promise<boolean> {
+  const existing = await readState(dirs, serverId);
+  if (existing?.registrationId !== registrationId) return false;
+  const next: StateRecord = { ...existing, lifecycle: state.lifecycle, desired: state.desired };
+  if (state.run === undefined) delete next.run;
+  else next.run = state.run;
+  const text = JSON.stringify(next);
+  // A record that could not be read back would lose the run it is meant to keep.
+  if (parseStateRecord(serverId, text).kind !== 'ok' || Buffer.byteLength(text) > MAX_FILE_BYTES) throw new RangeError('the process state cannot be stored');
+  await writeFileAtomically(fileIn(dirs.servers, serverId), text, 0o600);
+  return true;
 }
 
 /**
@@ -329,7 +395,8 @@ function countServers(dirs: Directories): number | undefined {
 export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
   const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
   return {
-    save: (serverId, registration, directories, hooks) => saveDefinition(dirs, serverId, { registration, directories }, hooks),
+    save: (serverId, entry, hooks) => saveDefinition(dirs, serverId, entry, hooks),
+    setProcessState: (serverId, registrationId, state) => saveProcessState(dirs, serverId, registrationId, state),
     list: () => listDefinitions(dirs),
     setHold: (record, holdUntil, written) =>
       writeFileAtomically(fileIn(dirs.servers, record.serverId), JSON.stringify({ ...record, holdUntil }), 0o600, written),

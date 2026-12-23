@@ -4,6 +4,9 @@ import Type, { type Static } from 'typebox';
 export const SERVER_ID_PATTERN = '^[a-z0-9][a-z0-9-]{0,39}$';
 export const ServerIdSchema = Type.String({ pattern: SERVER_ID_PATTERN });
 
+/** The manager's identity for one registration of a server ID: a UUID, never reused (#97). */
+export const RegistrationIdSchema = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
+
 /** An identifier for something the supervisor or the manager names (a secret, a tool, a port, a reason). */
 export const NameSchema = Type.String({ pattern: '^[a-z][a-z0-9_-]{0,31}$' });
 
