@@ -107,6 +107,11 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   // The supervisor's own secret store (#151).
   'server.secret_set': SecretChange,
   'server.secret_removed': SecretChange,
+  // The inactivity countdown was held (#152): why, and for how long after the cap.
+  'server.hold_set': Type.Object(
+    { reason: Type.Enum(['backup', 'save']), ttlMs: Count, role: Type.Optional(Role) },
+    { additionalProperties: false },
+  ),
   // A registered directory was no longer the one registered when it was about to be used (#123). No path is recorded.
   'server.directory_refused': Type.Object({ cause: Type.Enum(['changed', 'claimed']) }, { additionalProperties: false }),
   // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the

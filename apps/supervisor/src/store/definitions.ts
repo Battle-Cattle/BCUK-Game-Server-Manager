@@ -81,6 +81,13 @@ export interface DefinitionStore {
    */
   list(): Promise<DefinitionList>;
   /**
+   * Records until when a server's inactivity countdown is held. The launch file is not touched.
+   * @param record - The server's record, as just read.
+   * @param holdUntil - The time, as `toISOString` writes it.
+   * @param written - Called once the new record is in place, even if the call then fails.
+   */
+  setHold(record: StateRecord, holdUntil: string, written?: () => void): Promise<void>;
+  /**
    * @param serverId - The server.
    * @returns The state record, or undefined when the server is not registered.
    * @throws {StoreError} When the state file is corrupt or newer.
@@ -215,7 +222,8 @@ async function saveDefinition(
   const { registration, directories } = entry;
   const existing = await readChangeable(dirs, serverId);
   const record = { schemaVersion: RECORD_VERSION, serverId, definitionHash: definitionHash(registration), registration } as const;
-  const state: StateRecord = { ...record, lifecycle: existing?.lifecycle ?? 'stopped', directories };
+  // What the supervisor knows of the server outlives a registration change, so a hold is never dropped by one.
+  const state: StateRecord = { ...existing, ...record, lifecycle: existing?.lifecycle ?? 'stopped', directories };
   // The hash and both texts are taken with no await between them, so a caller that changes its object cannot split them.
   const launchText = JSON.stringify(record);
   const stateText = JSON.stringify(state);
@@ -323,6 +331,8 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
   return {
     save: (serverId, registration, directories, hooks) => saveDefinition(dirs, serverId, { registration, directories }, hooks),
     list: () => listDefinitions(dirs),
+    setHold: (record, holdUntil, written) =>
+      writeFileAtomically(fileIn(dirs.servers, record.serverId), JSON.stringify({ ...record, holdUntil }), 0o600, written),
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),

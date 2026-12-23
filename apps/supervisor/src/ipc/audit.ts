@@ -36,6 +36,19 @@ export interface SecretRecord {
   readonly size: number;
 }
 
+/** A hold on a server's inactivity countdown. */
+export interface HoldRecord {
+  readonly serverId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly requestId: string;
+  readonly reason: 'backup' | 'save';
+  /** How long this call holds for, after the cap. */
+  readonly ttlMs: number;
+  /** `failure` when the hold was stored although the call then failed. */
+  readonly outcome: 'success' | 'failure';
+}
+
 /** A registered directory that was refused when it was about to be used. */
 export interface DirectoryRefusalRecord {
   readonly serverId: string;
@@ -63,6 +76,12 @@ export interface AuditSink {
    * @param record - The change.
    */
   secretChanged(record: SecretRecord): void;
+  /**
+   * Writes one audit line for a hold that has been stored. A failed write is logged and remembered,
+   * never thrown: the hold stands.
+   * @param record - The hold.
+   */
+  held(record: HoldRecord): void;
   /**
    * Writes one audit line for a use-time directory check that failed. A failed write is logged and
    * remembered, never thrown: the caller still gets its refusal.
@@ -146,6 +165,13 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
       append(
         { ...event, type: record.type, outcome: 'success', details: { size: record.size, ...role } },
         { type: record.type, serverId: record.serverId },
+      );
+    },
+    held: (record) => {
+      const { event, role } = requested(record);
+      append(
+        { ...event, type: 'server.hold_set', outcome: record.outcome, details: { reason: record.reason, ttlMs: record.ttlMs, ...role } },
+        { type: 'server.hold_set', serverId: record.serverId },
       );
     },
     directoryRefused: ({ serverId, cause }) => {

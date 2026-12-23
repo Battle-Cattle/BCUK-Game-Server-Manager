@@ -29,6 +29,8 @@ const StateRecordSchema = Type.Object(
   {
     ...stored,
     lifecycle: Type.Enum(SERVER_STATES),
+    /** Until when the inactivity countdown is held (`inactivity.hold`, ADR 0005 section 6); a past time holds nothing. */
+    holdUntil: Type.Optional(Type.String({ maxLength: 40, pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` })),
     directories: Type.Object({ install: directory, data: directory, working: directory }, { additionalProperties: false }),
   },
   { additionalProperties: false },

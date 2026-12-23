@@ -5,7 +5,8 @@ import { claimedByOther, hasMoved, identifyDirectories, sameDirectories, type Di
 import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
-import { StoreError, type DefinitionEntry, type DefinitionStore } from '../store/definitions.ts';
+import { stored } from '../ipc/stored.ts';
+import type { DefinitionEntry, DefinitionStore } from '../store/definitions.ts';
 import type { SecretStore } from '../store/secrets.ts';
 import { createKeyedLock, type KeyedLock } from './lock.ts';
 import {
@@ -36,6 +37,8 @@ export interface RegistrationDeps {
   readonly installRoot: string;
   readonly audit: AuditSink;
   readonly log: Logger;
+  /** Serialises calls for one server; shared with every other handler that writes a server's record. */
+  readonly serverLock: KeyedLock;
 }
 
 /** A `removeDefinition` request that passed its schema. */
@@ -48,28 +51,6 @@ interface RemoveRequest {
 interface RegisterRequest extends RemoveRequest {
   readonly registration: Registration;
   readonly secrets?: Readonly<Record<string, string>>;
-}
-
-/**
- * Runs a store call, turning a record that must not be touched into a refusal and logging it for the
- * operator.
- * @param log - The logger.
- * @param serverId - The server.
- * @param call - The store call.
- * @returns What the call returns.
- * @throws {RefusedError} `conflict` for a corrupt or newer record, `refused` for one too large to store.
- */
-async function stored<T>(log: Logger, serverId: string, call: () => Promise<T>): Promise<T> {
-  try {
-    return await call();
-  } catch (error) {
-    if (error instanceof StoreError) {
-      log.error({ serverId, problem: error.problem }, 'a stored server record cannot be used');
-      throw new RefusedError('conflict');
-    }
-    if (error instanceof RangeError) throw new RefusedError('refused');
-    throw error;
-  }
 }
 
 /**
@@ -276,7 +257,7 @@ async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRe
  * @returns The handlers, for the local interface.
  */
 export function registrationHandlers(deps: RegistrationDeps): Readonly<Partial<Record<OperationName, Handler>>> {
-  const locks: Locks = { server: createKeyedLock(), claim: createKeyedLock() };
+  const locks: Locks = { server: deps.serverLock, claim: createKeyedLock() };
   // The router has checked each request against its operation's schema before a handler sees it.
   return {
     registerDefinition: (request) => register(deps, locks, request as unknown as RegisterRequest),

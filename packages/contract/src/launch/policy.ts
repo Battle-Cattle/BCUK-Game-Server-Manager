@@ -15,6 +15,7 @@ const DEFAULT_CAPS = {
   probeRequestTimeoutMs: 30_000,
   probeMaxAgeMs: 10 * 60_000,
   probeCacheAllowanceMs: 10 * 60_000,
+  holdMs: 10 * 60_000,
 };
 export type Caps = Readonly<typeof DEFAULT_CAPS>;
 
@@ -43,6 +44,8 @@ const PolicyFileSchema = Type.Object(
           // The range of the cgroup `cpu.weight` file.
           cpuWeight: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000 })),
           stopTimeoutMs: TimeCap,
+          // The longest one `inactivity.hold` call may hold for.
+          holdMs: TimeCap,
           probeRequestTimeoutMs: TimeCap,
           probeMaxAgeMs: TimeCap,
           // Zero forbids any cache allowance.
