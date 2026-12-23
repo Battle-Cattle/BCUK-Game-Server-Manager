@@ -117,7 +117,7 @@ export async function route(req: IncomingMessage, deps: RouterDeps, known: Known
   if (!isValidRequest(operation, body)) throw new RefusedError('bad-request');
   const request = body as Readonly<Record<string, unknown>>;
   noteIdentity(request, known);
-  if (operation === 'sendConsoleInput' && !deps.consoleRate.allow(known.serverId ?? '')) throw new RefusedError('rate-limited');
+  if ((operation === 'sendConsoleInput' || operation === 'sendJobInput') && !deps.consoleRate.allow(known.serverId ?? '')) throw new RefusedError('rate-limited');
   if (OPERATIONS[operation].streaming) {
     const release = deps.streams.acquire();
     if (release === undefined) throw new RefusedError('busy');

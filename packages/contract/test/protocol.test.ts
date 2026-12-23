@@ -48,13 +48,16 @@ const valid: Record<OperationName, unknown> = {
   getInactivityState: { serverId: 'alpha' },
   health: {},
   'inactivity.hold': { serverId: 'alpha', actor, reason: 'backup', ttlMs: 30000 },
-  runJob: { serverId: 'alpha', actor, toolId: 'downloader', arguments: ['--x'], registeredCommands: ['/auth login device'], timeoutMs: 60000 },
+  runJob: { serverId: 'alpha', actor, job: 'download', options: ['force'] },
+  getJob: { serverId: 'alpha', jobId: 'job-1' },
+  sendJobInput: { serverId: 'alpha', actor, jobId: 'job-1', text: '/auth login device' },
+  streamJob: { serverId: 'alpha', actor, jobId: 'job-1' },
 };
 const ok = (name: OperationName, request: unknown): boolean => Value.Check(OPERATIONS[name].request, request);
 
 describe('operation set', () => {
-  it('is the 15 operations of ADR 0002 plus the hold and the job', () => {
-    expect(OPERATION_NAMES).toHaveLength(17);
+  it('is the 15 operations of ADR 0002 plus the hold and the four of jobs', () => {
+    expect(OPERATION_NAMES).toHaveLength(20);
     expect(Object.keys(valid).sort()).toEqual([...OPERATION_NAMES].sort());
   });
 
@@ -76,13 +79,13 @@ describe('operation set', () => {
     it('refuses an over-long string in every bounded field, nested ones included', () => {
       const request = valid[name] as Record<string, unknown>;
       const long = 'x'.repeat(5000);
-      const bounded = ['reason', 'text', 'confirmation', 'toolId'].filter((key) => key in request);
+      const bounded = ['reason', 'text', 'confirmation', 'job', 'jobId'].filter((key) => key in request);
       for (const key of bounded) expect(ok(name, { ...request, [key]: long })).toBe(false);
       if ('actor' in request) {
         for (const key of ['userId', 'role', 'requestId']) expect(ok(name, { ...request, actor: { ...actor, [key]: long } })).toBe(false);
       }
       if ('arguments' in request) expect(ok(name, { ...request, arguments: [long] })).toBe(false);
-      if ('registeredCommands' in request) expect(ok(name, { ...request, registeredCommands: [long] })).toBe(false);
+      if ('options' in request) expect(ok(name, { ...request, options: [long] })).toBe(false);
     });
   });
 });
@@ -98,6 +101,52 @@ describe('registration bounds', () => {
   });
   it('refuses an over-long secret value', () => {
     expect(ok('registerDefinition', { ...(valid.registerDefinition as object), secrets: { probe: long } })).toBe(false);
+  });
+});
+
+describe('jobs', () => {
+  const job = {
+    name: 'download',
+    toolId: 'downloader',
+    arguments: ['--download'],
+    options: [{ name: 'force', arguments: ['--force'] }],
+    workingDirectory: 'alpha',
+    environment: {},
+    limits: {},
+    timeoutMs: 60000,
+    consoleCommands: ['/auth login device'],
+    redactOutput: [{ afterPrefix: 'code: ' }],
+  };
+  const registered = (jobs: unknown): boolean =>
+    ok('registerDefinition', { ...(valid.registerDefinition as object), registration: { definition: launch, consoleFilter: { refuseInput: [], redactOutput: [] }, directories, jobs } });
+
+  it('travel in a registration, with a closed shape', () => {
+    expect(registered([job])).toBe(true);
+    expect(registered([{ ...job, command: 'sh -c x' }])).toBe(false);
+    expect(registered([{ ...job, toolId: '/bin/sh' }])).toBe(false);
+    expect(registered([{ ...job, workingDirectory: '../x' }])).toBe(false);
+    expect(registered([{ ...job, timeoutMs: 3_600_001 }])).toBe(false);
+    expect(registered([{ ...job, consoleCommands: ['a\nb'] }])).toBe(false);
+    expect(registered(Array.from({ length: 9 }, () => job))).toBe(false);
+  });
+
+  it('are picked by name, each option once, and input is one line', () => {
+    expect(ok('runJob', { serverId: 'alpha', actor, job: 'download' })).toBe(true);
+    expect(ok('runJob', { serverId: 'alpha', actor, job: 'download', options: ['force', 'force'] })).toBe(false);
+    expect(ok('runJob', { serverId: 'alpha', actor, job: 'download', options: ['--force'] })).toBe(false);
+    expect(ok('sendJobInput', { ...(valid.sendJobInput as object), text: 'a\nb' })).toBe(false);
+    expect(ok('getJob', { serverId: 'alpha', jobId: '../x' })).toBe(false);
+  });
+
+  it('report each outcome, and only a completed one has an exit code', () => {
+    const report = { serverId: 'alpha', jobId: 'job-1', job: 'download', startedAt: '2026-12-23T00:00:00Z' };
+    const has = (outcome: unknown): boolean => Value.Check(OPERATIONS.getJob.response, { ...report, outcome });
+    for (const state of ['running', 'failed', 'timed-out', 'unknown']) {
+      expect(has({ state })).toBe(true);
+      expect(has({ state, exitCode: 0 })).toBe(false);
+    }
+    expect(has({ state: 'completed', exitCode: 0 })).toBe(true);
+    expect(has({ state: 'completed' })).toBe(false);
   });
 });
 
@@ -137,7 +186,7 @@ describe('applyUpdate', () => {
 describe('no command string, no echoed secret', () => {
   it('refuses a command, shell or path field on every operation', () => {
     for (const name of OPERATION_NAMES) {
-      for (const field of ['command', 'shell', 'cmd', 'path', 'executable']) {
+      for (const field of ['command', 'shell', 'cmd', 'path', 'executable', 'toolId', 'arguments', 'environment', 'timeoutMs', 'workingDirectory', 'limits']) {
         expect(ok(name, { ...(valid[name] as object), [field]: 'rm -rf /' })).toBe(false);
       }
     }
