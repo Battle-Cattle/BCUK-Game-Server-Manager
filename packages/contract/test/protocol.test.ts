@@ -186,8 +186,10 @@ describe('applyUpdate', () => {
 describe('no command string, no echoed secret', () => {
   it('refuses a command, shell or path field on every operation', () => {
     for (const name of OPERATION_NAMES) {
-      for (const field of ['command', 'shell', 'cmd', 'path', 'executable', 'toolId', 'arguments', 'environment', 'timeoutMs', 'workingDirectory', 'limits']) {
-        expect(ok(name, { ...(valid[name] as object), [field]: 'rm -rf /' })).toBe(false);
+      // Each value has the type the field would have, so only the field itself can be what is refused.
+      const forbidden = { command: 'rm -rf /', shell: 'sh', cmd: 'rm', path: '/tmp/x', executable: 'java', toolId: 'downloader', arguments: ['--x'], environment: { KEY: 'v' }, timeoutMs: 60000, workingDirectory: 'alpha', limits: { memoryMb: 128 } };
+      for (const [field, value] of Object.entries(forbidden)) {
+        expect(ok(name, { ...(valid[name] as object), [field]: value })).toBe(false);
       }
     }
   });
