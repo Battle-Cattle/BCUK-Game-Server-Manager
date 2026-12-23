@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type * as Fs from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuditSink } from '../src/ipc/audit.ts';
 import { startIpcServer, type IpcServer } from '../src/ipc/server.ts';
 import { activeHold, holdHandlers } from '../src/inactivity/hold.ts';
+import { jobHandlers } from '../src/jobs/handlers.ts';
+import { createToolRegistry } from '../src/jobs/registry.ts';
 import { registrationHandlers } from '../src/registration/handlers.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import { createDefinitionStore } from '../src/store/definitions.ts';
@@ -106,6 +109,17 @@ const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debu
 const logged = (): unknown[] => Object.values(log).map((method) => method.mock.calls);
 /** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
 const logger = log as never;
+const toolsDir = (): string => join(dir, 'tools');
+/**
+ * Admits a tool to the registry, as the manager would.
+ * @param name - The tool.
+ * @param bytes - Its content.
+ * @param pinned - The content whose digest is pinned.
+ */
+function admit(name: string, bytes = 'TOOL', pinned = bytes): void {
+  writeFileSync(join(toolsDir(), name), bytes, { mode: 0o755 });
+  writeFileSync(join(toolsDir(), `${name}.json`), JSON.stringify({ sha256: createHash('sha256').update(pinned).digest('hex') }), { mode: 0o644 });
+}
 const stateFile = (): string => join(dir, 'servers', 'alpha.json');
 const launchFile = (): string => join(dir, 'launch', 'alpha.json');
 const setState = (lifecycle: string): void => {
@@ -160,6 +174,8 @@ beforeEach(async () => {
   const audit = createAuditSink(auditDir, logger);
   const store = createDefinitionStore(dir, policy);
   const serverLock = createKeyedLock();
+  mkdirSync(toolsDir(), { mode: 0o755 });
+  const tools = createToolRegistry({ directory: toolsDir(), ownerUid: process.getuid?.() ?? 0 });
   ipc = await startIpcServer({
     socketPath: join(dir, 's.sock'),
     socketGroup: String(process.getgid?.() ?? 0),
@@ -170,8 +186,9 @@ beforeEach(async () => {
     secret: new Secret(SECRET),
     log: logger,
     handlers: {
-      ...registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), audit, log: logger, serverLock }),
+      ...registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, log: logger, serverLock }),
       ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log: logger, serverLock }),
+      ...jobHandlers({ store, tools, audit, log: logger, serverLock }),
     },
   });
 });
@@ -239,23 +256,6 @@ describe('registerDefinition and removeDefinition', () => {
     expect(await remove()).toMatchObject(refusal(404, 'unknown-server'));
     expect(existsSync(stateFile()) || existsSync(launchFile())).toBe(false);
     expect(changes()).toEqual([]);
-  });
-
-  it('refuses a registration with jobs until they are validated (#154), storing nothing', async () => {
-    const job = {
-      name: 'download',
-      toolId: 'downloader',
-      arguments: [],
-      options: [],
-      workingDirectory: registration.definition.workingDirectory,
-      environment: {},
-      limits: {},
-      timeoutMs: 1000,
-      consoleCommands: [],
-      redactOutput: [],
-    };
-    expect(await register({ ...registration, jobs: [job] })).toMatchObject(refusal(501, 'not-implemented'));
-    expect(await call('removeDefinition', { serverId: 'alpha', actor })).toMatchObject(refusal(404, 'unknown-server'));
   });
 
   it('accepts a probe that names a secret', async () => {
@@ -882,5 +882,91 @@ describe('activeHold', () => {
     ['one a clock moved back left far ahead', '2026-01-02T00:00:00.000Z', now + 600_000],
   ])('reads %s', (_, holdUntil, expected) => {
     expect(ends(holdUntil)).toBe(expected);
+  });
+});
+
+describe('jobs (#154)', () => {
+  const job = {
+    name: 'download',
+    toolId: 'downloader',
+    arguments: ['--download'],
+    options: [{ name: 'force', arguments: ['--force'] }],
+    workingDirectory: 'alpha',
+    environment: {},
+    limits: {},
+    timeoutMs: 1000,
+    consoleCommands: [],
+    redactOutput: [],
+  };
+  const withJobs = (change: object = {}): Registration => ({ ...registration, jobs: [{ ...job, ...change }] });
+  const run = (extra: object = {}): ReturnType<typeof call> => call('runJob', { serverId: 'alpha', actor, job: 'download', ...extra });
+  const requests = (): Record<string, unknown>[] => changes().filter((line) => line['type'] === 'server.job_requested');
+
+  it('stores valid jobs, then records a valid request and answers not-implemented', async () => {
+    admit('downloader');
+    expect(await register(withJobs())).toMatchObject({ status: 200 });
+    expect(await run({ options: ['force'] })).toMatchObject(refusal(501, 'not-implemented'));
+    expect(requests()).toEqual([expect.objectContaining({ serverId: 'alpha', outcome: 'failure', details: { job: 'download', toolId: 'downloader', role: 'admin' } })]);
+  });
+
+  it('refuses a job for an unregistered server', async () => {
+    expect(await run()).toMatchObject(refusal(404, 'unknown-server'));
+  });
+
+  it.each([
+    ['an unregistered tool', { toolId: 'other' }],
+    ['an environment name not allowed', { environment: { PATH: '/tmp' } }],
+    ['a limit above its cap', { limits: { memoryMb: 101 } }],
+    ['too many arguments with every option', { arguments: Array.from({ length: 256 }, () => 'a') }],
+  ])('refuses a registration with %s, storing nothing', async (_name, change) => {
+    admit('downloader');
+    expect(await register(withJobs(change))).toMatchObject(refusal(403, 'refused'));
+    expect(existsSync(stateFile())).toBe(false);
+  });
+
+  it('refuses an unknown job, an unknown option and anything else in the request', async () => {
+    admit('downloader');
+    await register(withJobs());
+    expect(await run({ job: 'bootstrap' })).toMatchObject(refusal(403, 'refused'));
+    expect(await run({ options: ['force', 'delete'] })).toMatchObject(refusal(403, 'refused'));
+    expect(await run({ options: ['--force; rm -rf /'] })).toMatchObject(refusal(400, 'bad-request'));
+    expect(await run({ arguments: ['-c'] })).toMatchObject(refusal(400, 'bad-request'));
+    expect(requests()).toEqual([]);
+  });
+
+  it('refuses a stored job the policy no longer allows', async () => {
+    admit('downloader');
+    await register(withJobs({ environment: { GREETING: 'x' } }));
+    const strict = createDefinitionStore(dir, { ...policy, environment: [] });
+    expect(await strict.loadForStart('alpha')).toMatchObject({ ok: false });
+  });
+
+  it.each([
+    ['swapped', (): void => { writeFileSync(join(toolsDir(), 'downloader'), 'OTHER'); }],
+    ['removed', (): void => { rmSync(join(toolsDir(), 'downloader')); }],
+    ['writable by others', (): void => { chmodSync(join(toolsDir(), 'downloader'), 0o757); }],
+    ['a link', (): void => {
+      renameSync(join(toolsDir(), 'downloader'), join(toolsDir(), 'real'));
+      symlinkSync(join(toolsDir(), 'real'), join(toolsDir(), 'downloader'));
+    }],
+    ['without its digest', (): void => { writeFileSync(join(toolsDir(), 'downloader.json'), '{}'); }],
+    ['with a record that is not JSON', (): void => { writeFileSync(join(toolsDir(), 'downloader.json'), 'x'); }],
+    ['in a directory others can write', (): void => { chmodSync(toolsDir(), 0o777); }],
+  ])('refuses to run a tool that is %s', async (_name, tamper) => {
+    admit('downloader');
+    await register(withJobs());
+    tamper();
+    expect(await run()).toMatchObject(refusal(403, 'refused'));
+    expect(requests()).toEqual([]);
+  });
+
+  it('knows no tool without a registry, under another owner or by a path', async () => {
+    admit('downloader');
+    const owner = process.getuid?.() ?? 0;
+    expect(await createToolRegistry(undefined).verify('downloader')).toEqual({ ok: false, problem: 'no-registry' });
+    expect(await createToolRegistry({ directory: toolsDir(), ownerUid: owner + 1 }).verify('downloader')).toEqual({ ok: false, problem: 'untrusted' });
+    const tools = createToolRegistry({ directory: toolsDir(), ownerUid: owner });
+    expect(await tools.verify('../tools/downloader')).toEqual({ ok: false, problem: 'unknown' });
+    expect(await tools.verify('downloader')).toEqual({ ok: true, path: join(toolsDir(), 'downloader') });
   });
 });

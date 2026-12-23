@@ -49,6 +49,16 @@ export interface HoldRecord {
   readonly outcome: 'success' | 'failure';
 }
 
+/** A registered job that was asked for and passed every check. */
+interface JobRecord {
+  readonly serverId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly requestId: string;
+  readonly job: string;
+  readonly toolId: string;
+}
+
 /** A registered directory that was refused when it was about to be used. */
 export interface DirectoryRefusalRecord {
   readonly serverId: string;
@@ -82,6 +92,12 @@ export interface AuditSink {
    * @param record - The hold.
    */
   held(record: HoldRecord): void;
+  /**
+   * Writes one audit line for a job request that passed every check. Its outcome is `failure` while
+   * nothing runs a job (#155). A failed write is logged and remembered, never thrown.
+   * @param record - The request.
+   */
+  jobRequested(record: JobRecord): void;
   /**
    * Writes one audit line for a use-time directory check that failed. A failed write is logged and
    * remembered, never thrown: the caller still gets its refusal.
@@ -172,6 +188,13 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
       append(
         { ...event, type: 'server.hold_set', outcome: record.outcome, details: { reason: record.reason, ttlMs: record.ttlMs, ...role } },
         { type: 'server.hold_set', serverId: record.serverId },
+      );
+    },
+    jobRequested: (record) => {
+      const { event, role } = requested(record);
+      append(
+        { ...event, type: 'server.job_requested', outcome: 'failure', details: { job: record.job, toolId: record.toolId, ...role } },
+        { type: 'server.job_requested', serverId: record.serverId },
       );
     },
     directoryRefused: ({ serverId, cause }) => {

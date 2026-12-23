@@ -47,7 +47,8 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 {
   "runtimes": { "java": "/usr/lib/jvm/java-25-openjdk-amd64/bin/java" },
   "environment": [],
-  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 }
+  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 },
+  "tools": { "directory": "/var/lib/gsm-tools", "ownerUid": 990 }
 }
 ```
 
@@ -75,7 +76,9 @@ A registration may carry `secrets`, keyed by the name its probe's `secretId` use
 
 ## Job contract (#153)
 
-A server's jobs are part of its registration (`jobs`, ADR 0005 section 7), so a job exists only for a registered server and changing one is a change of the definition. `runJob` names a job and may pick from its `options`; the tool, arguments, working directory, environment, limits, timeout and console commands all come from the registered definition. A job's console is its own: `sendJobInput` and `streamJob` name the `jobId` and serve only the user who started it, and its output never reaches `streamConsole`. `getJob` answers how it ended. Until #154 validates job definitions, the supervisor answers a registration that carries `jobs` with `not-implemented`; running them is #155.
+A server's jobs are part of its registration (`jobs`, ADR 0005 section 7), so a job exists only for a registered server and changing one is a change of the definition. `runJob` names a job and may pick from its `options`; the tool, arguments, working directory, environment, limits, timeout and console commands all come from the registered definition. A job's console is its own: `sendJobInput` and `streamJob` name the `jobId` and serve only the user who started it, and its output never reaches `streamConsole`. `getJob` answers how it ended. A registration with jobs is `refused` unless each job passes the policy (environment names, caps, at most 256 arguments with every option picked) and its tool passes the registry check. `runJob` checks the server, job, options and tool again, writes `server.job_requested` (job and tool, outcome `failure`) and answers `not-implemented`; running jobs is #155.
+
+The tool registry is the directory `tools.directory` of the policy file, owned by the user `tools.ownerUid` (the manager) and written only by it: `<toolId>` is the tool and `<toolId>.json` holds `{"sha256": "<hex>"}`. The directory and both files must be owned by that user and not group or other writable, and neither file may be a link. Without `tools` in the policy no tool is registered. The directories above it must not be writable by the game user; the installation (#26) sets that up.
 
 ## Directory identity (#123)
 

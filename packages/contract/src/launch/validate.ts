@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
 import { probePortProblem, readinessPortProblem } from '../adapter/adapter.ts';
 import type { LaunchDefinition, ProbeDefinition } from '../adapter/launch.ts';
+import type { JobDefinition } from '../protocol/jobs.ts';
 import { RegistrationSchema, type Registration } from '../protocol/registration.ts';
 import type { Caps, Policy } from './policy.ts';
 
@@ -17,6 +18,7 @@ export const REFUSALS = {
   probeTiming: 'a probe time is above its cap',
   probeUnverified: 'a probe cache allowance or bypass request has no verification test',
   duplicateJob: 'two jobs, or two options of a job, have the same name',
+  jobArguments: 'a job has more arguments than a launch may',
 } as const;
 export type Refusal = (typeof REFUSALS)[keyof typeof REFUSALS];
 
@@ -44,13 +46,32 @@ function above(value: number | undefined, cap: number): boolean {
 const checkRuntime: Check = (definition, policy) => (Object.hasOwn(policy.runtimes, definition.executable) ? undefined : REFUSALS.runtime);
 
 /**
+ * Whether every environment name is on the allowlist.
+ * @param environment - The variables asked for.
+ * @param policy - The policy.
+ * @returns True when all are allowed.
+ */
+function allowedNames(environment: LaunchDefinition['environment'], policy: Policy): boolean {
+  return Object.keys(environment).every((name) => policy.environment.includes(name));
+}
+
+/**
+ * Whether resource limits are within their caps.
+ * @param limits - The limits asked for.
+ * @param caps - The caps.
+ * @returns True when none is above its cap.
+ */
+function withinCaps(limits: LaunchDefinition['limits'], caps: Caps): boolean {
+  return !above(limits.memoryMb, caps.memoryMb) && !above(limits.tasks, caps.tasks) && !above(limits.cpuWeight, caps.cpuWeight);
+}
+
+/**
  * Every environment name is on the allowlist.
  * @param definition - The launch definition.
  * @param policy - The policy.
  * @returns A refusal for any other name.
  */
-const checkEnvironment: Check = (definition, policy) =>
-  Object.keys(definition.environment).every((name) => policy.environment.includes(name)) ? undefined : REFUSALS.environment;
+const checkEnvironment: Check = (definition, policy) => (allowedNames(definition.environment, policy) ? undefined : REFUSALS.environment);
 
 /**
  * The per-server limits are within their caps.
@@ -58,12 +79,7 @@ const checkEnvironment: Check = (definition, policy) =>
  * @param policy - The policy.
  * @returns A refusal for a limit above its cap.
  */
-const checkLimits: Check = (definition, policy) => {
-  const { limits } = definition;
-  const { caps } = policy;
-  const over = above(limits.memoryMb, caps.memoryMb) || above(limits.tasks, caps.tasks) || above(limits.cpuWeight, caps.cpuWeight);
-  return over ? REFUSALS.limits : undefined;
-};
+const checkLimits: Check = (definition, policy) => (withinCaps(definition.limits, policy.caps) ? undefined : REFUSALS.limits);
 
 /**
  * The graceful stop's timeout is within its cap.
@@ -121,6 +137,9 @@ const checkProbe: Check = (definition, policy) => {
 /** The closed list of checks beyond the schema. */
 const CHECKS: readonly Check[] = [checkRuntime, checkEnvironment, checkLimits, checkStop, checkPortNames, checkReadiness, checkProbe];
 
+/** The most arguments one run may have, as for a launch definition. */
+const MAX_ARGUMENTS = 256;
+
 /**
  * Whether two items share a name.
  * @param items - Named items.
@@ -131,10 +150,40 @@ function repeats(items: readonly { readonly name: string }[]): boolean {
 }
 
 /**
+ * The policy's rules for one job: the same environment allowlist and caps as the game, and no more
+ * arguments than a launch may have, even with every option picked.
+ * @param job - The job.
+ * @param policy - The policy.
+ * @returns The first refusal that applies.
+ */
+function checkJob(job: JobDefinition, policy: Policy): Refusal | undefined {
+  if (repeats(job.options)) return REFUSALS.duplicateJob;
+  if (!allowedNames(job.environment, policy)) return REFUSALS.environment;
+  if (!withinCaps(job.limits, policy.caps)) return REFUSALS.limits;
+  const total = job.options.reduce((sum, option) => sum + option.arguments.length, job.arguments.length);
+  return total > MAX_ARGUMENTS ? REFUSALS.jobArguments : undefined;
+}
+
+/**
+ * The rules for a registration's jobs. Whether their tools are registered is the supervisor's to check.
+ * @param jobs - The jobs.
+ * @param policy - The policy.
+ * @returns The first refusal that applies.
+ */
+function checkJobs(jobs: readonly JobDefinition[], policy: Policy): Refusal | undefined {
+  if (repeats(jobs)) return REFUSALS.duplicateJob;
+  for (const job of jobs) {
+    const reason = checkJob(job, policy);
+    if (reason !== undefined) return reason;
+  }
+  return undefined;
+}
+
+/**
  * Validates a registration against the schema and the policy. The supervisor runs it before storing a
  * definition and the holder again before running one (ADR 0002 D5). Paths are checked lexically only:
- * symbolic links and directory identity are checked where the directories are opened. Of its jobs only
- * the names are checked (the rest is #154), so a result with jobs is not yet approved by the policy.
+ * symbolic links and directory identity are checked where the directories are opened, and a job's tool
+ * where the tool registry is read.
  * @param registration - The untrusted registration data.
  * @param policy - The policy from the root-owned file, never from the data being checked.
  * @returns The typed registration, or the first refusal.
@@ -145,7 +194,6 @@ export function validateRegistration(registration: unknown, policy: Policy): Val
     const reason = check(registration.definition, policy);
     if (reason !== undefined) return { ok: false, reason };
   }
-  const jobs = registration.jobs ?? [];
-  if (repeats(jobs) || jobs.some((job) => repeats(job.options))) return { ok: false, reason: REFUSALS.duplicateJob };
-  return { ok: true, registration };
+  const reason = checkJobs(registration.jobs ?? [], policy);
+  return reason === undefined ? { ok: true, registration } : { ok: false, reason };
 }

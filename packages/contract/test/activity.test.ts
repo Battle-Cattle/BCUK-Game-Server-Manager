@@ -81,6 +81,7 @@ describe('per-event-type details schemas', () => {
     'server.directory_refused': { cause: 'changed' },
     'server.secret_set': { size: 12, role: 'admin' },
     'server.hold_set': { reason: 'backup', ttlMs: 60_000, role: 'admin' },
+    'server.job_requested': { job: 'download', toolId: 'downloader', role: 'admin' },
     'server.secret_removed': { size: 12 },
     'server.remove': { definitionHash: '0123456789abcdef'.repeat(4) },
     'supervisor.request_refused': { refusal: 'unauthorized', status: 401, operation: 'health' },

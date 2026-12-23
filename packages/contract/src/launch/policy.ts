@@ -34,6 +34,10 @@ const PolicyFileSchema = Type.Object(
     runtimes: Type.Optional(
       Type.Record(Type.String({ pattern: '^(?!\\.\\.?$)[^\\0/]{1,255}$' }), FilePath, { additionalProperties: false }),
     ),
+    /** The manager's tool registry for jobs, and the user that must own it and everything in it. */
+    tools: Type.Optional(
+      Type.Object({ directory: FilePath, ownerUid: Type.Integer({ minimum: 0, maximum: 0xffff_fffe }) }, { additionalProperties: false }),
+    ),
     /** The environment names a launch definition may set. */
     environment: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$' }))),
     caps: Type.Optional(
@@ -63,6 +67,8 @@ export interface Policy {
   readonly runtimes: Readonly<Record<string, string>>;
   readonly environment: readonly string[];
   readonly caps: Caps;
+  /** Without it no tool is registered, so no job can be. */
+  readonly tools?: { readonly directory: string; readonly ownerUid: number } | undefined;
 }
 
 /**
@@ -159,7 +165,7 @@ function parsePolicy(text: string): { policy: Policy } | { reason: string } {
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { reason: 'is not a JSON object' };
   if (!Value.Check(PolicyFileSchema, parsed)) return { reason: 'does not match the policy schema' };
-  return { policy: { runtimes: parsed.runtimes ?? {}, environment: parsed.environment ?? [], caps: { ...DEFAULT_CAPS, ...parsed.caps } } };
+  return { policy: { runtimes: parsed.runtimes ?? {}, environment: parsed.environment ?? [], caps: { ...DEFAULT_CAPS, ...parsed.caps }, ...(parsed.tools === undefined ? {} : { tools: parsed.tools }) } };
 }
 
 /**

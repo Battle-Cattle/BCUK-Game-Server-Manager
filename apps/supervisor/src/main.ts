@@ -6,6 +6,8 @@ import { createAuditSink } from './ipc/audit.ts';
 import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
 import { holdHandlers } from './inactivity/hold.ts';
+import { jobHandlers } from './jobs/handlers.ts';
+import { createToolRegistry } from './jobs/registry.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createKeyedLock } from './registration/lock.ts';
 import { createDefinitionStore } from './store/definitions.ts';
@@ -46,6 +48,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const store = createDefinitionStore(config.stateDir, policy);
     const secrets = createSecretStore(config.stateDir);
     const serverLock = createKeyedLock();
+    const tools = createToolRegistry(policy.tools);
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
@@ -54,8 +57,9 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       audit,
       serverCount: () => store.count(),
       handlers: {
-        ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, audit, log, serverLock }),
+        ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
+        ...jobHandlers({ store, tools, audit, log, serverLock }),
       },
       secret: config.ipcSecret,
       log,
