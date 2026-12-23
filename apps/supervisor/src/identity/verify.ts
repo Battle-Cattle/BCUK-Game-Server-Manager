@@ -1,4 +1,5 @@
 import type { RunRecord, StateRecord } from '@gsm/contract/launch';
+import { sameDirectory } from '../directories/identity.ts';
 import type { ProcessFacts } from './proc.ts';
 
 /** What systemd says of a server's unit now. Reading it arrives with the lifecycle (#24). */
@@ -74,15 +75,9 @@ export function unitName(serverId: string): string {
  * @returns True when the unit, definition, working directory and supervisor all match.
  */
 function ownRecord(state: StateRecord, run: RunRecord, expected: Expected): boolean {
-  const { working } = state.directories;
-  return (
-    run.unit === unitName(state.serverId) &&
-    run.definitionHash === state.definitionHash &&
-    run.supervisorUid === expected.supervisorUid &&
-    run.workingDirectory.path === working.path &&
-    run.workingDirectory.device === working.device &&
-    run.workingDirectory.inode === working.inode
-  );
+  const sameServer = run.unit === unitName(state.serverId) && run.definitionHash === state.definitionHash;
+  const sameOwner = run.supervisorUid === expected.supervisorUid;
+  return sameServer && sameOwner && sameDirectory(run.workingDirectory, state.directories.working);
 }
 
 /**

@@ -67,13 +67,23 @@ function sameObject(a: DirectoryIdentity, b: DirectoryIdentity): boolean {
 }
 
 /**
+ * Whether two records name the same path and the same object.
+ * @param a - A record.
+ * @param b - Another.
+ * @returns True when both match.
+ */
+export function sameDirectory(a: DirectorySet['working'], b: DirectorySet['working']): boolean {
+  return a.path === b.path && sameObject(a, b);
+}
+
+/**
  * Whether two sets name the same paths and the same objects.
  * @param a - A set.
  * @param b - Another.
  * @returns True when all three match.
  */
 export function sameDirectories(a: DirectorySet, b: DirectorySet): boolean {
-  return (['install', 'data', 'working'] as const).every((name) => a[name].path === b[name].path && sameObject(a[name], b[name]));
+  return (['install', 'data', 'working'] as const).every((name) => sameDirectory(a[name], b[name]));
 }
 
 /**
