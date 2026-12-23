@@ -15,7 +15,9 @@ const failure = (code: string): object => ({ error: { code, message: 'no' } });
 /** What the stand-in supervisor was sent. */
 let seen: { readonly path: string; readonly body: Record<string, unknown> }[];
 /** How it answers anything but `health`; `undefined` leaves the request unanswered. */
-let answer: (path: string) => { status: number; body: unknown } | undefined;
+let answer: (path: string) => { status: number; body: unknown; after?: Promise<void> } | undefined;
+/** Replaces the `health` answer. */
+let healthReply: { status: number; body: unknown } | undefined;
 let major: number;
 /** Fields added to the `health` answer. */
 let healthExtra: object;
@@ -37,8 +39,9 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
   for await (const chunk of request as AsyncIterable<Buffer>) chunks.push(chunk);
   const path = request.url ?? '';
   seen.push({ path, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> });
-  const reply = path === '/v1/health' ? { status: 200, body: { ...health(major), ...healthExtra } } : answer(path);
+  const reply = path === '/v1/health' ? (healthReply ?? { status: 200, body: { ...health(major), ...healthExtra } }) : answer(path);
   if (reply === undefined) return;
+  if ('after' in reply) await reply.after;
   response.writeHead(reply.status).end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body));
 }
 
@@ -56,6 +59,7 @@ beforeEach(async () => {
   seen = [];
   major = 1;
   healthExtra = {};
+  healthReply = undefined;
   answer = () => ({ status: 200, body: { accepted: true } });
   vi.clearAllMocks();
   await listen();
@@ -78,7 +82,7 @@ describe('supervisor client', () => {
     const api = client();
     expect(await api.health()).toEqual({ connection: 'connected', report: health() });
     await close();
-    expect(await api.health()).toEqual({ connection: 'reconnecting' });
+    expect(await api.health()).toEqual({ connection: 'reconnecting', failure: { problem: 'unreachable' } });
     await listen();
     expect(await api.health()).toMatchObject({ connection: 'connected' });
   });
@@ -87,7 +91,7 @@ describe('supervisor client', () => {
     await close();
     const api = client();
     expect(await api.call('getState', { serverId: 'alpha' })).toEqual({ ok: false, problem: 'unreachable' });
-    expect(await api.health()).toEqual({ connection: 'disconnected' });
+    expect(await api.health()).toEqual({ connection: 'disconnected', failure: { problem: 'unreachable' } });
     expect(api.offers('start')).toBe(true);
     await listen();
   });
@@ -96,7 +100,7 @@ describe('supervisor client', () => {
     major = 2;
     const api = client();
     expect(await api.call('start', onServer)).toEqual({ ok: false, problem: 'unsupported-version' });
-    expect(await api.health()).toEqual({ connection: 'refused-version' });
+    expect(await api.health()).toEqual({ connection: 'refused-version', failure: { problem: 'unsupported-version' } });
     expect(api.offers('start')).toBe(false);
     expect(paths()).toEqual(['/v1/health', '/v1/health']);
   });
@@ -160,6 +164,51 @@ describe('supervisor client', () => {
     await listen();
     await api.health();
     expect(api.offers('getState')).toBe(true);
+  });
+
+  it('reports a rejected credential and no longer counts as connected', async () => {
+    const api = client();
+    await api.health();
+    healthReply = { status: 401, body: failure('unauthorized') };
+    expect(await api.health()).toEqual({ connection: 'disconnected', failure: { problem: 'refused', code: 'unauthorized' } });
+  });
+
+  it('clears a not-implemented mark when the operation answers', async () => {
+    answer = () => ({ status: 501, body: failure('not-implemented') });
+    const api = client();
+    await api.call('removeDefinition', onServer);
+    answer = () => ({ status: 200, body: { accepted: true } });
+    await api.call('removeDefinition', onServer);
+    expect(api.offers('removeDefinition')).toBe(true);
+  });
+
+  it('reads an error with fields a newer minor added', async () => {
+    answer = () => ({ status: 501, body: { error: { code: 'not-implemented', message: 'no', added: true }, added: true } });
+    expect(await client().call('start', onServer)).toEqual({ ok: false, problem: 'unavailable' });
+  });
+
+  it('lets no older answer undo what a newer health probe learned', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    answer = () => ({ status: 501, body: failure('not-implemented'), after: held });
+    const api = client();
+    const late = api.call('removeDefinition', onServer);
+    await vi.waitFor(() => {
+      expect(paths()).toContain('/v1/removeDefinition');
+    });
+    await api.health();
+    release();
+    expect(await late).toEqual({ ok: false, problem: 'unavailable' });
+    expect(api.offers('removeDefinition')).toBe(true);
+  });
+
+  it('keeps the timeout it was built with', async () => {
+    const options = { socketPath: socket(), secret: new Secret('correct-horse-battery-staple-secret'), log: log as never, timeoutMs: 1000 };
+    const api = createSupervisorClient(options);
+    options.timeoutMs = -1;
+    expect(await api.call('removeDefinition', onServer)).toMatchObject({ ok: true });
   });
 
   it('ignores response fields a newer minor added', async () => {

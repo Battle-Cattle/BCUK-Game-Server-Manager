@@ -17,7 +17,7 @@ import {
 } from '@gsm/contract';
 import type { Logger, Secret } from '@gsm/contract/runtime';
 import Value from 'typebox/value';
-import { exchange, type TransportProblem } from './transport.ts';
+import { exchange, type Exchange, type TransportProblem } from './transport.ts';
 
 /** The operations answered with one body. The streaming ones arrive with the supervisor's handlers for them. */
 type CallableOperation = Exclude<OperationName, 'streamEvents' | 'streamConsole' | 'streamJob'>;
@@ -79,14 +79,18 @@ export interface SupervisorClient {
   offers(name: OperationName): boolean;
   /**
    * The supervisor's health, asked for now, for the API's health report.
-   * @returns The connection state and, when the supervisor answered, its report.
+   * @returns The connection state, with the supervisor's report or why there is none.
    */
-  health(): Promise<{ readonly connection: ConnectionState; readonly report?: HealthReport }>;
+  health(): Promise<{ readonly connection: ConnectionState; readonly report?: HealthReport; readonly failure?: CallFailure }>;
 }
 
 /** What one client remembers between calls. */
 interface Session {
   readonly options: SupervisorClientOptions;
+  /** The validated time allowed for one request. */
+  readonly timeoutMs: number;
+  /** Counts successful probes, so an answer to an older request cannot undo what a newer probe learned. */
+  epoch: number;
   state: ConnectionState;
   /** The version the supervisor last reported; unset after any sign that it may have changed. */
   version: ProtocolVersion | undefined;
@@ -108,37 +112,53 @@ function move(session: Session, state: ConnectionState): void {
 }
 
 /**
- * Turns an error answer into a failure, noting what it says about the supervisor.
- * @param session - The client's memory.
+ * Reads an exchange against the contract. It changes nothing.
  * @param name - The operation.
- * @param code - The supervisor's error code.
- * @returns The failure.
+ * @param answer - What came back.
+ * @returns The result.
  */
-function refusal(session: Session, name: OperationName, code: ErrorCode): CallResult {
-  if (code === 'not-implemented') {
-    session.missing.add(name);
-    return { ok: false, problem: 'unavailable' };
-  }
-  if (code === 'unsupported-version') {
-    session.version = undefined;
-    move(session, 'refused-version');
-    return { ok: false, problem: 'unsupported-version' };
-  }
-  // Either can mean the supervisor was replaced by an older one: read its version again.
-  if (code === 'bad-request' || code === 'unknown-operation') session.version = undefined;
+function read(name: CallableOperation, answer: Exchange): CallResult {
+  if ('problem' in answer) return { ok: false, problem: answer.problem };
+  const ok = answer.status === 200;
+  // A newer minor may add response fields (ADR 0002 section 7): drop those this contract does not know.
+  const body = Value.Clean(ok ? OPERATIONS[name].response : ErrorResponseSchema, answer.body);
+  if (ok && isValidResponse(name, body)) return { ok, value: body };
+  if (ok || !Value.Check(ErrorResponseSchema, body)) return { ok: false, problem: 'invalid-response' };
+  const { code } = body.error;
+  if (code === 'not-implemented') return { ok: false, problem: 'unavailable' };
+  if (code === 'unsupported-version') return { ok: false, problem: code };
   return { ok: false, problem: 'refused', code };
 }
 
 /**
- * Records that no usable answer came back.
+ * Notes what a refusal says about the supervisor.
  * @param session - The client's memory.
- * @param problem - Why.
- * @returns The failure.
+ * @param code - The supervisor's error code.
  */
-function lost(session: Session, problem: TransportProblem): CallResult {
-  session.version = undefined;
-  if (session.state !== 'disconnected') move(session, 'reconnecting');
-  return { ok: false, problem };
+function noteRefusal(session: Session, code: ErrorCode): void {
+  // The first two can mean the supervisor was replaced by an older one: read its version again.
+  if (code === 'bad-request' || code === 'unknown-operation' || code === 'unauthorized') session.version = undefined;
+  if (code === 'unauthorized') move(session, 'disconnected');
+}
+
+/**
+ * Notes what an answer says about the supervisor.
+ * @param session - The client's memory.
+ * @param name - The operation.
+ * @param result - The answer.
+ */
+function note(session: Session, name: OperationName, result: CallResult): void {
+  if (result.ok) {
+    session.missing.delete(name);
+  } else if (result.problem === 'refused') {
+    noteRefusal(session, result.code);
+  } else if (result.problem === 'unavailable') {
+    session.missing.add(name);
+  } else {
+    session.version = undefined;
+    if (result.problem === 'unsupported-version') move(session, 'refused-version');
+    else if (session.state !== 'disconnected') move(session, 'reconnecting');
+  }
 }
 
 /**
@@ -149,21 +169,37 @@ function lost(session: Session, problem: TransportProblem): CallResult {
  * @returns The answer.
  */
 async function send(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
-  const { socketPath, secret, timeoutMs = DEFAULT_TIMEOUT_MS } = session.options;
+  const { socketPath, secret } = session.options;
+  const { epoch, timeoutMs } = session;
   const headers = {
     authorization: `Bearer ${secret.reveal()}`,
     'content-type': 'application/json',
     [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION),
   };
-  const answer = await exchange({ socketPath, path: `/v1/${name}`, headers, body: JSON.stringify(request), timeoutMs });
-  if ('problem' in answer) return lost(session, answer.problem);
-  if (answer.status === 200) {
-    // A newer minor may add response fields (ADR 0002 section 7): drop those this contract does not know.
-    const value = Value.Clean(OPERATIONS[name].response, answer.body);
-    if (isValidResponse(name, value)) return { ok: true, value };
+  const result = read(name, await exchange({ socketPath, path: `/v1/${name}`, headers, body: JSON.stringify(request), timeoutMs }));
+  if (epoch === session.epoch) note(session, name, result);
+  return result;
+}
+
+/**
+ * Records what a successful `health` answer says.
+ * @param session - The client's memory.
+ * @param report - The answer.
+ */
+function learn(session: Session, report: HealthReport): void {
+  const { protocol, uptimeSeconds } = report;
+  // `health` does not say which operations are implemented, so forget them only when the supervisor may have changed.
+  const unchanged = session.version?.minor === protocol.minor && uptimeSeconds >= session.uptimeSeconds;
+  if (!unchanged) session.missing.clear();
+  session.uptimeSeconds = uptimeSeconds;
+  session.epoch += 1;
+  if (protocol.major !== PROTOCOL_VERSION.major) {
+    session.version = undefined;
+    move(session, 'refused-version');
+  } else {
+    session.version = protocol;
+    move(session, 'connected');
   }
-  if (answer.status !== 200 && Value.Check(ErrorResponseSchema, answer.body)) return refusal(session, name, answer.body.error.code);
-  return lost(session, 'invalid-response');
 }
 
 /**
@@ -172,21 +208,12 @@ async function send(session: Session, name: CallableOperation, request: Readonly
  * @returns The answer; `unsupported-version` when its major is not this contract's.
  */
 async function probe(session: Session): Promise<CallResult> {
+  const { epoch } = session;
   const result = await send(session, 'health', {});
   if (!result.ok) return result;
-  const { protocol, uptimeSeconds } = result.value as HealthReport;
-  // `health` does not say which operations are implemented, so forget them only when the supervisor may have changed.
-  const unchanged = session.version?.minor === protocol.minor && uptimeSeconds >= session.uptimeSeconds;
-  if (!unchanged) session.missing.clear();
-  session.uptimeSeconds = uptimeSeconds;
-  if (protocol.major !== PROTOCOL_VERSION.major) {
-    session.version = undefined;
-    move(session, 'refused-version');
-    return { ok: false, problem: 'unsupported-version' };
-  }
-  session.version = protocol;
-  move(session, 'connected');
-  return result;
+  const report = result.value as HealthReport;
+  if (epoch === session.epoch) learn(session, report);
+  return report.protocol.major === PROTOCOL_VERSION.major ? result : { ok: false, problem: 'unsupported-version' };
 }
 
 /**
@@ -249,14 +276,16 @@ async function call(session: Session, name: CallableOperation, request: Readonly
 export function createSupervisorClient(options: SupervisorClientOptions): SupervisorClient {
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS) throw new RangeError('timeoutMs is out of range');
-  const session: Session = { options, state: 'disconnected', version: undefined, uptimeSeconds: 0, missing: new Set() };
+  const session: Session = { options, timeoutMs, epoch: 0, state: 'disconnected', version: undefined, uptimeSeconds: 0, missing: new Set() };
   const { isAvailable = isOperationAvailable } = options;
   return {
     call: (name, request) => call(session, name, request),
     offers: (name) => session.state !== 'refused-version' && !session.missing.has(name) && (session.version === undefined || isAvailable(name, session.version)),
     health: async () => {
       const result = await call(session, 'health', {});
-      return result.ok ? { connection: session.state, report: result.value as HealthReport } : { connection: session.state };
+      if (result.ok) return { connection: session.state, report: result.value as HealthReport };
+      const failure: CallFailure = result.problem === 'refused' ? { problem: result.problem, code: result.code } : { problem: result.problem };
+      return { connection: session.state, failure };
     },
   };
 }

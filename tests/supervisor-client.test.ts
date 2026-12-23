@@ -54,7 +54,7 @@ describe('supervisor client against the supervisor interface', () => {
     const api = client();
     await api.health();
     await stop();
-    expect(await api.health()).toEqual({ connection: 'reconnecting' });
+    expect(await api.health()).toEqual({ connection: 'reconnecting', failure: { problem: 'unreachable' } });
     await supervisor();
     expect(await api.health()).toMatchObject({ connection: 'connected' });
   });
