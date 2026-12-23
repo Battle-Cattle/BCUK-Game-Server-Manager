@@ -8,5 +8,5 @@
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": false
   },
-  "include": ["apps/*/src", "apps/*/test", "packages/*/src", "packages/*/test", "scripts", "*.ts", "*.js"]
+  "include": ["apps/*/src", "apps/*/test", "packages/*/src", "packages/*/test", "tests", "scripts", "*.ts", "*.js"]
 }

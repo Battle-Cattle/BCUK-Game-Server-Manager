@@ -55,7 +55,7 @@ export default tseslint.config(
   },
   {
     // Tests are allowed to be long (describe blocks) and to skip JSDoc on inline helpers.
-    files: ['**/test/**/*.ts'],
+    files: ['**/test/**/*.ts', 'tests/**/*.ts'],
     rules: {
       'max-lines-per-function': 'off',
       'max-nested-callbacks': 'off',
