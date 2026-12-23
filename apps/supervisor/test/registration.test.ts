@@ -63,7 +63,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const SECRET = 'correct-horse-battery-staple-secret';
 const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
-const policy: Policy = {
+let policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
   environment: ['GREETING'],
   caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
@@ -172,10 +172,11 @@ beforeEach(async () => {
   vi.clearAllMocks();
   const auditDir = join(dir, 'audit');
   const audit = createAuditSink(auditDir, logger);
+  policy = { ...policy, tools: { directory: toolsDir(), ownerUid: Number.parseInt(String(process.getuid?.() ?? 0), 10) } };
   const store = createDefinitionStore(dir, policy);
   const serverLock = createKeyedLock();
   mkdirSync(toolsDir(), { mode: 0o755 });
-  const tools = createToolRegistry({ directory: toolsDir(), ownerUid: process.getuid?.() ?? 0 });
+  const tools = createToolRegistry(policy.tools);
   ipc = await startIpcServer({
     socketPath: join(dir, 's.sock'),
     socketGroup: String(process.getgid?.() ?? 0),
@@ -949,9 +950,13 @@ describe('jobs (#154)', () => {
 
   it('refuses a stored job the policy no longer allows', async () => {
     admit('downloader');
-    await register(withJobs({ environment: { GREETING: 'x' } }));
-    const strict = createDefinitionStore(dir, { ...policy, environment: [] });
-    expect(await strict.loadForStart('alpha')).toMatchObject({ ok: false });
+    // Only the job sets a variable, so only the job's check can refuse it.
+    const definition = { ...registration.definition, environment: {} };
+    await register({ ...withJobs({ environment: { GREETING: 'x' } }), definition });
+    expect(await createDefinitionStore(dir, policy).loadForStart('alpha')).toMatchObject({ ok: true });
+    for (const strict of [{ ...policy, environment: [] }, { ...policy, tools: undefined }]) {
+      expect(await createDefinitionStore(dir, strict).loadForStart('alpha')).toMatchObject({ ok: false });
+    }
   });
 
   it.each([

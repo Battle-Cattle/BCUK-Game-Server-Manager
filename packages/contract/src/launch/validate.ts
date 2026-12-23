@@ -19,6 +19,7 @@ export const REFUSALS = {
   probeUnverified: 'a probe cache allowance or bypass request has no verification test',
   duplicateJob: 'two jobs, or two options of a job, have the same name',
   jobArguments: 'a job has more arguments than a launch may',
+  noToolRegistry: 'the policy has no tool registry, so no job is allowed',
 } as const;
 export type Refusal = (typeof REFUSALS)[keyof typeof REFUSALS];
 
@@ -172,6 +173,7 @@ function checkJob(job: JobDefinition, policy: Policy): Refusal | undefined {
  */
 function checkJobs(jobs: readonly JobDefinition[], policy: Policy): Refusal | undefined {
   if (repeats(jobs)) return REFUSALS.duplicateJob;
+  if (jobs.length > 0 && policy.tools === undefined) return REFUSALS.noToolRegistry;
   for (const job of jobs) {
     const reason = checkJob(job, policy);
     if (reason !== undefined) return reason;
