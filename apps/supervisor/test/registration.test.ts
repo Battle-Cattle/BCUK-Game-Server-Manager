@@ -612,6 +612,42 @@ describe('secrets', () => {
     ]);
   });
 
+  describe('when another registration replaces a server', () => {
+    const next = { registrationId: '22222222-2222-4222-8222-222222222222' };
+
+    it.each<[string, () => ReturnType<typeof call>]>([
+      ['with a secret under another name', () => register(probed('other'), { ...next, secrets: { other: 'second' } })],
+      ['with a probe that needs none', () => register(probed(), next)],
+      ['naming the same secret without a value', () => register(probed('probe'), next)],
+    ])('gives the old one its secret back when the save fails, %s', async (_, replace) => {
+      await send(PLANTED);
+      fault.rename = join('launch', 'alpha.json');
+      expect(await replace()).toMatchObject(refusal(500, 'internal'));
+      fault.rename = '';
+      expect(kept()).toEqual({ probe: PLANTED });
+      expect(JSON.parse(readFileSync(stateFile(), 'utf8'))).toMatchObject({ registrationId });
+    });
+
+    it('keeps the old secret until the new registration is committed, then drops it', async () => {
+      await send(PLANTED);
+      let during: unknown;
+      fault.beforeLaunchRename = () => {
+        during = kept();
+        return Promise.resolve();
+      };
+      expect(await register(probed('other'), { ...next, secrets: { other: 'second' } })).toMatchObject({ status: 200 });
+      fault.beforeLaunchRename = undefined;
+      expect(during).toEqual({ probe: PLANTED, other: 'second' });
+      expect(kept()).toEqual({ other: 'second' });
+    });
+
+    it('never lets the new one take the old secret', async () => {
+      await send(PLANTED);
+      expect(await register(probed('probe'), next)).toMatchObject({ status: 200 });
+      expect(existsSync(secretFile())).toBe(false);
+    });
+  });
+
   it('removes the secret with the server', async () => {
     await send(PLANTED);
     expect(await remove()).toMatchObject({ status: 200 });

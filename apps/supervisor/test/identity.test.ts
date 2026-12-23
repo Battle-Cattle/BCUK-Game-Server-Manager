@@ -146,6 +146,16 @@ describe('verifyRun', () => {
     expect(await verdict()).toBe('unit');
   });
 
+  it.each<[keyof IdentitySources, string]>([
+    ['bootId', 'boot'],
+    ['unit', 'unit'],
+    ['process', 'process'],
+    ['attest', 'holder-unreachable'],
+  ])('counts a source that fails (%s) as a mismatch', async (name, reason) => {
+    sources = { ...sources, [name]: () => Promise.reject(new Error('unreadable')) };
+    expect(await verdict()).toBe(reason);
+  });
+
   it('refuses when the holder does not answer or reports another command', async () => {
     attestation = { ...(attestation as Attestation), game: { ...run.game, argv: ['sleep', '61'] } };
     expect(await verdict()).toBe('command');

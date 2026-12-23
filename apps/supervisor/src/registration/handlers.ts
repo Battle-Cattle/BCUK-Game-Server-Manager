@@ -74,7 +74,7 @@ function changeOf(type: 'server.register' | 'server.remove', request: RemoveRequ
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param registration - The validated registration.
- * @param existing - The server's record, if it is registered.
+ * @param existing - The server's record, if it is registered, under this registration or another.
  * @returns The change.
  * @throws {RefusedError} `refused` for a secret the probe does not name.
  */
@@ -85,7 +85,8 @@ async function plannedSecrets(
   existing: StateRecord | undefined,
 ): Promise<SecretChange> {
   const file = await deps.secrets.read(request.serverId);
-  const change = secretChange(registration, request.secrets ?? {}, existing?.registration, file);
+  const saved = existing && { registration: existing.registration, inherits: existing.registrationId === request.registrationId };
+  const change = secretChange(registration, request.secrets ?? {}, saved, file);
   if (change === undefined) throw new RefusedError('refused');
   return change;
 }
@@ -137,7 +138,7 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   // Another registration of the ID is a change too, and takes over nothing, the stored secrets included.
   const same = existing?.registrationId === registrationId ? existing : undefined;
   const changes = same?.definitionHash !== hash || !sameDirectories(same.directories, directories);
-  const secrets = await plannedSecrets(deps, request, registration, same);
+  const secrets = await plannedSecrets(deps, request, registration, existing);
   if ((changes || changesSecrets(secrets)) && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) {
     throw new RefusedError('conflict');
   }
