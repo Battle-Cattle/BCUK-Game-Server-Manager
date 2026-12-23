@@ -43,6 +43,12 @@ const Sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
 /** A role name. It comes from the request, so nothing credential-shaped passes. */
 const Role = Type.String({ pattern: `^${NO_VENDOR_TOKEN}${NO_LONG_RUN}[a-z][a-z0-9_-]{0,31}$` });
 
+/** The size of secrets set or removed, in bytes. Nothing else about them is recorded. */
+const SecretChange = Type.Object(
+  { size: Count, role: Type.Optional(Role) },
+  { additionalProperties: false },
+);
+
 /** The hash, and the role the actor was acting with (ADR 0002 section 7). */
 const Definition = Type.Object(
   { definitionHash: Sha256, role: Type.Optional(Role) },
@@ -98,6 +104,9 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   // The supervisor stored or removed a launch definition (#140). Only its hash is recorded, never its content.
   'server.register': Definition,
   'server.remove': Definition,
+  // The supervisor's own secret store (#151).
+  'server.secret_set': SecretChange,
+  'server.secret_removed': SecretChange,
   // A registered directory was no longer the one registered when it was about to be used (#123). No path is recorded.
   'server.directory_refused': Type.Object({ cause: Type.Enum(['changed', 'claimed']) }, { additionalProperties: false }),
   // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the

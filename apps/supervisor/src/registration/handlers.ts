@@ -6,7 +6,17 @@ import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import { StoreError, type DefinitionEntry, type DefinitionStore } from '../store/definitions.ts';
+import type { SecretStore } from '../store/secrets.ts';
 import { createKeyedLock, type KeyedLock } from './lock.ts';
+import {
+  changesSecrets,
+  clearSecrets,
+  dropSecrets,
+  restoreSecrets,
+  secretChange,
+  storeSecrets,
+  type SecretChange,
+} from './secrets.ts';
 
 /** The states in which a definition may be changed or removed. Until #24 reports running state, only the stored one is read. */
 const CHANGEABLE: ReadonlySet<ServerState> = new Set<ServerState>(['stopped', 'failed']);
@@ -20,6 +30,7 @@ interface Locks {
 /** What the registration operations work with. */
 export interface RegistrationDeps {
   readonly store: DefinitionStore;
+  readonly secrets: SecretStore;
   readonly policy: Policy;
   /** The permitted directory for installs: every registered root lies below it. */
   readonly installRoot: string;
@@ -36,7 +47,7 @@ interface RemoveRequest {
 /** A `registerDefinition` request that passed its schema. */
 interface RegisterRequest extends RemoveRequest {
   readonly registration: Registration;
-  readonly secrets?: unknown;
+  readonly secrets?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -74,33 +85,89 @@ function changeOf(type: 'server.register' | 'server.remove', request: RemoveRequ
 }
 
 /**
- * Stores a definition, unless the server's state forbids changing it, and records it. A save can fail
+ * What a registration does to the server's secrets. Secrets left by a registration that is gone are not kept.
+ * @param deps - What the operations work with.
+ * @param request - The request.
+ * @param registration - The validated registration.
+ * @param existing - The server's record, if it is registered.
+ * @returns The change.
+ * @throws {RefusedError} `refused` for a secret the probe does not name.
+ */
+async function plannedSecrets(
+  deps: RegistrationDeps,
+  request: RegisterRequest,
+  registration: Registration,
+  existing: StateRecord | undefined,
+): Promise<SecretChange> {
+  const file = await deps.secrets.read(request.serverId);
+  const change = secretChange(registration, request.secrets ?? {}, existing?.registration, file);
+  if (change === undefined) throw new RefusedError('refused');
+  return change;
+}
+
+/** How far a failed save got. */
+interface FailedSave {
+  readonly hash: string;
+  readonly secrets: SecretChange;
+  readonly progress: { readonly applied: boolean; readonly secretsChanged: boolean; readonly secretsReplaced: boolean };
+  /** The same definition was whole on disk before. */
+  readonly wasStartable: boolean;
+}
+
+/**
+ * Records a save that failed after it had changed something, and gives the definition still in force
+ * its secrets back.
+ * @param deps - What the operations work with.
+ * @param request - The request.
+ * @param failed - How far the save got.
+ */
+async function afterFailedSave(deps: RegistrationDeps, request: RemoveRequest, failed: FailedSave): Promise<void> {
+  const { hash, secrets, progress, wasStartable } = failed;
+  const tookEffect = progress.secretsChanged || (progress.applied && !wasStartable);
+  if (tookEffect) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
+  if (!progress.secretsReplaced || progress.applied) return;
+  await restoreSecrets(deps, request, secrets).catch((failure: unknown) => {
+    deps.log.error({ serverId: request.serverId, err: failure }, 'the previous secrets could not be restored');
+  });
+}
+
+/**
+ * Stores a definition and its secrets, unless the server's state forbids changing it, and records it. A save can fail
  * after it has already taken effect (committed a new definition, or repaired the files of the same one),
  * and repeating it then changes nothing, so that case is recorded here.
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param claimed - The validated registration and the directories it claims.
  * @returns The definition hash.
- * @throws {RefusedError} `conflict` for a changed definition outside `stopped` and `failed`.
+ * @throws {RefusedError} `conflict` for a changed definition or secret outside `stopped` and `failed`, `refused` for
+ * a secret the probe does not name.
  */
-async function saveRecorded(deps: RegistrationDeps, request: RemoveRequest, claimed: DefinitionEntry): Promise<string> {
+async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, claimed: DefinitionEntry): Promise<string> {
   const { registration, directories } = claimed;
   const { serverId } = request;
   const hash = definitionHash(registration);
   const existing: StateRecord | undefined = await stored(deps.log, serverId, () => deps.store.read(serverId));
   // An identical definition is accepted in any state: it rewrites the files, which repairs a lost launch file.
-  // The same paths naming other directories are a change.
+  // The same paths naming other directories are a change, and so is another secret (ADR 0005 section 8).
   const changes = existing?.definitionHash !== hash || !sameDirectories(existing.directories, directories);
-  if (changes && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
+  const secrets = await plannedSecrets(deps, request, registration, existing);
+  if ((changes || changesSecrets(secrets)) && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) {
+    throw new RefusedError('conflict');
+  }
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
-  const progress = { applied: false };
+  const progress = { applied: false, secretsChanged: false, secretsReplaced: false };
+  const beforeWrite = (): Promise<void> =>
+    storeSecrets(deps, request, secrets, (replaced) => {
+      progress.secretsChanged = true;
+      progress.secretsReplaced = replaced;
+    });
   try {
-    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, () => { progress.applied = true; }));
+    await stored(deps.log, serverId, () => deps.store.save(serverId, registration, directories, { beforeWrite, applied: () => { progress.applied = true; } }));
+    await dropSecrets(deps, request, secrets);
   } catch (error) {
     // Rewriting files that were already whole changes nothing.
-    const wasStartable = before.ok && !changes;
-    if (progress.applied && !wasStartable) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
+    await afterFailedSave(deps, request, { hash, secrets, progress, wasStartable: before.ok && !changes });
     throw error;
   }
   deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'success' });
@@ -143,11 +210,9 @@ async function claimDirectories(deps: RegistrationDeps, serverId: string, regist
  * @param locks - The per-server lock, and the one under which directories are claimed.
  * @param request - The request.
  * @returns The response.
- * @throws {RefusedError} `not-implemented` with secrets (#124), `refused` for an invalid definition or directory,
- * `conflict` for the state or a directory another server claims.
+ * @throws {RefusedError} `refused` for an invalid definition, directory or secret, `conflict` for the state or a directory another server claims.
  */
 async function register(deps: RegistrationDeps, locks: Locks, request: RegisterRequest): Promise<{ serverId: string; definitionHash: string }> {
-  if (request.secrets !== undefined) throw new RefusedError('not-implemented');
   const result = validateRegistration(request.registration, deps.policy);
   if (!result.ok) throw new RefusedError('refused');
   const { serverId } = request;
@@ -173,6 +238,7 @@ async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, ex
   const progress = { applied: false };
   try {
     await stored(deps.log, serverId, () => deps.store.remove(serverId, () => { progress.applied = true; }));
+    await clearSecrets(deps, request);
   } catch (error) {
     if (progress.applied) deps.audit.changed({ ...record, outcome: 'failure' });
     throw error;
@@ -195,6 +261,7 @@ async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRe
     if (existing === undefined) {
       // Still clears a launch file an interrupted removal left behind.
       await stored(deps.log, serverId, () => deps.store.remove(serverId));
+      await clearSecrets(deps, request);
       throw new RefusedError('unknown-server');
     }
     if (!CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');

@@ -45,6 +45,14 @@ export interface DefinitionEntry {
   readonly directories: DirectorySet;
 }
 
+/** What a caller of a save is told. */
+interface SaveHooks {
+  /** Runs once nothing about the stored files refuses the save, before either is written. */
+  readonly beforeWrite?: () => Promise<void>;
+  /** Called when the files on disk come to describe this registration, even if the call then fails. */
+  readonly applied?: () => void;
+}
+
 /** The state records that can be read, and the servers whose record cannot. */
 interface DefinitionList {
   readonly records: StateRecord[];
@@ -61,13 +69,12 @@ export interface DefinitionStore {
    * @param serverId - The server.
    * @param registration - A registration that passed `validateRegistration`.
    * @param directories - What its directory paths named, from `identifyDirectories`.
-   * @param applied - Called when the files on disk come to describe this registration, even if the
-   *   call then fails.
+   * @param hooks - What the caller is told on the way.
    * @returns The definition hash.
    * @throws {StoreError} When the state file is corrupt or newer, or the launch file is newer; nothing is written.
    * @throws {RangeError} When the records would be too large to read back; nothing is written.
    */
-  save(serverId: string, registration: Registration, directories: DirectorySet, applied?: () => void): Promise<string>;
+  save(serverId: string, registration: Registration, directories: DirectorySet, hooks?: SaveHooks): Promise<string>;
   /**
    * @returns Every state record that can be read, and the servers whose record cannot.
    * @throws {Error} When the directory cannot be listed.
@@ -196,14 +203,14 @@ async function ensureDirectories(dirs: Directories): Promise<void> {
  * @param dirs - The store's directories.
  * @param serverId - The server.
  * @param entry - A validated registration and what its directory paths named.
- * @param applied - See {@link DefinitionStore.save}.
+ * @param hooks - See {@link DefinitionStore.save}.
  * @returns The definition hash.
  */
 async function saveDefinition(
   dirs: Directories,
   serverId: string,
   entry: DefinitionEntry,
-  applied?: () => void,
+  hooks: SaveHooks = {},
 ): Promise<string> {
   const { registration, directories } = entry;
   const existing = await readChangeable(dirs, serverId);
@@ -215,6 +222,8 @@ async function saveDefinition(
   // The launch text is the shorter of the two, so this covers both.
   if (Buffer.byteLength(stateText) > MAX_SAVED_BYTES) throw new RangeError('the registration is too large to store');
   await ensureDirectories(dirs);
+  await hooks.beforeWrite?.();
+  const { applied } = hooks;
   // The launch file completes the registration only when the state file already names it.
   const repairs = existing?.definitionHash === record.definitionHash && sameDirectories(existing.directories, directories);
   await writeFileAtomically(fileIn(dirs.launch, serverId), launchText, 0o640, repairs ? applied : undefined);
@@ -312,7 +321,7 @@ function countServers(dirs: Directories): number | undefined {
 export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
   const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
   return {
-    save: (serverId, registration, directories, applied) => saveDefinition(dirs, serverId, { registration, directories }, applied),
+    save: (serverId, registration, directories, hooks) => saveDefinition(dirs, serverId, { registration, directories }, hooks),
     list: () => listDefinitions(dirs),
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
