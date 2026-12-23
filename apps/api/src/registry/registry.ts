@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Value from 'typebox/value';
 import { canonicalDirectory, pathsOverlap } from '@gsm/contract/runtime';
 import type { Db } from '../db/database.ts';
@@ -13,11 +14,13 @@ import {
   type ObservedState,
   type ServerPort,
   type ServerRecord,
+  type ServerRef,
   type ServerUpdate,
 } from './types.ts';
 
 interface ServerRow {
   id: string;
+  registration_id: string;
   display_name: string;
   game: string;
   edition: string;
@@ -43,7 +46,7 @@ const SELECT_SERVER = `SELECT s.*, (SELECT json_group_array(json_object('name', 
     FROM (SELECT name, port, protocol FROM server_ports WHERE server_id = s.id ORDER BY name)) AS ports FROM servers s`;
 
 /** The stored shape of a server before the fields the caller may leave out are filled in. */
-type Resolved = Omit<ServerRecord, 'desiredState' | 'observedState' | 'createdAt' | 'updatedAt'>;
+type Resolved = Omit<ServerRecord, 'registrationId' | 'desiredState' | 'observedState' | 'createdAt' | 'updatedAt'>;
 
 /**
  * Canonicalises one path field or refuses the request.
@@ -173,6 +176,7 @@ function readGameBlock(schemas: ConfigSchemaRegistry, row: ServerRow, tolerant: 
 function toRecord(schemas: ConfigSchemaRegistry, row: ServerRow, tolerant = false): ServerRecord {
   return {
     id: row.id,
+    registrationId: row.registration_id,
     displayName: row.display_name,
     game: row.game,
     edition: row.edition,
@@ -204,6 +208,20 @@ function findRow(db: Db, id: string): ServerRow | undefined {
 }
 
 /**
+ * Reads the row of one registration.
+ * @param db - The open database.
+ * @param server - The server and the registration the caller means.
+ * @returns The row.
+ * @throws {RegistryError} `not_found` when the id is not registered, `stale_registration` when it has been registered again since.
+ */
+function mustFind(db: Db, server: ServerRef): ServerRow {
+  const row = findRow(db, server.id);
+  if (!row) throw new RegistryError('not_found', `server "${server.id}" does not exist`);
+  if (row.registration_id !== server.registrationId) throw new RegistryError('stale_registration', `server "${server.id}" has been registered again since`);
+  return row;
+}
+
+/**
  * Registers a server. Duplicate ids, overlapping directories and port conflicts are refused; a new
  * server is desired `stopped` and observed `unknown`.
  * @param db - The open database.
@@ -221,11 +239,11 @@ export function createServer(db: Db, schemas: ConfigSchemaRegistry, input: NewSe
     checkDirectories(db, server);
     checkPorts(db, server);
     db.prepare(
-      `INSERT INTO servers (id, display_name, game, edition, implementation, install_dir, data_dir, working_dir, launch,
+      `INSERT INTO servers (id, registration_id, display_name, game, edition, implementation, install_dir, data_dir, working_dir, launch,
          runtime_requirements, resource_limits, install_source, game_schema_version, game_data, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      server.id, server.displayName, server.game, server.edition, server.implementation, server.installDir, server.dataDir,
+      server.id, randomUUID(), server.displayName, server.game, server.edition, server.implementation, server.installDir, server.dataDir,
       server.workingDir, JSON.stringify(server.launch), JSON.stringify(server.runtimeRequirements), JSON.stringify(server.resourceLimits),
       server.installSource, server.gameSchemaVersion, JSON.stringify(server.gameData), now, now,
     );
@@ -263,17 +281,17 @@ export function listServers(db: Db, schemas: ConfigSchemaRegistry): ServerRecord
  * id, game and install source are fixed, and the lifecycle states have their own functions.
  * @param db - The open database.
  * @param schemas - The adapters' versioned schemas.
- * @param id - The server.
+ * @param target - The registration to change.
  * @param update - The fields to change.
  * @returns The stored record.
  * @throws {RegistryError} When the server is missing, the update is invalid or it conflicts.
  */
-export function updateServer(db: Db, schemas: ConfigSchemaRegistry, id: string, update: ServerUpdate): ServerRecord {
+export function updateServer(db: Db, schemas: ConfigSchemaRegistry, target: ServerRef, update: ServerUpdate): ServerRecord {
+  const { id } = target;
   if (!Value.Check(ServerUpdateSchema, update)) throw new RegistryError('invalid', 'update fields do not match the registry schema');
   const changes = Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)) as ServerUpdate;
   return db.transaction(() => {
-    const row = findRow(db, id);
-    if (!row) throw new RegistryError('not_found', `server "${id}" does not exist`);
+    const row = mustFind(db, target);
     // Read tolerantly so a corrupt game block can be repaired by supplying a replacement.
     const current = toRecord(schemas, row, true);
     if (current.configError !== undefined && (current.configError === 'newer_than_known' || changes.gameData === undefined)) {
@@ -301,50 +319,54 @@ export function updateServer(db: Db, schemas: ConfigSchemaRegistry, id: string, 
  * Sets one lifecycle column, leaving the other untouched.
  * @param db - The open database.
  * @param column - The column to set.
- * @param id - The server.
+ * @param server - The registration.
  * @param value - The state, already checked.
  */
-function setState(db: Db, column: 'desired_state' | 'observed_state', id: string, value: string): void {
-  const result = db.prepare(`UPDATE servers SET ${column} = ?, updated_at = ? WHERE id = ?`).run(value, new Date().toISOString(), id);
-  if (result.changes === 0) throw new RegistryError('not_found', `server "${id}" does not exist`);
+function setState(db: Db, column: 'desired_state' | 'observed_state', server: ServerRef, value: string): void {
+  db.transaction(() => {
+    mustFind(db, server);
+    db.prepare(`UPDATE servers SET ${column} = ?, updated_at = ? WHERE id = ?`).run(value, new Date().toISOString(), server.id);
+  });
 }
 
 /**
  * Records what the manager wants the supervisor to keep true. It says nothing about what is happening.
  * @param db - The open database.
- * @param id - The server.
+ * @param server - The registration.
  * @param state - The desired state.
- * @throws {RegistryError} When the server is missing or the state is unknown.
+ * @throws {RegistryError} When the server is missing or registered again, or the state is unknown.
  */
-export function setDesiredState(db: Db, id: string, state: DesiredState): void {
+export function setDesiredState(db: Db, server: ServerRef, state: DesiredState): void {
   if (!DESIRED_STATES.includes(state)) throw new RegistryError('invalid', 'unknown desired state');
-  setState(db, 'desired_state', id, state);
+  setState(db, 'desired_state', server, state);
 }
 
 /**
  * Records what the supervisor last reported. A start request never sets this to `running`.
  * @param db - The open database.
- * @param id - The server.
+ * @param server - The registration the report is about.
  * @param state - The observed state.
- * @throws {RegistryError} When the server is missing or the state is unknown.
+ * @throws {RegistryError} When the server is missing or registered again, or the state is unknown.
  */
-export function setObservedState(db: Db, id: string, state: ObservedState): void {
+export function setObservedState(db: Db, server: ServerRef, state: ObservedState): void {
   if (!OBSERVED_STATES.includes(state)) throw new RegistryError('invalid', 'unknown observed state');
-  setState(db, 'observed_state', id, state);
+  setState(db, 'observed_state', server, state);
 }
 
 /**
  * Deletes a server's registry record and ports. Game files are never touched here: removing them
  * is a separate, explicit operation.
  * @param db - The open database.
- * @param id - The server.
+ * @param server - The registration to delete, so a late confirmation cannot remove its replacement.
  * @param confirm - Must equal the server id, so a delete is always a deliberate act.
- * @throws {RegistryError} When the confirmation does not match or the server is missing.
+ * @throws {RegistryError} When the confirmation does not match, or the server is missing or registered again.
  */
-export function deleteServer(db: Db, id: string, confirm: string): void {
-  if (confirm !== id) throw new RegistryError('confirmation_required', 'deleting a server needs its id as confirmation');
-  const result = db.prepare('DELETE FROM servers WHERE id = ?').run(id);
-  if (result.changes === 0) throw new RegistryError('not_found', `server "${id}" does not exist`);
+export function deleteServer(db: Db, server: ServerRef, confirm: string): void {
+  if (confirm !== server.id) throw new RegistryError('confirmation_required', 'deleting a server needs its id as confirmation');
+  db.transaction(() => {
+    mustFind(db, server);
+    db.prepare('DELETE FROM servers WHERE id = ?').run(server.id);
+  });
 }
 
 /**

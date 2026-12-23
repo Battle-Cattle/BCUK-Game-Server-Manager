@@ -3,6 +3,8 @@
 -- server. The game block is {adapter id, schema version, data} (ADR 0005 section 8).
 CREATE TABLE servers (
   id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
+  -- A new one for every registration: an id is a slug that can be registered again after a delete (#97).
+  registration_id TEXT NOT NULL UNIQUE CHECK (length(registration_id) = 36),
   display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 100),
   game TEXT NOT NULL,
   edition TEXT NOT NULL,

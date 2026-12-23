@@ -72,9 +72,18 @@ export const ServerUpdateSchema = Type.Partial(
 );
 export type ServerUpdate = Static<typeof ServerUpdateSchema>;
 
-/** A stored server instance (spec 6). */
-export interface ServerRecord {
+/**
+ * One registration of a server. The id is a slug that can be registered again after a delete, so work
+ * that may be delayed or retried names the registration it was meant for.
+ */
+export interface ServerRef {
   readonly id: string;
+  /** Made at registration and never reused. */
+  readonly registrationId: string;
+}
+
+/** A stored server instance (spec 6). */
+export interface ServerRecord extends ServerRef {
   readonly displayName: string;
   readonly game: string;
   readonly edition: string;
@@ -106,6 +115,7 @@ export type RegistryErrorCode =
   | 'directory_changed'
   | 'port_conflict'
   | 'not_found'
+  | 'stale_registration'
   | 'confirmation_required';
 
 /** Raised when the registry refuses an operation; the message never includes configuration values. */
