@@ -787,6 +787,12 @@ describe('inactivity.hold', () => {
     expect(await hold(1000, 'save')).toEqual(held(10 * MINUTE + 1000));
   });
 
+  it('is brought back within the cap by a call after the clock moved back', async () => {
+    await hold(MINUTE);
+    vi.setSystemTime(START - 60 * MINUTE);
+    expect(await hold(1000, 'save')).toEqual(held(-50 * MINUTE));
+  });
+
   it('is never shortened by a shorter one', async () => {
     await hold(10 * MINUTE);
     expect(await hold(1000, 'save')).toEqual(held(10 * MINUTE));

@@ -28,8 +28,9 @@ interface HoldRequest {
 }
 
 /**
- * When the hold on a server ends. A time further ahead than one call could have set, which a clock
- * moved back would leave, counts as that far ahead and no further.
+ * When the hold on a server ends, never further from now than one call could set. A clock moved back
+ * leaves a stored time beyond that: it reads as `maxMs` ahead at every read until the clock is within
+ * `maxMs` of it, so the hold lasts longer than asked, until the next call stores a nearer one.
  * @param record - The server's record.
  * @param now - The time, in milliseconds since the epoch.
  * @param maxMs - The longest one call may hold for.
