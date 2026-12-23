@@ -32,8 +32,8 @@ interface RunRequest {
  * @param deps - What the operation works with.
  * @param request - The request.
  * @returns The job.
- * @throws {RefusedError} `unknown-server`, `refused` for a definition that cannot be used, an unknown job or
- * an unknown option, or `conflict` for a record that cannot be used.
+ * @throws {RefusedError} `unknown-server`, `conflict` for a server record that cannot be used, or `refused`
+ * for a definition a start would not take, an unknown job or an unknown option.
  */
 async function registeredJob(deps: JobDeps, request: RunRequest): Promise<JobDefinition> {
   const { serverId } = request;

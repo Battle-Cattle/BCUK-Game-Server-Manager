@@ -52,6 +52,17 @@ function ownedOnly(stats: Stats, ownerUid: number): boolean {
 }
 
 /**
+ * Why a registry file could not be opened, so the log tells the operator what to look at.
+ * @param error - The failed open.
+ * @returns `unknown` for a missing file, `untrusted` for a link, otherwise `unreadable`.
+ */
+function openProblem(error: unknown): ToolProblem {
+  const { code } = error as NodeJS.ErrnoException;
+  if (code === 'ENOENT') return 'unknown';
+  return code === 'ELOOP' ? 'untrusted' : 'unreadable';
+}
+
+/**
  * Opens a registry file, not following a link and not blocking on a FIFO, checks it through that one
  * handle and hands it to the reader.
  * @param path - The file.
@@ -59,14 +70,14 @@ function ownedOnly(stats: Stats, ownerUid: number): boolean {
  * @param maxBytes - The largest size accepted.
  * @param read - Reads the checked file.
  * @returns What the reader returns.
- * @throws {Unusable} `unknown` for a missing file, `untrusted` for one that fails a check.
+ * @throws {Unusable} As {@link openProblem}, or `untrusted` for a file that fails a check.
  */
 async function withFile<T>(path: string, ownerUid: number, maxBytes: number, read: (file: FileHandle) => Promise<T>): Promise<T> {
   let file: FileHandle;
   try {
     file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    throw new Unusable((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'unknown' : 'untrusted');
+    throw new Unusable(openProblem(error));
   }
   try {
     const stats = await file.stat();
@@ -124,8 +135,10 @@ async function digestOf(file: FileHandle): Promise<string> {
  */
 async function checked(tools: NonNullable<Policy['tools']>, toolId: string): Promise<string> {
   const { directory, ownerUid } = tools;
-  const stats = await lstat(directory).catch(() => undefined);
-  if (stats === undefined || !stats.isDirectory() || !ownedOnly(stats, ownerUid)) throw new Unusable('untrusted');
+  const stats = await lstat(directory).catch((error: unknown) => {
+    throw new Unusable(openProblem(error) === 'unknown' ? 'no-registry' : 'unreadable');
+  });
+  if (!stats.isDirectory() || !ownedOnly(stats, ownerUid)) throw new Unusable('untrusted');
   if (!TOOL_ID.test(toolId)) throw new Unusable('unknown');
   const path = join(directory, toolId);
   const pinned = await withFile(`${path}.json`, ownerUid, MAX_RECORD_BYTES, pinnedDigest);

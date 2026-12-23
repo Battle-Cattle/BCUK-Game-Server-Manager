@@ -909,6 +909,19 @@ describe('jobs (#154)', () => {
     expect(requests()).toEqual([expect.objectContaining({ serverId: 'alpha', outcome: 'failure', details: { job: 'download', toolId: 'downloader', role: 'admin' } })]);
   });
 
+  it('records a tool name that looks like a long token', async () => {
+    admit('downloadhytaleserverfiles');
+    await register(withJobs({ toolId: 'downloadhytaleserverfiles' }));
+    await run();
+    expect(requests()).toMatchObject([{ details: { toolId: 'downloadhytaleserverfiles' } }]);
+  });
+
+  it('tells a missing registry from a missing tool', async () => {
+    const owner = process.getuid?.() ?? 0;
+    expect(await createToolRegistry({ directory: join(dir, 'absent'), ownerUid: owner }).verify('downloader')).toEqual({ ok: false, problem: 'no-registry' });
+    expect(await createToolRegistry({ directory: toolsDir(), ownerUid: owner }).verify('downloader')).toEqual({ ok: false, problem: 'unknown' });
+  });
+
   it('refuses a job for an unregistered server', async () => {
     expect(await run()).toMatchObject(refusal(404, 'unknown-server'));
   });

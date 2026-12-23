@@ -114,7 +114,7 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   ),
   // A registered job was asked for (#154). No argument or option is recorded.
   'server.job_requested': Type.Object(
-    { job: Ident, toolId: Ident, role: Type.Optional(Role) },
+    { job: RegistryId, toolId: RegistryId, role: Type.Optional(Role) },
     { additionalProperties: false },
   ),
   // A registered directory was no longer the one registered when it was about to be used (#123). No path is recorded.
