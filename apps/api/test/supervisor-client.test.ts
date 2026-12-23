@@ -17,7 +17,7 @@ let seen: { readonly path: string; readonly body: Record<string, unknown> }[];
 /** How it answers anything but `health`; `undefined` leaves the request unanswered. */
 let answer: (path: string) => { status: number; body: unknown; after?: Promise<void> } | undefined;
 /** Replaces the `health` answer. */
-let healthReply: { status: number; body: unknown } | undefined;
+let healthReply: { status: number; body: unknown; after?: Promise<void> } | undefined;
 let major: number;
 /** Fields added to the `health` answer. */
 let healthExtra: object;
@@ -136,10 +136,25 @@ describe('supervisor client', () => {
   });
 
   it('uses the version its own probe read when another call fails at the same moment', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const newer = { status: 200, body: { ...health(), protocol: { major: 1, minor: 1 } } };
+    healthReply = { ...newer, after: held };
     const api = client({ fieldMinors: { start: { applyUpdate: 1 } }, retries: 0 });
+    const start = api.call('start', { ...onServer, applyUpdate: true });
+    await vi.waitFor(() => {
+      expect(paths()).toContain('/v1/health');
+    });
+    // A newer probe answers first, then another call's failure clears the cached version.
+    healthReply = newer;
+    await api.health();
     answer = (path) => (path === '/v1/getState' ? { status: 400, body: failure('bad-request') } : { status: 403, body: failure('refused') });
-    await Promise.all([api.call('getState', { serverId: 'alpha' }), api.call('start', { ...onServer, applyUpdate: true })]);
-    expect(seen.find((request) => request.path === '/v1/start')?.body).toEqual(onServer);
+    await api.call('getState', { serverId: 'alpha' });
+    release();
+    await start;
+    expect(seen.find((request) => request.path === '/v1/start')?.body).toEqual({ ...onServer, applyUpdate: true });
   });
 
   it('shows a not-implemented operation as unavailable until the supervisor may have changed', async () => {
