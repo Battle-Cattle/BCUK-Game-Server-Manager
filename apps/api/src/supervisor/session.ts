@@ -43,6 +43,8 @@ export interface Session {
   uptimeSeconds: number;
   /** Operations answered `not-implemented` by the supervisor as it is now known. */
   readonly missing: Set<OperationName>;
+  /** For each operation, the latest request sent whose answer said whether the supervisor does it. */
+  readonly answered: Map<OperationName, number>;
 }
 
 /**
@@ -70,14 +72,19 @@ function noteRefusal(session: Session, code: ErrorCode): void {
 }
 
 /**
- * Notes whether an answer shows that the supervisor does an operation.
+ * Notes whether an answer shows that the supervisor does an operation. Of two such answers the one to
+ * the request sent later stands, whichever arrives first.
  * @param session - The client's memory.
  * @param name - The operation.
  * @param result - The answer.
+ * @param sent - The number of the request it answers.
  */
-export function noteSupport(session: Session, name: OperationName, result: CallResult): void {
+export function noteSupport(session: Session, name: OperationName, result: CallResult, sent: number): void {
+  if (!result.ok && result.problem !== 'unavailable') return;
+  if (sent < (session.answered.get(name) ?? 0)) return;
+  session.answered.set(name, sent);
   if (result.ok) session.missing.delete(name);
-  else if (result.problem === 'unavailable') session.missing.add(name);
+  else session.missing.add(name);
 }
 
 /**
@@ -85,9 +92,10 @@ export function noteSupport(session: Session, name: OperationName, result: CallR
  * @param session - The client's memory.
  * @param name - The operation.
  * @param result - The answer.
+ * @param sent - The number of the request it answers.
  */
-export function note(session: Session, name: OperationName, result: CallResult): void {
-  noteSupport(session, name, result);
+export function note(session: Session, name: OperationName, result: CallResult, sent: number): void {
+  noteSupport(session, name, result, sent);
   // A request that could not be written never left, so it says nothing about the supervisor.
   if (result.ok || result.problem === 'unavailable' || result.problem === 'invalid-request') return;
   if (result.problem === 'refused') {
@@ -118,7 +126,8 @@ export function learn(session: Session, report: HealthReport): void {
     session.version = undefined;
     move(session, 'refused-version');
   } else {
-    session.version = protocol;
+    // A copy: the report goes to the caller, who must not be able to change what is remembered.
+    session.version = { ...protocol };
     move(session, 'connected');
   }
 }

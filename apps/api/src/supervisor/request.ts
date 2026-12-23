@@ -54,6 +54,21 @@ function read(name: CallableOperation, answer: Exchange): CallResult {
 }
 
 /**
+ * Reads an exchange, treating an answer that cannot be processed as one the contract does not allow.
+ * @param name - The operation.
+ * @param answer - What came back.
+ * @returns The result.
+ */
+function interpret(name: CallableOperation, answer: Exchange): CallResult {
+  try {
+    return read(name, answer);
+  } catch {
+    // Cleaning a very deeply nested body overflows the stack.
+    return { ok: false, problem: 'invalid-response' };
+  }
+}
+
+/**
  * Prepares a request and writes it as JSON.
  * @param prepare - Makes the request to send.
  * @returns The text, or `undefined` when preparing or writing it throws.
@@ -91,5 +106,5 @@ export async function send(target: Target, name: CallableOperation, prepare: () 
   if (body === undefined) return { ok: false, problem: 'invalid-request' };
   // It rejects only when Node will not build the request, such as for a header it cannot hold.
   const answer = await exchange({ socketPath, path: `/v1/${name}`, headers, body, timeoutMs }).catch(() => undefined);
-  return answer === undefined ? { ok: false, problem: 'invalid-request' } : read(name, answer);
+  return answer === undefined ? { ok: false, problem: 'invalid-request' } : interpret(name, answer);
 }

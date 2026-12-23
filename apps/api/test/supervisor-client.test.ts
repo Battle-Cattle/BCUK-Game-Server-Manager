@@ -315,6 +315,38 @@ describe('supervisor client', () => {
     expect(await badSecret.health()).toEqual({ connection: 'disconnected', failure: { problem: 'invalid-request' } });
   });
 
+  it('reports a body too deeply nested to clean as an invalid response', async () => {
+    const depth = 20_000;
+    healthReply = { status: 200, body: `{"status":${'{"x":'.repeat(depth)}0${'}'.repeat(depth)}}` };
+    expect(await client().call('removeDefinition', onServer)).toEqual({ ok: false, problem: 'invalid-response' });
+  });
+
+  it('goes by the answer to the request sent last about what an operation does', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    answer = () => ({ status: 200, body: { accepted: true }, after: held });
+    const api = client();
+    await api.health();
+    const first = api.call('removeDefinition', onServer);
+    await vi.waitFor(() => {
+      expect(paths()).toContain('/v1/removeDefinition');
+    });
+    answer = () => ({ status: 501, body: failure('not-implemented') });
+    await api.call('removeDefinition', onServer);
+    release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(api.offers('removeDefinition')).toBe(false);
+  });
+
+  it('keeps the version it remembers out of reach of the report it returns', async () => {
+    const api = client({ isAvailable: (_name, supervisor) => supervisor.minor === 0 });
+    const { report } = await api.health();
+    Object.assign(report?.protocol ?? {}, { minor: 5 });
+    expect(api.offers('removeDefinition')).toBe(true);
+  });
+
   it('offers health again once a probe succeeds', async () => {
     const api = client();
     await api.health();

@@ -59,9 +59,9 @@ async function operate(session: Session, name: CallableOperation, prepare: () =>
   const sent = ++session.sent;
   const { peer } = session;
   const result = await sendFor(session, name, prepare);
-  if (sent > session.settled) note(session, name, result);
+  if (sent > session.settled) note(session, name, result, sent);
   // A health answer in between says nothing about which operations the same supervisor has.
-  else if (peer === session.peer) noteSupport(session, name, result);
+  else if (peer === session.peer) noteSupport(session, name, result, sent);
   return result;
 }
 
@@ -77,12 +77,12 @@ async function probe(session: Session): Promise<CallResult> {
   const latest = sent > session.probed;
   if (latest) session.probed = sent;
   if (!result.ok) {
-    if (latest) note(session, 'health', result);
+    if (latest) note(session, 'health', result, sent);
     return result;
   }
   const report = result.value as HealthReport;
   if (latest) {
-    noteSupport(session, 'health', result);
+    noteSupport(session, 'health', result, sent);
     learn(session, report);
   }
   return report.protocol.major === PROTOCOL_VERSION.major ? result : { ok: false, problem: 'unsupported-version' };
@@ -168,7 +168,7 @@ export function createSupervisorClient(options: SupervisorClientOptions): Superv
     retries: whole('retries', retries, 0, Number.MAX_SAFE_INTEGER),
     retryDelayMs: whole('retryDelayMs', retryDelayMs, 0, MAX_TIMER_MS),
   };
-  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', incompatible: false, version: undefined, uptimeSeconds: 0, missing: new Set() };
+  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', incompatible: false, version: undefined, uptimeSeconds: 0, missing: new Set(), answered: new Map() };
   const { isAvailable = isOperationAvailable } = options;
   return {
     call: (name, request) => call(session, name, request),
