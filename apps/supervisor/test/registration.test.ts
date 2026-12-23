@@ -983,12 +983,23 @@ describe('jobs (#154)', () => {
     const checking = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let started = (): void => undefined;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
     const store = createDefinitionStore(dir, policy);
-    const tools = { verify: () => checking.then(() => ({ ok: true as const, path: 'unused' })) };
+    const tools = {
+      verify: () => {
+        started();
+        return checking.then(() => ({ ok: true as const, path: 'unused' }));
+      },
+    };
     const audit = createAuditSink(join(dir, 'audit'), logger);
     const serverLock = createKeyedLock();
     const handlers = registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, log: logger, serverLock });
     const registered = handlers.registerDefinition?.({ serverId: 'alpha', actor, registration: withJobs() });
+    // The removal is sent while the tool check is still running.
+    await running;
     const removed = handlers.removeDefinition?.({ serverId: 'alpha', actor: { ...actor, requestId: 'req-2' } });
     release();
     await Promise.all([registered, removed]);
