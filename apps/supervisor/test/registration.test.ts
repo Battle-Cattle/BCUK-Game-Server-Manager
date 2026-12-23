@@ -975,7 +975,7 @@ describe('jobs (#154)', () => {
 
   it('knows no tool without a registry, under another owner or by a path', async () => {
     admit('downloader');
-    const owner = process.getuid?.() ?? 0;
+    const owner = Number.parseInt(String(process.getuid?.() ?? 0), 10);
     expect(await createToolRegistry(undefined).verify('downloader')).toEqual({ ok: false, problem: 'no-registry' });
     expect(await createToolRegistry({ directory: toolsDir(), ownerUid: owner + 1 }).verify('downloader')).toEqual({ ok: false, problem: 'untrusted' });
     const tools = createToolRegistry({ directory: toolsDir(), ownerUid: owner });

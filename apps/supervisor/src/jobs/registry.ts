@@ -107,19 +107,15 @@ async function pinnedDigest(file: FileHandle): Promise<string> {
 }
 
 /**
- * The digest of a file's bytes, read in pieces up to the size limit.
+ * The digest of a file's bytes, read in pieces. The caller has checked its size.
  * @param file - The open file.
  * @returns The SHA-256 digest, in hex.
- * @throws {Unusable} `untrusted` when it grew past the limit.
  */
 async function digestOf(file: FileHandle): Promise<string> {
   const hash = createHash('sha256');
   const chunk = Buffer.alloc(CHUNK_BYTES);
-  let total = 0;
   let { bytesRead } = await file.read(chunk, 0, chunk.length, null);
   while (bytesRead > 0) {
-    total += bytesRead;
-    if (total > MAX_TOOL_BYTES) throw new Unusable('untrusted');
     hash.update(chunk.subarray(0, bytesRead));
     ({ bytesRead } = await file.read(chunk, 0, chunk.length, null));
   }

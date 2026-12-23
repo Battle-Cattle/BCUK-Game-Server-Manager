@@ -160,8 +160,8 @@ function checkJob(job: JobDefinition, policy: Policy): Refusal | undefined {
   if (repeats(job.options)) return REFUSALS.duplicateJob;
   if (!allowedNames(job.environment, policy)) return REFUSALS.environment;
   if (!withinCaps(job.limits, policy.caps)) return REFUSALS.limits;
-  const total = job.options.reduce((sum, option) => sum + option.arguments.length, job.arguments.length);
-  return total > MAX_ARGUMENTS ? REFUSALS.jobArguments : undefined;
+  const every = [...job.arguments, ...job.options.flatMap((option) => option.arguments)];
+  return every.length > MAX_ARGUMENTS ? REFUSALS.jobArguments : undefined;
 }
 
 /**
