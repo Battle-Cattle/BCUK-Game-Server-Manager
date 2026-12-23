@@ -3,6 +3,7 @@ import { definitionHash, validateRegistration, type Policy, type StateRecord } f
 import type { Logger } from '@gsm/contract/runtime';
 import { claimedByOther, hasMoved, identifyDirectories, sameDirectories, type DirectorySet } from '../directories/identity.ts';
 import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
+import type { ToolRegistry } from '../jobs/registry.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import { stored } from '../ipc/stored.ts';
@@ -33,6 +34,8 @@ export interface RegistrationDeps {
   readonly store: DefinitionStore;
   readonly secrets: SecretStore;
   readonly policy: Policy;
+  /** The tools a registration's jobs may name. */
+  readonly tools: ToolRegistry;
   /** The permitted directory for installs: every registered root lies below it. */
   readonly installRoot: string;
   readonly audit: AuditSink;
@@ -186,6 +189,22 @@ async function claimDirectories(deps: RegistrationDeps, serverId: string, regist
 }
 
 /**
+ * Every job's tool is in the registry with its pinned digest. Running a job checks it again.
+ * @param deps - What the operations work with.
+ * @param serverId - The server.
+ * @param registration - The validated registration.
+ * @throws {RefusedError} `refused` for a tool that is not registered or fails its check.
+ */
+async function requireTools(deps: RegistrationDeps, serverId: string, registration: Registration): Promise<void> {
+  for (const toolId of new Set(registration.jobs?.map((job) => job.toolId))) {
+    const tool = await deps.tools.verify(toolId);
+    if (tool.ok) continue;
+    deps.log.error({ serverId, toolId, problem: tool.problem }, 'a job names a tool that cannot be used');
+    throw new RefusedError('refused');
+  }
+}
+
+/**
  * `registerDefinition`.
  * @param deps - What the operations work with.
  * @param locks - The per-server lock, and the one under which directories are claimed.
@@ -196,16 +215,16 @@ async function claimDirectories(deps: RegistrationDeps, serverId: string, regist
 async function register(deps: RegistrationDeps, locks: Locks, request: RegisterRequest): Promise<{ serverId: string; definitionHash: string }> {
   const result = validateRegistration(request.registration, deps.policy);
   if (!result.ok) throw new RefusedError('refused');
-  // Job definitions are not validated against the tool registry and policy yet (#154), so none is stored.
-  if (result.registration.jobs !== undefined) throw new RefusedError('not-implemented');
   const { serverId } = request;
   const { registration } = result;
-  return locks.server(serverId, () =>
-    locks.claim('directories', async () => {
+  // Nothing is awaited before joining the server's queue, so a later removal cannot overtake this.
+  return locks.server(serverId, async () => {
+    await requireTools(deps, serverId, registration);
+    return locks.claim('directories', async () => {
       const directories = await claimDirectories(deps, serverId, registration);
       return { serverId, definitionHash: await saveRecorded(deps, request, { registration, directories }) };
-    }),
-  );
+    });
+  });
 }
 
 /**

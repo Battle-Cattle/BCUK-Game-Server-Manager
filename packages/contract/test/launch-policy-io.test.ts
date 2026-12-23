@@ -43,3 +43,24 @@ describe('loadPolicy when the open file fails', () => {
     expect(loadPolicy(path, uid).environment).toEqual([]);
   });
 });
+
+describe('the tool registry in the policy', () => {
+  const uid = Number.parseInt(String(process.getuid?.() ?? 0), 10);
+  const load = (tools: unknown): unknown => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsm-policy-tools-'));
+    try {
+      const path = join(dir, 'policy.json');
+      writeFileSync(path, JSON.stringify({ tools }), { mode: 0o600 });
+      return loadPolicy(path, uid).tools;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('is a directory and its owner, or absent', () => {
+    expect(load(undefined)).toBeUndefined();
+    expect(load({ directory: '/var/lib/gsm-tools', ownerUid: 990 })).toEqual({ directory: '/var/lib/gsm-tools', ownerUid: 990 });
+    expect(() => load({ directory: 'relative', ownerUid: 990 })).toThrow(/policy schema/);
+    expect(() => load({ directory: '/var/lib/gsm-tools' })).toThrow(/policy schema/);
+  });
+});

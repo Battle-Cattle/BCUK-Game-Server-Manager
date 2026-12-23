@@ -112,6 +112,11 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     { reason: Type.Enum(['backup', 'save']), ttlMs: Count, role: Type.Optional(Role) },
     { additionalProperties: false },
   ),
+  // A registered job was asked for (#154). No argument or option is recorded.
+  'server.job_requested': Type.Object(
+    { job: RegistryId, toolId: RegistryId, role: Type.Optional(Role) },
+    { additionalProperties: false },
+  ),
   // A registered directory was no longer the one registered when it was about to be used (#123). No path is recorded.
   'server.directory_refused': Type.Object({ cause: Type.Enum(['changed', 'claimed']) }, { additionalProperties: false }),
   // A request the supervisor's local interface refused (#121): the error code (`refusal`, since redaction masks a key named `code`), the HTTP status and the operation when the

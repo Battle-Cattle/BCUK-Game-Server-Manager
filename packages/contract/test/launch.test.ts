@@ -46,10 +46,12 @@ describe('validateRegistration', () => {
       consoleCommands: [],
       redactOutput: [],
     };
-    const check = (jobs: unknown): unknown => validateRegistration({ definition, consoleFilter, directories, jobs }, policy);
+    const rules = { ...policy, tools: { directory: '/var/lib/gsm-tools', ownerUid: 990 } };
+    const check = (jobs: unknown): unknown => validateRegistration({ definition, consoleFilter, directories, jobs }, rules);
     expect(check([job, { ...job, name: 'bootstrap' }])).toMatchObject({ ok: true });
     expect(check([job, { ...job, toolId: 'other' }])).toEqual({ ok: false, reason: REFUSALS.duplicateJob });
     expect(check([{ ...job, options: [...job.options, { name: 'force', arguments: [] }] }])).toEqual({ ok: false, reason: REFUSALS.duplicateJob });
+    expect(validateRegistration({ definition, consoleFilter, directories, jobs: [job] }, policy)).toEqual({ ok: false, reason: REFUSALS.noToolRegistry });
   });
 
   it.each(['', '/', 'alpha', '/srv/../etc', '/srv/./alpha', '/srv//alpha', '/srv/alpha/', '/srv/a\0'])('refuses the directory root %j', (path) => {
