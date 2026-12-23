@@ -202,21 +202,103 @@ describe('supervisor client', () => {
     expect(await client().call('start', onServer)).toEqual({ ok: false, problem: 'unavailable' });
   });
 
-  it('lets no older answer undo what a newer health probe learned', async () => {
+  /**
+   * Sends `removeDefinition` and holds its answer while `between` runs.
+   * @param api - The client.
+   * @param reply - How the held request is answered.
+   * @param reply.status - Its status.
+   * @param reply.body - Its body.
+   * @param between - What happens meanwhile.
+   */
+  async function overtaken(api: SupervisorClient, reply: { status: number; body: unknown }, between: () => Promise<unknown>): Promise<void> {
     let release = (): void => {};
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    answer = () => ({ status: 501, body: failure('not-implemented'), after: held });
-    const api = client();
+    answer = () => ({ ...reply, after: held });
     const late = api.call('removeDefinition', onServer);
     await vi.waitFor(() => {
       expect(paths()).toContain('/v1/removeDefinition');
     });
-    await api.health();
+    await between();
     release();
-    expect(await late).toEqual({ ok: false, problem: 'unavailable' });
+    await late;
+  }
+
+  const lacking = { status: 501, body: failure('not-implemented') };
+
+  it('lets no older answer undo the state a newer health probe learned', async () => {
+    const api = client();
+    await overtaken(api, { status: 401, body: failure('unauthorized') }, () => api.health());
+    healthReply = undefined;
+    expect((await api.health()).connection).toBe('connected');
+    expect(log.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps what an older answer says the same supervisor lacks', async () => {
+    const api = client();
+    await overtaken(api, lacking, () => api.health());
+    expect(api.offers('removeDefinition')).toBe(false);
+  });
+
+  it('drops what an older answer says once the supervisor changed', async () => {
+    const api = client();
+    await overtaken(api, lacking, async () => {
+      healthExtra = { uptimeSeconds: 0 };
+      await api.health();
+    });
     expect(api.offers('removeDefinition')).toBe(true);
+  });
+
+  it.each([
+    ['first', 'connected', 2, 1],
+    ['last', 'connected', 2, 1],
+    ['first', 'refused-version', 1, 2],
+    ['last', 'refused-version', 1, 2],
+  ])('takes the later health probe when the earlier answers %s: %s', async (order, state, earlier, later) => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let releaseLater = (): void => {};
+    const heldLater = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    const api = client();
+    healthReply = { status: 200, body: health(earlier), after: held };
+    const one = api.health();
+    await vi.waitFor(() => {
+      expect(paths()).toHaveLength(1);
+    });
+    healthReply = { status: 200, body: health(later), after: heldLater };
+    const two = api.health();
+    await vi.waitFor(() => {
+      expect(paths()).toHaveLength(2);
+    });
+    if (order === 'first') {
+      release();
+      await one;
+      releaseLater();
+      await two;
+    } else {
+      releaseLater();
+      await two;
+      release();
+      await one;
+    }
+    expect(api.offers('start')).toBe(state === 'connected');
+  });
+
+  it('does not send a request JSON cannot hold', async () => {
+    const api = client();
+    const loop: Record<string, unknown> = { ...onServer };
+    loop.loop = loop;
+    expect(await api.call('removeDefinition', loop)).toEqual({ ok: false, problem: 'invalid-request' });
+    expect(paths()).toEqual(['/v1/health']);
+  });
+
+  it.each([{ retries: Infinity }, { retries: -1 }, { retryDelayMs: 0.5 }, { timeoutMs: 0 }])('refuses the limit %o', (extra) => {
+    expect(() => client(extra)).toThrow(RangeError);
   });
 
   it('keeps the timeout it was built with', async () => {

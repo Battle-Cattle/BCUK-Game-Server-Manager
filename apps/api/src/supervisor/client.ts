@@ -34,11 +34,11 @@ type ConnectionState = 'disconnected' | 'connected' | 'reconnecting' | 'refused-
 
 /**
  * Why a call has no result. `unavailable` means this supervisor does not do the operation, which is not
- * a fault. `refused` carries the supervisor's error code. After `unreachable`, `timeout` or
+ * a fault. `invalid-request` means the request could not be written as JSON, so nothing was sent. `refused` carries the supervisor's error code. After `unreachable`, `timeout` or
  * `invalid-response`, a request that changes something may or may not have been applied.
  */
 type CallFailure =
-  | { readonly problem: 'unavailable' | 'unsupported-version' | TransportProblem }
+  | { readonly problem: 'unavailable' | 'unsupported-version' | 'invalid-request' | TransportProblem }
   | { readonly problem: 'refused'; readonly code: ErrorCode };
 
 /** The answer to a call. */
@@ -87,10 +87,16 @@ export interface SupervisorClient {
 /** What one client remembers between calls. */
 interface Session {
   readonly options: SupervisorClientOptions;
-  /** The validated time allowed for one request. */
-  readonly timeoutMs: number;
-  /** Counts successful probes, so an answer to an older request cannot undo what a newer probe learned. */
-  epoch: number;
+  /** The validated time allowed for one request, repeats of a read and the pause before them. */
+  readonly limits: { readonly timeoutMs: number; readonly retries: number; readonly retryDelayMs: number };
+  /** The number of the latest request sent; requests are numbered in the order they leave. */
+  sent: number;
+  /** The latest `health` request whose answer was taken: an earlier one's cannot replace it. */
+  probed: number;
+  /** Other requests up to this number left before the latest successful `health` answered: their answers are old. */
+  settled: number;
+  /** Counts the times the supervisor may have changed. */
+  peer: number;
   state: ConnectionState;
   /** The version the supervisor last reported; unset after any sign that it may have changed. */
   version: ProtocolVersion | undefined;
@@ -149,18 +155,27 @@ function noteRefusal(session: Session, code: ErrorCode): void {
 }
 
 /**
+ * Notes whether an answer shows that the supervisor does an operation.
+ * @param session - The client's memory.
+ * @param name - The operation.
+ * @param result - The answer.
+ */
+function noteSupport(session: Session, name: OperationName, result: CallResult): void {
+  if (result.ok) session.missing.delete(name);
+  else if (result.problem === 'unavailable') session.missing.add(name);
+}
+
+/**
  * Notes what an answer says about the supervisor.
  * @param session - The client's memory.
  * @param name - The operation.
  * @param result - The answer.
  */
 function note(session: Session, name: OperationName, result: CallResult): void {
-  if (result.ok) {
-    session.missing.delete(name);
-  } else if (result.problem === 'refused') {
+  noteSupport(session, name, result);
+  if (result.ok || result.problem === 'unavailable') return;
+  if (result.problem === 'refused') {
     noteRefusal(session, result.code);
-  } else if (result.problem === 'unavailable') {
-    session.missing.add(name);
   } else {
     session.version = undefined;
     if (result.problem === 'unsupported-version') move(session, 'refused-version');
@@ -169,7 +184,20 @@ function note(session: Session, name: OperationName, result: CallResult): void {
 }
 
 /**
- * Sends one request once and reads the answer against the contract.
+ * Writes a request as JSON.
+ * @param request - The request.
+ * @returns The text, or `undefined` for a value JSON cannot hold.
+ */
+function encode(request: Readonly<Record<string, unknown>>): string | undefined {
+  try {
+    return JSON.stringify(request);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Sends one request once and reads the answer against the contract. It changes nothing the client knows.
  * @param session - The client's memory.
  * @param name - The operation.
  * @param request - The request.
@@ -177,14 +205,31 @@ function note(session: Session, name: OperationName, result: CallResult): void {
  */
 async function send(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
   const { socketPath, secret } = session.options;
-  const { epoch, timeoutMs } = session;
+  const { timeoutMs } = session.limits;
   const headers = {
     authorization: `Bearer ${secret.reveal()}`,
     'content-type': 'application/json',
     [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION),
   };
-  const result = read(name, await exchange({ socketPath, path: `/v1/${name}`, headers, body: JSON.stringify(request), timeoutMs }));
-  if (epoch === session.epoch) note(session, name, result);
+  const body = encode(request);
+  if (body === undefined) return { ok: false, problem: 'invalid-request' };
+  return read(name, await exchange({ socketPath, path: `/v1/${name}`, headers, body, timeoutMs }));
+}
+
+/**
+ * Sends one operation other than `health` and notes what its answer says.
+ * @param session - The client's memory.
+ * @param name - The operation.
+ * @param request - The request.
+ * @returns The answer.
+ */
+async function operate(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
+  const sent = ++session.sent;
+  const { peer } = session;
+  const result = await send(session, name, request);
+  if (sent > session.settled) note(session, name, result);
+  // A health answer in between says nothing about which operations the same supervisor has.
+  else if (peer === session.peer) noteSupport(session, name, result);
   return result;
 }
 
@@ -197,9 +242,12 @@ function learn(session: Session, report: HealthReport): void {
   const { protocol, uptimeSeconds } = report;
   // `health` does not say which operations are implemented, so forget them only when the supervisor may have changed.
   const unchanged = session.version?.minor === protocol.minor && uptimeSeconds >= session.uptimeSeconds;
-  if (!unchanged) session.missing.clear();
+  if (!unchanged) {
+    session.missing.clear();
+    session.peer += 1;
+  }
   session.uptimeSeconds = uptimeSeconds;
-  session.epoch += 1;
+  session.settled = session.sent;
   if (protocol.major !== PROTOCOL_VERSION.major) {
     session.version = undefined;
     move(session, 'refused-version');
@@ -215,11 +263,17 @@ function learn(session: Session, report: HealthReport): void {
  * @returns The answer; `unsupported-version` when its major is not this contract's.
  */
 async function probe(session: Session): Promise<CallResult> {
-  const { epoch } = session;
+  const sent = ++session.sent;
   const result = await send(session, 'health', {});
-  if (!result.ok) return result;
+  // Probes count in the order they left, so a later one's answer replaces an earlier one's.
+  const latest = sent > session.probed;
+  if (latest) session.probed = sent;
+  if (!result.ok) {
+    if (latest) note(session, 'health', result);
+    return result;
+  }
   const report = result.value as HealthReport;
-  if (epoch === session.epoch) learn(session, report);
+  if (latest) learn(session, report);
   return report.protocol.major === PROTOCOL_VERSION.major ? result : { ok: false, problem: 'unsupported-version' };
 }
 
@@ -241,7 +295,7 @@ async function attempt(session: Session, name: CallableOperation, request: Reado
   }
   const { isAvailable = isOperationAvailable, fieldMinors = FIELD_MINORS } = session.options;
   if (!isAvailable(name, version)) return { ok: false, problem: 'unavailable' };
-  return send(session, name, stripNewerFields(name, request, version, fieldMinors));
+  return operate(session, name, stripNewerFields(name, request, version, fieldMinors));
 }
 
 /**
@@ -263,7 +317,7 @@ function passing(result: CallResult): boolean {
  * @returns The last answer.
  */
 async function call(session: Session, name: CallableOperation, request: Readonly<Record<string, unknown>>): Promise<CallResult> {
-  const { retries = 2, retryDelayMs = 200 } = session.options;
+  const { retries, retryDelayMs } = session.limits;
   let left = RETRIED.has(name) ? retries : 0;
   let result = await attempt(session, name, request);
   while (left > 0 && passing(result)) {
@@ -275,15 +329,33 @@ async function call(session: Session, name: CallableOperation, request: Readonly
 }
 
 /**
+ * Checks a limit is a whole number in range.
+ * @param name - The option.
+ * @param value - Its value.
+ * @param min - The least allowed.
+ * @param max - The most allowed.
+ * @returns The value.
+ * @throws {RangeError} When it is not.
+ */
+function whole(name: string, value: number, min: number, max: number): number {
+  if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(`${name} is out of range`);
+  return value;
+}
+
+/**
  * A client for the supervisor's Unix socket. It connects when first used.
  * @param options - The socket, the bearer secret, the logger and the limits.
  * @returns The client.
- * @throws {RangeError} When `timeoutMs` is not a whole number of milliseconds a timer can hold.
+ * @throws {RangeError} When `timeoutMs`, `retries` or `retryDelayMs` is not a usable whole number.
  */
 export function createSupervisorClient(options: SupervisorClientOptions): SupervisorClient {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS) throw new RangeError('timeoutMs is out of range');
-  const session: Session = { options, timeoutMs, epoch: 0, state: 'disconnected', version: undefined, uptimeSeconds: 0, missing: new Set() };
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 2, retryDelayMs = 200 } = options;
+  const limits = {
+    timeoutMs: whole('timeoutMs', timeoutMs, 1, MAX_TIMER_MS),
+    retries: whole('retries', retries, 0, Number.MAX_SAFE_INTEGER),
+    retryDelayMs: whole('retryDelayMs', retryDelayMs, 0, MAX_TIMER_MS),
+  };
+  const session: Session = { options, limits, sent: 0, probed: 0, settled: 0, peer: 0, state: 'disconnected', version: undefined, uptimeSeconds: 0, missing: new Set() };
   const { isAvailable = isOperationAvailable } = options;
   return {
     call: (name, request) => call(session, name, request),
