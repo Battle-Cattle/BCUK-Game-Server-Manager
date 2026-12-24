@@ -6,7 +6,7 @@ import { REFUSALS, definitionHash, spawnSpec, type Policy } from '../src/launch/
 const policy: Policy = {
   runtimes: { node: process.execPath },
   environment: ['VALUE', 'OTHER'],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const registration: Registration = {
   definition: {
@@ -16,7 +16,7 @@ const registration: Registration = {
     environment: { VALUE: '1', OTHER: '2' },
     limits: {},
     ports: [],
-    readiness: { kind: 'log-line', pattern: 'ready', anchored: false },
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 60_000 },
     stop: { kind: 'none' },
     expectedRestartExitCodes: [],
     preStart: { kind: 'none' },
@@ -67,7 +67,7 @@ describe('definitionHash', () => {
     ['renamed environment variable', changed({ environment: { VALUE: '1', RENAMED: '2' } })],
     ['limits', changed({ limits: { memoryMb: 1 } })],
     ['ports', changed({ ports: [{ name: 'game', protocol: 'tcp', purpose: 'game', exposure: 'public', default: 1 }] })],
-    ['readiness', changed({ readiness: { kind: 'log-line', pattern: 'ready', anchored: true } })],
+    ['readiness', changed({ readiness: { kind: 'log-line', pattern: 'ready', anchored: true, timeoutMs: 60_000 } })],
     ['stop', changed({ stop: { kind: 'signal', signal: 'SIGINT', timeoutMs: 1 } })],
     ['restart codes', changed({ expectedRestartExitCodes: [1] })],
     ['pre-start action', changed({ preStart: { kind: 'copy-staged-files', from: 'a', to: 'b' } })],

@@ -27,10 +27,13 @@ export const PortDefinitionSchema = Type.Object(
 );
 export type PortDefinition = Static<typeof PortDefinitionSchema>;
 
-/** Readiness signals, closed set v1. A game matching neither in time is `failed`, not `running`. */
+/**
+ * Readiness signals, closed set v1. The holder watches for it; a game not ready within `timeoutMs` is
+ * `failed`, not `running`, and is not killed.
+ */
 export const ReadinessSignalSchema = Type.Union([
-  Type.Object({ kind: Type.Literal('log-line'), pattern: Text, anchored: Type.Boolean() }, { additionalProperties: false }),
-  Type.Object({ kind: Type.Literal('port-listening'), port: Name }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('log-line'), pattern: Text, anchored: Type.Boolean(), timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
+  Type.Object({ kind: Type.Literal('port-listening'), port: Name, timeoutMs: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
 ]);
 
 /** Stop strategies, closed set. `none` means no graceful stop is known (ADR 0002 section 8). */

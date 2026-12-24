@@ -51,7 +51,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 const policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
   environment: [],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const registration: Registration = {
   definition: {
@@ -61,7 +61,7 @@ const registration: Registration = {
     environment: {},
     limits: {},
     ports: [],
-    readiness: { kind: 'log-line', pattern: 'ready', anchored: false },
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 60_000 },
     stop: { kind: 'none' },
     expectedRestartExitCodes: [],
     preStart: { kind: 'none' },

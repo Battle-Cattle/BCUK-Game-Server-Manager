@@ -47,7 +47,7 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 {
   "runtimes": { "java": "/usr/lib/jvm/java-25-openjdk-amd64/bin/java" },
   "environment": [],
-  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 },
+  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "startupTimeoutMs": 900000, "logFileBytes": 10485760, "logFiles": 5, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 },
   "tools": { "directory": "/var/lib/gsm-tools", "ownerUid": 990 }
 }
 ```
@@ -67,6 +67,10 @@ The store creates missing `servers/` and `launch/` directories, but it cannot gi
 A registration request carries `registrationId`, the manager's identity for this registration of the server ID (#97). It is kept in `servers/<id>.json` with the desired state, the lifecycle state and, while a process may be alive, the run record: unit, run ID, boot ID, the holder's and the game's PID, start ticks and executable, working directory, definition hash, start time and the supervisor's user. A registration under another `registrationId` takes nothing over (not the hold, the secrets or the run). The old secrets are kept until the new one is saved, so a failed save leaves the old registration whole; the exception is a name the new one uses without sending a value, which is removed first, so a process stopped in between loses it (send it again) instead of handing it on. A replacement, like any change, is accepted only for a `stopped` or `failed` server; `removeDefinition` with another one is `conflict`. `setProcessState` writes nothing for a registration that is no longer the stored one.
 
 `verifyRun` (`apps/supervisor/src/identity/verify.ts`) is the check before any signal (ADR 0002 section 5). It takes the unit's status and the holder's attestation through `IdentitySources` and reads `/proc` itself (`proc.ts`). Anything missing or different is a mismatch, and the server is then `stale`. Nothing calls it yet: #24 supplies the unit and holder sources and calls it under the server's lock.
+
+## Holder contract (#171)
+
+`@gsm/contract/launch` holds what the supervisor and `gsm-holder` share. The unit passes the holder only the server ID, so before each start the supervisor writes `start/<id>.json` (a new `startId`, the definition hash, the device and inode of the three directories it verified, `applyUpdate`), readable by the game user's group like `launch/`. The holder reads it with `parseStartRequest` and keeps one record per `startId` (`parseHolderRecord`): boot ID, run ID, its own and the game's process identity and command line, the pre-start outcome, `readyAt`, `stopAccepted` and the exit. It watches for the readiness signal and records `readyAt`; the supervisor enforces the startup timeout (`readiness.timeoutMs`, capped by `startupTimeoutMs`, default 15 minutes) and never kills for it. The socket protocol is `HOLDER_OPERATIONS` (`attest`, `stop`, `shutdown`) and a stream of `HolderLineSchema` lines. A holder can be older than the supervisor, so `attest` reports a protocol version. Log size and file count are the policy caps `logFileBytes` (10 MiB) and `logFiles` (5). Nothing reads or writes these yet (#172 to #181).
 
 ## Registration (#140)
 

@@ -12,6 +12,10 @@ const DEFAULT_CAPS = {
   tasks: 1024,
   cpuWeight: 1000,
   stopTimeoutMs: 10 * 60_000,
+  startupTimeoutMs: 15 * 60_000,
+  // Each server's console log: at most this many files of at most this size.
+  logFileBytes: 10 * 1024 * 1024,
+  logFiles: 5,
   probeRequestTimeoutMs: 30_000,
   probeMaxAgeMs: 10 * 60_000,
   probeCacheAllowanceMs: 10 * 60_000,
@@ -48,6 +52,10 @@ const PolicyFileSchema = Type.Object(
           // The range of the cgroup `cpu.weight` file.
           cpuWeight: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000 })),
           stopTimeoutMs: TimeCap,
+          startupTimeoutMs: TimeCap,
+          // Room for the longest line the holder writes.
+          logFileBytes: Type.Optional(Type.Integer({ minimum: 64 * 1024, maximum: Number.MAX_SAFE_INTEGER })),
+          logFiles: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
           // The longest one `inactivity.hold` call may hold for.
           holdMs: TimeCap,
           probeRequestTimeoutMs: TimeCap,

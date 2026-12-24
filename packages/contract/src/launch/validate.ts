@@ -12,6 +12,7 @@ export const REFUSALS = {
   environment: 'an environment name is not allowed',
   limits: 'a resource limit is above its cap',
   stopTimeout: 'the stop timeout is above its cap',
+  startupTimeout: 'the startup timeout is above its cap',
   duplicatePort: 'two ports have the same name',
   readinessPort: 'the readiness port is not declared',
   probePort: 'the probe port is not a declared loopback TCP management or query port',
@@ -100,12 +101,17 @@ const checkPortNames: Check = (definition) =>
   new Set(definition.ports.map((port) => port.name)).size === definition.ports.length ? undefined : REFUSALS.duplicatePort;
 
 /**
- * A port-listening readiness signal names a declared port (the adapter contract's own rule). A log-line
- * pattern needs no check: it is matched as a literal and is never compiled as a regular expression.
+ * The startup timeout is within its cap, and a port-listening readiness signal names a declared port (the
+ * adapter contract's own rule). A log-line pattern needs no check: it is matched as a literal and is never
+ * compiled as a regular expression.
  * @param definition - The launch definition.
- * @returns A refusal for an undeclared port.
+ * @param policy - The policy.
+ * @returns A refusal for a timeout above its cap or an undeclared port.
  */
-const checkReadiness: Check = (definition) => (readinessPortProblem(definition) === undefined ? undefined : REFUSALS.readinessPort);
+const checkReadiness: Check = (definition, policy) => {
+  if (definition.readiness.timeoutMs > policy.caps.startupTimeoutMs) return REFUSALS.startupTimeout;
+  return readinessPortProblem(definition) === undefined ? undefined : REFUSALS.readinessPort;
+};
 
 /**
  * Whether a probe's times are within their caps.
