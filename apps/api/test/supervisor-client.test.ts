@@ -8,7 +8,7 @@ import { createSupervisorClient, type SupervisorClient, type SupervisorClientOpt
 
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
 const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
-const onServer = { serverId: 'alpha', actor };
+const onServer = { serverId: 'alpha', registrationId: '11111111-1111-4111-8111-111111111111', actor };
 const health = (major = 1): object => ({ status: 'ok', protocol: { major, minor: 0 }, uptimeSeconds: 1, servers: 0, stateDir: 'ok', spool: 'ok' });
 const failure = (code: string): object => ({ error: { code, message: 'no' } });
 

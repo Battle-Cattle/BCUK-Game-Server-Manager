@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import { PlayerCountResultSchema } from '../adapter/player-count.ts';
-import { ActorSchema, NameSchema, ProtocolVersionSchema, SERVER_STATES, ServerIdSchema } from './common.ts';
+import { ActorSchema, NameSchema, ProtocolVersionSchema, RegistrationIdSchema, SERVER_STATES, ServerIdSchema } from './common.ts';
 import { JobIdSchema, JobLineSchema, JobReportSchema } from './jobs.ts';
 import { RegistrationSchema, SecretsSchema } from './registration.ts';
 
@@ -9,6 +9,8 @@ export const MAX_HOLD_MS = 600_000;
 const strict = { additionalProperties: false } as const;
 const Ack = Type.Object({ accepted: Type.Literal(true) }, strict);
 const OnServer = { serverId: ServerIdSchema, actor: ActorSchema };
+/** For an operation that acts on one registration, so a delayed one cannot act on another. */
+const OnRegistration = { ...OnServer, registrationId: RegistrationIdSchema };
 const OnJob = { ...OnServer, jobId: JobIdSchema };
 const ReasonField = Type.String({ minLength: 1, maxLength: 200, pattern: '^[^\\0]*$' });
 const Timestamp = Type.String({ minLength: 1, maxLength: 40 });
@@ -80,10 +82,10 @@ const op = (request: TSchema, response: TSchema, streaming = false): OperationSp
  */
 export const OPERATIONS = {
   registerDefinition: op(
-    Type.Object({ ...OnServer, registration: RegistrationSchema, secrets: Type.Optional(SecretsSchema) }, strict),
+    Type.Object({ ...OnRegistration, registration: RegistrationSchema, secrets: Type.Optional(SecretsSchema) }, strict),
     Type.Object({ serverId: ServerIdSchema, definitionHash: Type.String({ minLength: 1, maxLength: 128 }) }, strict),
   ),
-  removeDefinition: op(Type.Object(OnServer, strict), Ack),
+  removeDefinition: op(Type.Object(OnRegistration, strict), Ack),
   start: op(Type.Object({ ...OnServer, applyUpdate: Type.Optional(Type.Literal(true)) }, strict), ServerStateSchema),
   gracefulStop: op(Type.Object(OnServer, strict), ServerStateSchema),
   restart: op(Type.Object({ ...OnServer, applyUpdate: Type.Optional(Type.Literal(true)) }, strict), ServerStateSchema),
@@ -116,7 +118,7 @@ export const OPERATIONS = {
   ),
   health: op(Type.Object({}, strict), HealthReportSchema),
   'inactivity.hold': op(
-    Type.Object({ ...OnServer, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: MAX_HOLD_MS }) }, strict),
+    Type.Object({ ...OnRegistration, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: MAX_HOLD_MS }) }, strict),
     Type.Object({ holdUntil: Timestamp }, strict),
   ),
   /**

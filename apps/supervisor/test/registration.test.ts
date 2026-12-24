@@ -63,6 +63,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const SECRET = 'correct-horse-battery-staple-secret';
 const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
+const registrationId = '11111111-1111-4111-8111-111111111111';
 let policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
   environment: ['GREETING'],
@@ -148,8 +149,8 @@ async function call(operation: string, body: object): Promise<{ status: number; 
 }
 
 const register = (value: Registration = registration, extra: object = {}): ReturnType<typeof call> =>
-  call('registerDefinition', { serverId: 'alpha', actor, registration: value, ...extra });
-const remove = (): ReturnType<typeof call> => call('removeDefinition', { serverId: 'alpha', actor });
+  call('registerDefinition', { serverId: 'alpha', registrationId, actor, registration: value, ...extra });
+const remove = (): ReturnType<typeof call> => call('removeDefinition', { serverId: 'alpha', registrationId, actor });
 const refusal = (status: number, code: string): object => ({ status, json: { error: { code } } });
 
 /**
@@ -205,6 +206,18 @@ afterEach(async () => {
 });
 
 describe('registerDefinition and removeDefinition', () => {
+  it('refuses to remove or replace a running server for another registration, and starts a stopped one afresh', async () => {
+    const next = '22222222-2222-4222-8222-222222222222';
+    expect(await register()).toMatchObject({ status: 200 });
+    // A delayed removal that names an earlier registration.
+    expect(await call('removeDefinition', { serverId: 'alpha', registrationId: next, actor })).toMatchObject(refusal(409, 'conflict'));
+    setState('running');
+    expect(await register(registration, { registrationId: next })).toMatchObject(refusal(409, 'conflict'));
+    setState('failed');
+    expect(await register(registration, { registrationId: next })).toMatchObject({ status: 200 });
+    expect(JSON.parse(readFileSync(stateFile(), 'utf8'))).toMatchObject({ registrationId: next, lifecycle: 'stopped' });
+  });
+
   it('registers and removes, writing one audit line each with the hash and no definition value', async () => {
     const hash = definitionHash(registration);
     const registered = await register();
@@ -387,7 +400,7 @@ describe('registerDefinition and removeDefinition', () => {
     const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: `Bearer ${SECRET}` };
     const sent = request({ socketPath: join(dir, 's.sock'), path: '/v1/registerDefinition', method: 'POST', headers });
     sent.on('error', () => undefined);
-    sent.end(JSON.stringify({ serverId: 'alpha', actor, registration }));
+    sent.end(JSON.stringify({ serverId: 'alpha', registrationId, actor, registration }));
     await reached.promise;
     sent.destroy();
     await new Promise((resolve) => { setTimeout(resolve, 50); });
@@ -397,9 +410,9 @@ describe('registerDefinition and removeDefinition', () => {
   });
 
   it('leaves out a role the audit schema cannot carry', async () => {
-    await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'Not A Role' }, registration });
+    await call('registerDefinition', { serverId: 'alpha', registrationId, actor: { ...actor, role: 'Not A Role' }, registration });
     // Credential-shaped: recording it would get the whole line refused.
-    await call('registerDefinition', { serverId: 'alpha', actor: { ...actor, role: 'xoxb-1234567890' }, registration });
+    await call('registerDefinition', { serverId: 'alpha', registrationId, actor: { ...actor, role: 'xoxb-1234567890' }, registration });
     expect(changes()).toHaveLength(2);
     expect(changes()[1]?.['details']).not.toHaveProperty('role');
     expect(changes()[0]?.['details']).not.toHaveProperty('role');
@@ -413,7 +426,7 @@ describe('registerDefinition and removeDefinition', () => {
 
 describe('registered directories (#123)', () => {
   const at = (directories: Registration['directories']): Registration => ({ ...registration, directories });
-  const registerAs = (serverId: string, value: Registration): ReturnType<typeof call> => call('registerDefinition', { serverId, actor, registration: value });
+  const registerAs = (serverId: string, value: Registration): ReturnType<typeof call> => call('registerDefinition', { serverId, registrationId, actor, registration: value });
   const recorded = (): Record<string, { path: string; inode: string }> =>
     (JSON.parse(readFileSync(stateFile(), 'utf8')) as { directories: Record<string, { path: string; inode: string }> }).directories;
 
@@ -425,7 +438,7 @@ describe('registered directories (#123)', () => {
   });
 
   it('refuses a registration without the roots', async () => {
-    expect(await call('registerDefinition', { serverId: 'alpha', actor, registration: template })).toMatchObject(refusal(400, 'bad-request'));
+    expect(await call('registerDefinition', { serverId: 'alpha', registrationId, actor, registration: template })).toMatchObject(refusal(400, 'bad-request'));
   });
 
   it('refuses a directory that is missing, a file, a link, reached through a link or outside the install root', async () => {
@@ -597,6 +610,42 @@ describe('secrets', () => {
       ['server.secret_removed', PLANTED.length],
       ['server.secret_removed', 6],
     ]);
+  });
+
+  describe('when another registration replaces a server', () => {
+    const next = { registrationId: '22222222-2222-4222-8222-222222222222' };
+
+    it.each<[string, () => ReturnType<typeof call>]>([
+      ['with a secret under another name', () => register(probed('other'), { ...next, secrets: { other: 'second' } })],
+      ['with a probe that needs none', () => register(probed(), next)],
+      ['naming the same secret without a value', () => register(probed('probe'), next)],
+    ])('gives the old one its secret back when the save fails, %s', async (_, replace) => {
+      await send(PLANTED);
+      fault.rename = join('launch', 'alpha.json');
+      expect(await replace()).toMatchObject(refusal(500, 'internal'));
+      fault.rename = '';
+      expect(kept()).toEqual({ probe: PLANTED });
+      expect(JSON.parse(readFileSync(stateFile(), 'utf8'))).toMatchObject({ registrationId });
+    });
+
+    it('keeps the old secret until the new registration is committed, then drops it', async () => {
+      await send(PLANTED);
+      let during: unknown;
+      fault.beforeLaunchRename = () => {
+        during = kept();
+        return Promise.resolve();
+      };
+      expect(await register(probed('other'), { ...next, secrets: { other: 'second' } })).toMatchObject({ status: 200 });
+      fault.beforeLaunchRename = undefined;
+      expect(during).toEqual({ probe: PLANTED, other: 'second' });
+      expect(kept()).toEqual({ other: 'second' });
+    });
+
+    it('never lets the new one take the old secret', async () => {
+      await send(PLANTED);
+      expect(await register(probed('probe'), next)).toMatchObject({ status: 200 });
+      expect(existsSync(secretFile())).toBe(false);
+    });
   });
 
   it('removes the secret with the server', async () => {
@@ -776,7 +825,7 @@ describe('inactivity.hold', () => {
   const MINUTE = 60_000;
   const at = (ms: number): string => new Date(START + ms).toISOString();
   const hold = (ttlMs: number, reason = 'backup', serverId = 'alpha'): ReturnType<typeof call> =>
-    call('inactivity.hold', { serverId, actor, reason, ttlMs });
+    call('inactivity.hold', { serverId, registrationId, actor, reason, ttlMs });
   const held = (ms: number): object => ({ status: 200, json: { holdUntil: at(ms) } });
   const storedHold = (): unknown => (JSON.parse(readFileSync(stateFile(), 'utf8')) as Record<string, unknown>)['holdUntil'];
   const holdLines = (): Record<string, unknown>[] => changes().filter((line) => line['type'] === 'server.hold_set');
@@ -786,6 +835,16 @@ describe('inactivity.hold', () => {
     await register();
   });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('refuses a renewal meant for the registration this one replaced', async () => {
+    const next = '22222222-2222-4222-8222-222222222222';
+    expect(await register(registration)).toMatchObject({ status: 200 });
+    expect(await hold(60_000)).toMatchObject({ status: 200 });
+    expect(await register(registration, { registrationId: next })).toMatchObject({ status: 200 });
+    expect(await hold(60_000)).toMatchObject(refusal(409, 'conflict'));
+    expect(storedHold()).toBeUndefined();
+    expect(holdLines()).toHaveLength(1);
+  });
 
   it('stores the hold, answers when it ends and audits each call', async () => {
     const answer = await hold(MINUTE);
@@ -806,7 +865,7 @@ describe('inactivity.hold', () => {
     const audit = createAuditSink(join(dir, 'audit'), logger);
     const store = createDefinitionStore(dir, policy);
     const handlers = holdHandlers({ store, maxMs: 5000, audit, log: logger, serverLock: createKeyedLock() });
-    return await handlers['inactivity.hold']?.({ serverId: 'alpha', actor, reason: 'save', ttlMs });
+    return await handlers['inactivity.hold']?.({ serverId: 'alpha', registrationId, actor, reason: 'save', ttlMs });
   };
 
   it('caps each call, not the total, at the policy cap', async () => {
@@ -997,10 +1056,10 @@ describe('jobs (#154)', () => {
     const audit = createAuditSink(join(dir, 'audit'), logger);
     const serverLock = createKeyedLock();
     const handlers = registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, log: logger, serverLock });
-    const registered = handlers.registerDefinition?.({ serverId: 'alpha', actor, registration: withJobs() });
+    const registered = handlers.registerDefinition?.({ serverId: 'alpha', registrationId, actor, registration: withJobs() });
     // The removal is sent while the tool check is still running.
     await running;
-    const removed = handlers.removeDefinition?.({ serverId: 'alpha', actor: { ...actor, requestId: 'req-2' } });
+    const removed = handlers.removeDefinition?.({ serverId: 'alpha', registrationId, actor: { ...actor, requestId: 'req-2' } });
     release();
     await Promise.all([registered, removed]);
     expect(await store.read('alpha')).toBeUndefined();

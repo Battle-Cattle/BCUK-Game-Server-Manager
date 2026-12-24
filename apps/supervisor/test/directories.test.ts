@@ -48,7 +48,7 @@ async function registered(serverId: string): Promise<StateRecord> {
   };
   const directories = identifyDirectories(registration, root());
   if (directories === undefined) throw new Error('the fixture directories were refused');
-  await deps.store.save(serverId, registration, directories);
+  await deps.store.save(serverId, { registrationId: '11111111-1111-4111-8111-111111111111', registration, directories });
   const record = await deps.store.read(serverId);
   if (record === undefined) throw new Error('the fixture was not stored');
   return record;

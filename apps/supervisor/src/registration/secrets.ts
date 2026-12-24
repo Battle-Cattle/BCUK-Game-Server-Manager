@@ -22,6 +22,15 @@ export interface SecretChange {
   /** Those of them that the saved registration names. */
   readonly stored: Secrets;
   readonly next: Secrets;
+  /** A name the new registration uses but must not find another registration's value under. */
+  readonly withheld?: string;
+}
+
+/** The registration saved now, and whether the one being saved is the same registration. */
+export interface SavedRegistration {
+  readonly registration: Registration;
+  /** False for another registration of the ID: its secrets are kept until the new one is saved, never taken over. */
+  readonly inherits: boolean;
 }
 
 /**
@@ -47,7 +56,19 @@ function heldSecrets(registration: Registration | undefined, file: Secrets): Sec
 }
 
 /**
- * The secrets a registration leaves a server with: those its probe names, as supplied or else as stored.
+ * The value kept for a name sent without one.
+ * @param name - The secret's name.
+ * @param stored - What the saved registration holds.
+ * @param inherits - Whether the one being saved is that same registration.
+ * @returns The stored value, never another registration's.
+ */
+function inheritedSecret(name: string, stored: Secrets, inherits: boolean): Secret | undefined {
+  return inherits ? stored.get(name) : undefined;
+}
+
+/**
+ * The secrets a registration leaves a server with: those its probe names, as supplied or else as stored
+ * for the same registration.
  * @param registration - The validated registration.
  * @param supplied - The secrets sent with it.
  * @param saved - The registration saved now, if there is one.
@@ -57,19 +78,20 @@ function heldSecrets(registration: Registration | undefined, file: Secrets): Sec
 export function secretChange(
   registration: Registration,
   supplied: Readonly<Record<string, string>>,
-  saved: Registration | undefined,
+  saved: SavedRegistration | undefined,
   file: Secrets,
 ): SecretChange | undefined {
   const named = namedSecret(registration);
   if (Object.keys(supplied).some((name) => name !== named)) return undefined;
-  const stored = heldSecrets(saved, file);
+  const stored = heldSecrets(saved?.registration, file);
   const next = new Map<string, Secret>();
-  if (named !== undefined) {
-    const value = Object.hasOwn(supplied, named) ? supplied[named] : undefined;
-    const secret = value === undefined ? stored.get(named) : new Secret(value);
-    if (secret !== undefined) next.set(named, secret);
-  }
-  return { file, stored, next };
+  if (named === undefined) return { file, stored, next };
+  const inherits = saved?.inherits === true;
+  const value = Object.hasOwn(supplied, named) ? supplied[named] : undefined;
+  const secret = value === undefined ? inheritedSecret(named, stored, inherits) : new Secret(value);
+  if (secret !== undefined) next.set(named, secret);
+  const withheld = !inherits && secret === undefined ? named : undefined;
+  return { file, stored, next, ...(withheld === undefined ? {} : { withheld }) };
 }
 
 /**
@@ -112,11 +134,14 @@ function record(deps: SecretDeps, request: SecretRequest, type: SecretRecord['ty
  * What the file holds while the definition is being saved: the old secrets as well as the new, so that
  * whichever definition a restart finds has its own. A new value under the same name replaces the old one:
  * the definition does not say which value goes with it, so a process stopped in between keeps the new one.
+ * A withheld name is left out, so a process stopped in between loses that value rather than handing it on.
  * @param change - The change.
  * @returns The secrets.
  */
 function whileSaving(change: SecretChange): Secrets {
-  return new Map([...change.stored, ...change.next]);
+  const both = new Map([...change.stored, ...change.next]);
+  if (change.withheld !== undefined) both.delete(change.withheld);
+  return both;
 }
 
 /**
@@ -152,7 +177,8 @@ async function replaceSecrets(deps: SecretDeps, request: SecretRequest, from: Se
 export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, changed: (replaced: boolean) => void): Promise<void> {
   const to = whileSaving(change);
   await replaceSecrets(deps, request, change.file, to, () => {
-    const replaced = sizeNotIn(to, change.stored) > 0;
+    // A withheld value is gone from the file too, so it has to come back if the save fails.
+    const replaced = sizeNotIn(to, change.stored) > 0 || sizeNotIn(change.stored, to) > 0;
     if (replaced || [...change.file.keys()].some((name) => !to.has(name))) changed(replaced);
   });
 }
