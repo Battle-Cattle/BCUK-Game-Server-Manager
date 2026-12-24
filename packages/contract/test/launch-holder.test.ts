@@ -71,8 +71,12 @@ describe('the holder socket protocol', () => {
     expect(Object.keys(HOLDER_OPERATIONS)).toEqual(['attest', 'stop', 'shutdown']);
   });
 
-  it('refuses a request without its protocol version, and a stop that does not name its run', () => {
-    expect(Value.Check(HOLDER_OPERATIONS.shutdown.request, {})).toBe(false);
+  it.each(['attest', 'stop', 'shutdown'] as const)('refuses a %s request without its protocol version', (name) => {
+    const without = Object.fromEntries(Object.entries(requests[name]).filter(([field]) => field !== 'protocol'));
+    expect(Value.Check(HOLDER_OPERATIONS[name].request, without)).toBe(false);
+  });
+
+  it('refuses a stop that does not name its run', () => {
     expect(Value.Check(HOLDER_OPERATIONS.stop.request, { protocol, attemptId: uuid, actor })).toBe(false);
   });
 
