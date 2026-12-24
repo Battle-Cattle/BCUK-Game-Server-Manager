@@ -22,6 +22,7 @@ export interface HoldDeps {
 /** An `inactivity.hold` request that passed its schema. */
 interface HoldRequest {
   readonly serverId: string;
+  readonly registrationId: string;
   readonly actor: Actor;
   readonly reason: 'backup' | 'save';
   readonly ttlMs: number;
@@ -48,13 +49,15 @@ export function activeHold(record: StateRecord, now: number): number | undefined
  * @param deps - What the operation works with.
  * @param request - The request.
  * @returns The response.
- * @throws {RefusedError} `unknown-server`, or `conflict` for a record that cannot be used.
+ * @throws {RefusedError} `unknown-server`, or `conflict` for another registration or a record that cannot be used.
  */
 async function hold(deps: HoldDeps, request: HoldRequest): Promise<{ holdUntil: string }> {
   const { serverId, actor, reason } = request;
   return deps.serverLock(serverId, async () => {
     const record = await stored(deps.log, serverId, () => deps.store.read(serverId));
     if (record === undefined) throw new RefusedError('unknown-server');
+    // A late renewal must fail, so that the work it was for learns that its hold is gone.
+    if (record.registrationId !== request.registrationId) throw new RefusedError('conflict');
     const ttlMs = Math.min(request.ttlMs, deps.maxMs);
     const now = Date.now();
     const holdUntil = new Date(Math.max(now + ttlMs, activeHold(record, now) ?? 0)).toISOString();

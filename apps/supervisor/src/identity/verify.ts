@@ -134,11 +134,15 @@ function checkAttestation(attestation: Attestation | undefined, run: RunRecord, 
 
 /**
  * A source that fails has not told anything, so its answer counts as a mismatch like any other.
- * @param answer - What a source was asked.
- * @returns The answer, or undefined when it failed.
+ * @param ask - Asks a source.
+ * @returns The answer, or undefined when asking failed, whether it threw or rejected.
  */
-async function orUnknown<T>(answer: Promise<T>): Promise<T | undefined> {
-  return answer.catch(() => undefined);
+async function orUnknown<T>(ask: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await ask();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -151,7 +155,7 @@ async function orUnknown<T>(answer: Promise<T>): Promise<T | undefined> {
  */
 async function checkProcesses(sources: IdentitySources, run: RunRecord, controlGroup: string, gameUid: number): Promise<Mismatch | undefined> {
   for (const recorded of [run.holder, run.game]) {
-    const problem = checkProcess(await orUnknown(sources.process(recorded.pid)), recorded, controlGroup, gameUid);
+    const problem = checkProcess(await orUnknown(() => sources.process(recorded.pid)), recorded, controlGroup, gameUid);
     if (problem !== undefined) return problem;
   }
   return undefined;
@@ -171,11 +175,11 @@ export async function verifyRun(state: StateRecord, sources: IdentitySources, ex
   const { run } = state;
   if (run === undefined) return { ok: false, reason: 'no-run' };
   if (!ownRecord(state, run, expected)) return { ok: false, reason: 'record' };
-  if ((await orUnknown(sources.bootId())) !== run.bootId) return { ok: false, reason: 'boot' };
-  const unit = await orUnknown(sources.unit(run.unit));
+  if ((await orUnknown(() => sources.bootId())) !== run.bootId) return { ok: false, reason: 'boot' };
+  const unit = await orUnknown(() => sources.unit(run.unit));
   const reason =
     checkUnit(unit, run, expected.stopTimedOut) ??
     (await checkProcesses(sources, run, unit?.controlGroup ?? '', expected.gameUid)) ??
-    checkAttestation(await orUnknown(sources.attest(state.serverId)), run, expected.argv);
+    checkAttestation(await orUnknown(() => sources.attest(state.serverId)), run, expected.argv);
   return reason === undefined ? { ok: true, run } : { ok: false, reason };
 }

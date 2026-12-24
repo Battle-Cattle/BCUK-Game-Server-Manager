@@ -47,7 +47,7 @@ const valid: Record<OperationName, unknown> = {
   setInactivityPolicy: { serverId: 'alpha', actor, policy: { enabled: false, graceMinutes: 10, recovery: { kind: 'report-only' } } },
   getInactivityState: { serverId: 'alpha' },
   health: {},
-  'inactivity.hold': { serverId: 'alpha', actor, reason: 'backup', ttlMs: 30000 },
+  'inactivity.hold': { serverId: 'alpha', actor, registrationId: '11111111-1111-4111-8111-111111111111', reason: 'backup', ttlMs: 30000 },
   runJob: { serverId: 'alpha', actor, job: 'download', options: ['force'] },
   getJob: { serverId: 'alpha', jobId: 'job-1' },
   sendJobInput: { serverId: 'alpha', actor, jobId: 'job-1', text: '/auth login device' },

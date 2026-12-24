@@ -9,7 +9,7 @@ export const MAX_HOLD_MS = 600_000;
 const strict = { additionalProperties: false } as const;
 const Ack = Type.Object({ accepted: Type.Literal(true) }, strict);
 const OnServer = { serverId: ServerIdSchema, actor: ActorSchema };
-/** For an operation that creates or removes a registration, so a delayed one cannot act on another. */
+/** For an operation that acts on one registration, so a delayed one cannot act on another. */
 const OnRegistration = { ...OnServer, registrationId: RegistrationIdSchema };
 const OnJob = { ...OnServer, jobId: JobIdSchema };
 const ReasonField = Type.String({ minLength: 1, maxLength: 200, pattern: '^[^\\0]*$' });
@@ -118,7 +118,7 @@ export const OPERATIONS = {
   ),
   health: op(Type.Object({}, strict), HealthReportSchema),
   'inactivity.hold': op(
-    Type.Object({ ...OnServer, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: MAX_HOLD_MS }) }, strict),
+    Type.Object({ ...OnRegistration, reason: Type.Union([Type.Literal('backup'), Type.Literal('save')]), ttlMs: Type.Integer({ minimum: 1000, maximum: MAX_HOLD_MS }) }, strict),
     Type.Object({ holdUntil: Timestamp }, strict),
   ),
   /**

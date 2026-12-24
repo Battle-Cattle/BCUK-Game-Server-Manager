@@ -825,7 +825,7 @@ describe('inactivity.hold', () => {
   const MINUTE = 60_000;
   const at = (ms: number): string => new Date(START + ms).toISOString();
   const hold = (ttlMs: number, reason = 'backup', serverId = 'alpha'): ReturnType<typeof call> =>
-    call('inactivity.hold', { serverId, actor, reason, ttlMs });
+    call('inactivity.hold', { serverId, registrationId, actor, reason, ttlMs });
   const held = (ms: number): object => ({ status: 200, json: { holdUntil: at(ms) } });
   const storedHold = (): unknown => (JSON.parse(readFileSync(stateFile(), 'utf8')) as Record<string, unknown>)['holdUntil'];
   const holdLines = (): Record<string, unknown>[] => changes().filter((line) => line['type'] === 'server.hold_set');
@@ -835,6 +835,16 @@ describe('inactivity.hold', () => {
     await register();
   });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('refuses a renewal meant for the registration this one replaced', async () => {
+    const next = '22222222-2222-4222-8222-222222222222';
+    expect(await register(registration)).toMatchObject({ status: 200 });
+    expect(await hold(60_000)).toMatchObject({ status: 200 });
+    expect(await register(registration, { registrationId: next })).toMatchObject({ status: 200 });
+    expect(await hold(60_000)).toMatchObject(refusal(409, 'conflict'));
+    expect(storedHold()).toBeUndefined();
+    expect(holdLines()).toHaveLength(1);
+  });
 
   it('stores the hold, answers when it ends and audits each call', async () => {
     const answer = await hold(MINUTE);
@@ -855,7 +865,7 @@ describe('inactivity.hold', () => {
     const audit = createAuditSink(join(dir, 'audit'), logger);
     const store = createDefinitionStore(dir, policy);
     const handlers = holdHandlers({ store, maxMs: 5000, audit, log: logger, serverLock: createKeyedLock() });
-    return await handlers['inactivity.hold']?.({ serverId: 'alpha', actor, reason: 'save', ttlMs });
+    return await handlers['inactivity.hold']?.({ serverId: 'alpha', registrationId, actor, reason: 'save', ttlMs });
   };
 
   it('caps each call, not the total, at the policy cap', async () => {

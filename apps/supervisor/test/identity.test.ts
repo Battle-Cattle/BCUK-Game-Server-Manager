@@ -154,6 +154,13 @@ describe('verifyRun', () => {
   ])('counts a source that fails (%s) as a mismatch', async (name, reason) => {
     sources = { ...sources, [name]: () => Promise.reject(new Error('unreadable')) };
     expect(await verdict()).toBe(reason);
+    sources = {
+      ...sources,
+      [name]: () => {
+        throw new Error('unreadable');
+      },
+    };
+    expect(await verdict()).toBe(reason);
   });
 
   it('refuses when the holder does not answer or reports another command', async () => {
