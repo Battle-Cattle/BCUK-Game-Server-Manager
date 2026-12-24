@@ -55,8 +55,9 @@ describe('the holder record of a run', () => {
 });
 
 describe('the holder socket protocol', () => {
-  const requests = { attest: {}, stop: { startId: uuid, attemptId: uuid, actor }, shutdown: {} };
-  const responses = { attest: { protocol: { major: 1, minor: 0 }, startId: uuid, holder, game, readyAt: at }, stop: { accepted: true }, shutdown: { accepted: true } };
+  const protocol = { major: 1, minor: 0 };
+  const requests = { attest: { protocol }, stop: { protocol, startId: uuid, attemptId: uuid, actor }, shutdown: { protocol } };
+  const responses = { attest: { protocol, startId: uuid, holder, game, readyAt: at }, stop: { accepted: true }, shutdown: { accepted: true } };
 
   it.each(['attest', 'stop', 'shutdown'] as const)('%s takes its own request and response and no unknown field', (name) => {
     const operation = HOLDER_OPERATIONS[name];
@@ -70,8 +71,9 @@ describe('the holder socket protocol', () => {
     expect(Object.keys(HOLDER_OPERATIONS)).toEqual(['attest', 'stop', 'shutdown']);
   });
 
-  it('refuses a stop that does not name its run', () => {
-    expect(Value.Check(HOLDER_OPERATIONS.stop.request, { attemptId: uuid, actor })).toBe(false);
+  it('refuses a request without its protocol version, and a stop that does not name its run', () => {
+    expect(Value.Check(HOLDER_OPERATIONS.shutdown.request, {})).toBe(false);
+    expect(Value.Check(HOLDER_OPERATIONS.stop.request, { protocol, attemptId: uuid, actor })).toBe(false);
   });
 
   it('bounds a line of output', () => {

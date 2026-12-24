@@ -68,11 +68,17 @@ const HolderRecordSchema = Type.Object(
 );
 export type HolderRecord = Static<typeof HolderRecordSchema>;
 
-/** The holder's socket protocol. A holder outlives a supervisor upgrade, so both sides check the major version. */
+/** Every request says which protocol its sender speaks. */
+const request = { protocol: ProtocolVersionSchema };
+
+/**
+ * The holder's socket protocol. A holder outlives a supervisor upgrade, so both sides check the major
+ * version: the holder refuses a request of another major before acting on it.
+ */
 export const HOLDER_OPERATIONS = {
   /** The holder's attestation of the run (ADR 0002 section 5, rule 5) and whether it is ready. */
   attest: {
-    request: Type.Object({}, strict),
+    request: Type.Object(request, strict),
     response: Type.Object(
       { protocol: ProtocolVersionSchema, startId: Uuid, holder: ProcessSchema, game: Type.Optional(GameSchema), readyAt: Type.Optional(Timestamp) },
       strict,
@@ -80,12 +86,12 @@ export const HOLDER_OPERATIONS = {
   },
   /** Run the stop strategy of the run that `startId` names; acknowledged once recorded. */
   stop: {
-    request: Type.Object({ startId: Uuid, attemptId: Uuid, actor: ActorSchema }, strict),
+    request: Type.Object({ ...request, startId: Uuid, attemptId: Uuid, actor: ActorSchema }, strict),
     response: Type.Object({ accepted: Type.Literal(true) }, strict),
   },
   /** `gsm-holder-stop`: systemd is stopping the unit, so whatever runs is stopped. */
   shutdown: {
-    request: Type.Object({}, strict),
+    request: Type.Object(request, strict),
     response: Type.Object({ accepted: Type.Literal(true) }, strict),
   },
 } as const;
