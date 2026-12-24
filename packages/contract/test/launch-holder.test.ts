@@ -58,12 +58,16 @@ describe('the holder socket protocol', () => {
   const requests = { attest: {}, stop: { startId: uuid, attemptId: uuid, actor }, shutdown: {} };
   const responses = { attest: { protocol: { major: 1, minor: 0 }, startId: uuid, holder, game, readyAt: at }, stop: { accepted: true }, shutdown: { accepted: true } };
 
-  it.each(Object.keys(HOLDER_OPERATIONS) as (keyof typeof HOLDER_OPERATIONS)[])('%s takes its own request and response and no unknown field', (name) => {
+  it.each(['attest', 'stop', 'shutdown'] as const)('%s takes its own request and response and no unknown field', (name) => {
     const operation = HOLDER_OPERATIONS[name];
     expect(Value.Check(operation.request, requests[name])).toBe(true);
     expect(Value.Check(operation.response, responses[name])).toBe(true);
     expect(Value.Check(operation.request, { ...requests[name], extra: true })).toBe(false);
     expect(Value.Check(operation.response, { ...responses[name], extra: true })).toBe(false);
+  });
+
+  it('has exactly those operations', () => {
+    expect(Object.keys(HOLDER_OPERATIONS)).toEqual(['attest', 'stop', 'shutdown']);
   });
 
   it('refuses a stop that does not name its run', () => {
