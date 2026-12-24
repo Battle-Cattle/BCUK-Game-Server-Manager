@@ -25,7 +25,7 @@ const launch = {
   environment: {},
   limits: {},
   ports: [],
-  readiness: { kind: 'log-line', pattern: 'Done', anchored: false },
+  readiness: { kind: 'log-line', pattern: 'Done', anchored: false, timeoutMs: 60_000 },
   stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 30000 },
   expectedRestartExitCodes: [],
   preStart: { kind: 'none' },
@@ -160,7 +160,7 @@ describe('launch definition bounds in a registration', () => {
     expect(withLaunch({ environment: { ['K'.repeat(200)]: 'v' } })).toBe(false);
     expect(withLaunch({ workingDirectory: long })).toBe(false);
     expect(withLaunch({ executable: 'j'.repeat(300) })).toBe(false);
-    expect(withLaunch({ readiness: { kind: 'log-line', pattern: long, anchored: false } })).toBe(false);
+    expect(withLaunch({ readiness: { kind: 'log-line', pattern: long, anchored: false, timeoutMs: 60_000 } })).toBe(false);
     expect(withLaunch({ stop: { kind: 'stdin-command', command: long, timeoutMs: 1000 } })).toBe(false);
     expect(withLaunch({ probe: { kind: 'http-json', port: 'query', request: long, extractor: 'number-field', requestTimeoutMs: 1, maxAgeMs: 1, cacheAllowanceMs: 0 } })).toBe(false);
     expect(withLaunch({ arguments: ['a'.repeat(1024)] })).toBe(true);

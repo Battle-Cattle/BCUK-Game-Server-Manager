@@ -8,7 +8,7 @@ import { REFUSALS, loadPolicy, validateRegistration, type Policy, type Refusal }
 const policy: Policy = {
   runtimes: { java: '/usr/lib/jvm/bin/java' },
   environment: ['TZ'],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
+  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const port = { name: 'rcon', protocol: 'tcp', purpose: 'management', exposure: 'loopback', default: 25575 };
 const probe = { kind: 'http-json', port: 'rcon', request: '/players', extractor: 'number-field', requestTimeoutMs: 200, maxAgeMs: 300, cacheAllowanceMs: 0 };
@@ -19,7 +19,7 @@ const definition = {
   environment: { TZ: 'UTC' },
   limits: { memoryMb: 100, tasks: 10, cpuWeight: 50 },
   ports: [port],
-  readiness: { kind: 'port-listening', port: 'rcon' },
+  readiness: { kind: 'port-listening', port: 'rcon', timeoutMs: 60_000 },
   stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 1000 },
   expectedRestartExitCodes: [],
   preStart: { kind: 'none' },
@@ -63,7 +63,7 @@ describe('validateRegistration', () => {
   it('accepts a definition at every cap, with limits omitted, and with no probe', () => {
     expect(refusal({})).toBeUndefined();
     expect(refusal({ limits: {} })).toBeUndefined();
-    expect(refusal({ probe: { kind: 'none' }, stop: { kind: 'none' }, ports: [], readiness: { kind: 'log-line', pattern: '(a+)+$', anchored: true } })).toBeUndefined();
+    expect(refusal({ probe: { kind: 'none' }, stop: { kind: 'none' }, ports: [], readiness: { kind: 'log-line', pattern: '(a+)+$', anchored: true, timeoutMs: 60_000 } })).toBeUndefined();
     expect(refusal({ arguments: Array.from({ length: 256 }, () => 'a'.repeat(1024)) })).toBeUndefined();
   });
 
@@ -79,7 +79,8 @@ describe('validateRegistration', () => {
     [{ arguments: Array.from({ length: 257 }, () => 'a') }, REFUSALS.schema],
     [{ arguments: ['a'.repeat(1025)] }, REFUSALS.schema],
     [{ ports: [port, { ...port, protocol: 'udp' }] }, REFUSALS.duplicatePort],
-    [{ readiness: { kind: 'port-listening', port: 'query' } }, REFUSALS.readinessPort],
+    [{ readiness: { kind: 'port-listening', port: 'query', timeoutMs: 60_000 } }, REFUSALS.readinessPort],
+    [{ readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 900_001 } }, REFUSALS.startupTimeout],
     [{ probe: { ...probe, port: 'query' } }, REFUSALS.probePort],
     [{ ports: [{ ...port, exposure: 'public' }] }, REFUSALS.probePort],
     [{ ports: [{ ...port, protocol: 'udp' }] }, REFUSALS.probePort],
@@ -141,7 +142,7 @@ describe('loadPolicy', () => {
     expect(load()).toEqual({
       runtimes: {},
       environment: [],
-      caps: { memoryMb: 8192, tasks: 1024, cpuWeight: 1000, stopTimeoutMs: 600000, probeRequestTimeoutMs: 30000, probeMaxAgeMs: 600000, probeCacheAllowanceMs: 600000, holdMs: 600_000 },
+      caps: { memoryMb: 8192, tasks: 1024, cpuWeight: 1000, stopTimeoutMs: 600000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 30000, probeMaxAgeMs: 600000, probeCacheAllowanceMs: 600000, holdMs: 600_000 },
     });
   });
 

@@ -61,7 +61,7 @@ function defaultLaunch(overrides: Partial<LaunchDefinition>, probe: ProbeDefinit
     environment: {},
     limits: {},
     ports: [{ name: 'query', protocol: 'tcp', purpose: 'query', exposure: 'loopback', default: 25590 }],
-    readiness: { kind: 'log-line', pattern: 'ready', anchored: false },
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 60_000 },
     stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 10000 },
     expectedRestartExitCodes: [],
     preStart: { kind: 'none' },

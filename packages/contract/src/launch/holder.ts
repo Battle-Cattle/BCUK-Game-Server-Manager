@@ -1,0 +1,120 @@
+import Type, { type Static } from 'typebox';
+import { ActorSchema, ProtocolVersionSchema, ServerIdSchema } from '../protocol/common.ts';
+import { directory, parseRecord, ProcessSchema, RECORD_VERSION, type ParsedRecord } from './records.ts';
+
+/**
+ * What the supervisor and a server's holder share (ADR 0002 sections 5, 6 and 10): how a start is handed
+ * over, the record the holder keeps of it, and what is said over the holder's socket.
+ */
+
+const strict = { additionalProperties: false } as const;
+const Uuid = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
+const Timestamp = Type.String({ minLength: 1, maxLength: 40 });
+const Hash = Type.String({ pattern: '^[0-9a-f]{64}$' });
+/** One command-line argument as the holder reads it back. */
+const Argument = Type.String({ maxLength: 4096 });
+const Argv = Type.Array(Argument, { minItems: 1, maxItems: 257 });
+
+/** `start/<id>.json`: written by the supervisor before it starts the unit, read by the holder, which gets only the ID. */
+const StartRequestSchema = Type.Object(
+  {
+    schemaVersion: Type.Literal(RECORD_VERSION),
+    serverId: ServerIdSchema,
+    /** New for every start; the holder's record is kept under it. */
+    startId: Uuid,
+    /** The launch record the holder must find, so a changed one is not run. */
+    definitionHash: Hash,
+    /** The objects the supervisor verified: the holder opens each and refuses any other. */
+    directories: Type.Object({ install: directory, data: directory, working: directory }, strict),
+    /** Apply staged files at this start: asked for, or following an expected-restart exit (ADR 0002 section 9). */
+    applyUpdate: Type.Boolean(),
+  },
+  strict,
+);
+export type StartRequest = Static<typeof StartRequestSchema>;
+
+/** The game process as the holder started it. */
+const GameSchema = Type.Object({ ...ProcessSchema.properties, argv: Argv }, strict);
+
+const ExitSchema = Type.Union([
+  Type.Object({ at: Timestamp, code: Type.Integer({ minimum: 0, maximum: 255 }) }, strict),
+  Type.Object({ at: Timestamp, signal: Type.String({ pattern: '^SIG[A-Z0-9]{1,10}$' }) }, strict),
+]);
+
+/**
+ * The holder's record of one start, written before the first side effect of the pre-start action and never
+ * overwritten by a later start. `stopAccepted` is added before a stop is acknowledged, `exit` once.
+ */
+const HolderRecordSchema = Type.Object(
+  {
+    schemaVersion: Type.Literal(RECORD_VERSION),
+    serverId: ServerIdSchema,
+    startId: Uuid,
+    definitionHash: Hash,
+    bootId: Type.String({ minLength: 1, maxLength: 64 }),
+    /** The unit's `InvocationID`; absent where systemd does not say (host check G2). */
+    runId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+    holder: ProcessSchema,
+    preStart: Type.Enum(['none', 'pending', 'succeeded', 'failed']),
+    /** Absent until the game is spawned. */
+    game: Type.Optional(GameSchema),
+    /** When the definition's readiness signal was seen. */
+    readyAt: Type.Optional(Timestamp),
+    /** No actor when the stop came from systemd (`ExecStop`). */
+    stopAccepted: Type.Optional(Type.Object({ at: Timestamp, attemptId: Uuid, actor: Type.Optional(ActorSchema) }, strict)),
+    exit: Type.Optional(ExitSchema),
+  },
+  strict,
+);
+export type HolderRecord = Static<typeof HolderRecordSchema>;
+
+/** Every request says which protocol its sender speaks. */
+const request = { protocol: ProtocolVersionSchema };
+
+/**
+ * The holder's socket protocol. A holder outlives a supervisor upgrade, so both sides check the major
+ * version: the holder refuses a request of another major before acting on it.
+ */
+export const HOLDER_OPERATIONS = {
+  /** The holder's attestation of the run (ADR 0002 section 5, rule 5) and whether it is ready. */
+  attest: {
+    request: Type.Object(request, strict),
+    response: Type.Object(
+      { protocol: ProtocolVersionSchema, startId: Uuid, holder: ProcessSchema, game: Type.Optional(GameSchema), readyAt: Type.Optional(Timestamp) },
+      strict,
+    ),
+  },
+  /** Run the stop strategy of the run that `startId` names; acknowledged once recorded. */
+  stop: {
+    request: Type.Object({ ...request, startId: Uuid, attemptId: Uuid, actor: ActorSchema }, strict),
+    response: Type.Object({ accepted: Type.Literal(true) }, strict),
+  },
+  /** `gsm-holder-stop`: systemd is stopping the unit, so whatever runs is stopped. */
+  shutdown: {
+    request: Type.Object(request, strict),
+    response: Type.Object({ accepted: Type.Literal(true) }, strict),
+  },
+} as const;
+
+/** One line of output, redacted, as the holder streams it. */
+export const HolderLineSchema = Type.Object({ seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);
+
+/**
+ * Reads the text of a `start/<id>.json` file.
+ * @param serverId - The server the file is named for.
+ * @param text - The file's contents.
+ * @returns The request, or why it cannot be used.
+ */
+export function parseStartRequest(serverId: string, text: string): ParsedRecord<StartRequest> {
+  return parseRecord(StartRequestSchema, serverId, text);
+}
+
+/**
+ * Reads the text of a holder's record.
+ * @param serverId - The server it is kept for.
+ * @param text - The file's contents.
+ * @returns The record, or why it cannot be used.
+ */
+export function parseHolderRecord(serverId: string, text: string): ParsedRecord<HolderRecord> {
+  return parseRecord(HolderRecordSchema, serverId, text);
+}

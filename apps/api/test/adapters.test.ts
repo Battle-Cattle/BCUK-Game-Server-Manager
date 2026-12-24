@@ -378,9 +378,9 @@ describe('capability hardening', () => {
     const report = registry.capabilities('mock', server);
     expect(report['console.read']).toEqual({ state: 'unavailable', reason: 'not_verified' });
     expect(report.install).toEqual({ state: 'unsupported' });
-    const readiness = { kind: 'port-listening', port: 'missing' } as const;
+    const readiness = { kind: 'port-listening', port: 'missing', timeoutMs: 60_000 } as const;
     expect(await failedChecks(createMockAdapter({ launch: { readiness } }))).toEqual(['launch']);
-    const declared = { kind: 'port-listening', port: 'query' } as const;
+    const declared = { kind: 'port-listening', port: 'query', timeoutMs: 60_000 } as const;
     expect(await failedChecks(createMockAdapter({ launch: { readiness: declared } }))).toEqual([]);
     const closed = createAdapterRegistry({ allowTestAdapters: true });
     closed.register(createMockAdapter({ launch: { readiness } }));

@@ -1,4 +1,4 @@
-import Type, { type Static } from 'typebox';
+import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { RegistrationIdSchema, SERVER_STATES, ServerIdSchema } from '../protocol/common.ts';
 import { RegistrationSchema } from '../protocol/registration.ts';
@@ -22,10 +22,10 @@ export type LaunchRecord = Static<typeof LaunchRecordSchema>;
 const FileNumber = Type.String({ pattern: '^[0-9]{1,20}$' });
 
 /** Which directory a registered path named when it was registered. */
-const directory = Type.Object({ path: Type.String({ minLength: 1, maxLength: 8192 }), device: FileNumber, inode: FileNumber }, { additionalProperties: false });
+export const directory = Type.Object({ path: Type.String({ minLength: 1, maxLength: 8192 }), device: FileNumber, inode: FileNumber }, { additionalProperties: false });
 
 /** A process as `/proc` identifies it, and the file it runs. */
-const ProcessSchema = Type.Object(
+export const ProcessSchema = Type.Object(
   {
     pid: Type.Integer({ minimum: 2 }),
     /** Start time in clock ticks since boot; it only identifies a process together with the boot ID. */
@@ -80,11 +80,7 @@ export type ParsedRecord<T> = { readonly kind: 'ok'; readonly record: T } | { re
  * @param text - The file's contents.
  * @returns The record, or why it cannot be used.
  */
-function parseRecord<T extends LaunchRecord | StateRecord>(
-  schema: typeof LaunchRecordSchema | typeof StateRecordSchema,
-  serverId: string,
-  text: string,
-): ParsedRecord<T> {
+export function parseRecord<T extends { readonly serverId: string }>(schema: TSchema, serverId: string, text: string): ParsedRecord<T> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
