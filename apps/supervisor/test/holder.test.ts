@@ -189,6 +189,11 @@ describe('gsm-holder', () => {
     await expect(log.add({ game })).rejects.toThrow(RangeError);
     // Within the schema, and over the size a stored file may have.
     await expect(log.add({ game: { ...game, argv: Array.from({ length: 257 }, () => 'x'.repeat(4096)) } })).rejects.toThrow(RangeError);
+    // It would fit, but leave no room for the exit.
+    const full = { ...game, argv: [...Array.from({ length: 255 }, () => 'x'.repeat(4096)), ''] };
+    const spare = 1024 * 1024 - Buffer.byteLength(JSON.stringify({ ...record(), game: full }));
+    full.argv[255] = 'x'.repeat(spare - 20);
+    await expect(log.add({ game: full })).rejects.toThrow(RangeError);
     await log.add({ exit: { at: '2026-12-25T00:00:00.000Z', code: 8 } });
     expect(record()).not.toHaveProperty('game');
     expect(record().exit).toMatchObject({ code: 8 });

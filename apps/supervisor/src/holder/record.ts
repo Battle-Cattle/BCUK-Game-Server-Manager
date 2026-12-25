@@ -6,6 +6,8 @@ import { createFileAtomically, ensureDirectory, MAX_FILE_BYTES, writeFileAtomica
 /** Readable by the supervisor's group, which the installation gives the directory (ADR 0002 section 4). */
 const RECORD_MODE = 0o640;
 const DIRECTORY_MODE = 0o750;
+/** Room a game's identity must leave in the file for what is added after it, the exit above all. */
+const LATER_FIELDS_ROOM = 4096;
 
 /** The holder's record of its one start, kept on disk as it changes. */
 export interface RunLog {
@@ -33,12 +35,13 @@ function ownIdentity(): HolderRecord['holder'] {
 /**
  * The record as it is stored, checked before every write so the file can always be read back.
  * @param record - The record.
+ * @param limit - The most bytes it may take.
  * @returns Its JSON.
  * @throws {RangeError} When a reader would refuse it, for its contents or its size.
  */
-function storedText(record: HolderRecord): string {
+function storedText(record: HolderRecord, limit = MAX_FILE_BYTES): string {
   const text = JSON.stringify(record);
-  if (parseHolderRecord(record.serverId, text).kind !== 'ok' || Buffer.byteLength(text) > MAX_FILE_BYTES) {
+  if (parseHolderRecord(record.serverId, text).kind !== 'ok' || Buffer.byteLength(text) > limit) {
     throw new RangeError('the run record could not be read back');
   }
   return text;
@@ -75,7 +78,7 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   return {
     add: async (change) => {
       const next = { ...record, ...change };
-      const text = storedText(next);
+      const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
       // Kept even if the write fails, so the next write carries it.
       record = next;
       await writeFileAtomically(path, text, RECORD_MODE);
