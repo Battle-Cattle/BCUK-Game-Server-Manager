@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import type * as ChildProcessModule from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,12 @@ import type { Registration } from '@gsm/contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '../src/holder/main.ts';
 import { openRunLog } from '../src/holder/record.ts';
+
+// The real `spawn`, watched, so a test can say no game was started.
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof ChildProcessModule>();
+  return { ...original, spawn: vi.fn(original.spawn) };
+});
 
 const uid = process.getuid?.() ?? 0;
 const FIRST = '11111111-1111-4111-8111-111111111111';
@@ -33,6 +40,7 @@ describe('gsm-holder', () => {
     writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes: { node: process.execPath, gone: join(dir, 'gone'), script: join(dir, 'launcher') }, environment: ['VALUE'] }), { mode: 0o600 });
     env = { GSM_STATE_DIR: join(dir, 'state'), GSM_GAME_STATE_DIR: join(dir, 'game'), GSM_POLICY_PATH: join(dir, 'policy.json'), INVOCATION_ID: 'run-1' };
     output = [];
+    vi.mocked(spawn).mockClear();
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => output.push(String(chunk)) > 0);
   });
   afterEach(() => {
@@ -122,7 +130,9 @@ describe('gsm-holder', () => {
     await hold();
     const first = readFileSync(recordPath(), 'utf8');
     rmSync(join(install, 'ran.json'));
+    vi.mocked(spawn).mockClear();
     expect(await hold()).toBe(74);
+    expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
     expect(readFileSync(recordPath(), 'utf8')).toBe(first);
   });
@@ -131,7 +141,16 @@ describe('gsm-holder', () => {
     writeFileSync(join(dir, 'game/runs'), '');
     handOver(registration());
     expect(await hold()).toBe(74);
+    expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
+  });
+
+  it('runs and records nothing when the first record could not be read back', async () => {
+    env['INVOCATION_ID'] = 'x'.repeat(65);
+    handOver(registration());
+    expect(await hold()).toBe(74);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(existsSync(recordPath())).toBe(false);
   });
 
   it.each<[string, () => void]>([
@@ -148,6 +167,7 @@ describe('gsm-holder', () => {
     arrange();
     expect(await hold()).toBe(65);
     expect(output.join('')).toContain(reason);
+    expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
     expect(existsSync(join(dir, 'game/runs'))).toBe(false);
   });
@@ -167,6 +187,8 @@ describe('gsm-holder', () => {
     const log = await openRunLog(join(dir, 'game'), { ...start, directories: { install: directory, data: directory, working: directory } }, undefined);
     const game = { pid: 11, startTicks: '1', executable: { device: '1', inode: '2' }, argv: ['x'.repeat(4097)] };
     await expect(log.add({ game })).rejects.toThrow(RangeError);
+    // Within the schema, and over the size a stored file may have.
+    await expect(log.add({ game: { ...game, argv: Array.from({ length: 257 }, () => 'x'.repeat(4096)) } })).rejects.toThrow(RangeError);
     await log.add({ exit: { at: '2026-12-25T00:00:00.000Z', code: 8 } });
     expect(record()).not.toHaveProperty('game');
     expect(record().exit).toMatchObject({ code: 8 });

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { parseHolderRecord, RECORD_VERSION, type HolderRecord, type StartRequest } from '@gsm/contract/launch';
 import { identifyOwnProcess, readBootId } from '../identity/proc.ts';
-import { createFileAtomically, ensureDirectory, writeFileAtomically } from '../store/files.ts';
+import { createFileAtomically, ensureDirectory, MAX_FILE_BYTES, writeFileAtomically } from '../store/files.ts';
 
 /** Readable by the supervisor's group, which the installation gives the directory (ADR 0002 section 4). */
 const RECORD_MODE = 0o640;
@@ -31,6 +31,20 @@ function ownIdentity(): HolderRecord['holder'] {
 }
 
 /**
+ * The record as it is stored, checked before every write so the file can always be read back.
+ * @param record - The record.
+ * @returns Its JSON.
+ * @throws {RangeError} When a reader would refuse it, for its contents or its size.
+ */
+function storedText(record: HolderRecord): string {
+  const text = JSON.stringify(record);
+  if (parseHolderRecord(record.serverId, text).kind !== 'ok' || Buffer.byteLength(text) > MAX_FILE_BYTES) {
+    throw new RangeError('the run record could not be read back');
+  }
+  return text;
+}
+
+/**
  * Writes the record of a start, which must be its first: `runs/<id>/<startId>.json`. A later start has
  * another `startId`, so it never overwrites an earlier one, and a unit started again for the same start
  * request finds the record there and runs nothing.
@@ -38,7 +52,8 @@ function ownIdentity(): HolderRecord['holder'] {
  * @param start - The start.
  * @param runId - The unit's `InvocationID`, when systemd gave one.
  * @returns The record, to add to.
- * @throws {Error} When the record cannot be written, with code `EEXIST` when this start already has one.
+ * @throws {Error} When the record cannot be written, with code `EEXIST` when this start already has one, or
+ *   when it could not be read back, for example for an over-long `runId`.
  */
 export async function openRunLog(gameStateDir: string, start: StartRequest, runId: string | undefined): Promise<RunLog> {
   const { serverId, startId, definitionHash } = start;
@@ -56,12 +71,11 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   await ensureDirectory(runs, DIRECTORY_MODE);
   await ensureDirectory(join(runs, serverId), DIRECTORY_MODE);
   const path = join(runs, serverId, `${startId}.json`);
-  await createFileAtomically(path, JSON.stringify(record), RECORD_MODE);
+  await createFileAtomically(path, storedText(record), RECORD_MODE);
   return {
     add: async (change) => {
       const next = { ...record, ...change };
-      const text = JSON.stringify(next);
-      if (parseHolderRecord(serverId, text).kind !== 'ok') throw new RangeError('the run record could not be read back');
+      const text = storedText(next);
       // Kept even if the write fails, so the next write carries it.
       record = next;
       await writeFileAtomically(path, text, RECORD_MODE);
