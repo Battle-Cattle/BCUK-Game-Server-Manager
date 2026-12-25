@@ -200,6 +200,23 @@ describe('gsm-holder', () => {
     expect(record()).not.toHaveProperty('exit');
   });
 
+  it('reports a game that cannot be started when spawn throws', async () => {
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      throw new Error('ENAMETOOLONG');
+    });
+    handOver(registration());
+    expect(await hold()).toBe(69);
+    expect(record()).not.toHaveProperty('exit');
+  });
+
+  it("runs nothing when the launch record's own hash is not its registration's", async () => {
+    handOver(registration());
+    const path = join(dir, 'state/launch/alpha.json');
+    writeFileSync(path, JSON.stringify({ ...(JSON.parse(readFileSync(path, 'utf8')) as object), definitionHash: 'a'.repeat(64) }));
+    expect(await hold()).toBe(65);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('drops an identity that could not be read back, and keeps the record readable for the exit', async () => {
     handOver(registration());
     const start = { schemaVersion: 1, serverId: 'alpha', startId: FIRST, definitionHash: 'a'.repeat(64), applyUpdate: false } as const;

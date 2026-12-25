@@ -63,7 +63,8 @@ export async function checkLaunch(stateDir: string, serverId: string, policy: Po
   const start = await readHandedOver(parseStartRequest, join(stateDir, 'start', file), serverId, 'start request');
   const launch = await readHandedOver(parseLaunchRecord, join(stateDir, 'launch', file), serverId, 'launch record');
   const { registration } = launch;
-  if (definitionHash(registration) !== start.definitionHash) throw new LaunchRefused('the definition is not the one the start asks for');
+  const computed = definitionHash(registration);
+  if (computed !== start.definitionHash || computed !== launch.definitionHash) throw new LaunchRefused('the definition is not the one the start asks for');
   const result = spawnSpec(registration, policy);
   if (!result.ok) throw new LaunchRefused(result.reason);
   // The copy action comes with #49; running without it would start on the old files.

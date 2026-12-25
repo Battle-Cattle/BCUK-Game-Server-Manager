@@ -23,6 +23,24 @@ function inputOf(child: ChildProcess): ChildProcess['stdin'] {
 }
 
 /**
+ * Starts the game without a shell, with exactly the environment of the specification. Its output is
+ * discarded until the console log of #174.
+ * @param launch - The checked start.
+ * @param log - The holder's logger.
+ * @returns The process, or undefined when `spawn` threw, as it does for some paths; other failures come
+ *   later, as its `error` event.
+ */
+function startGame(launch: CheckedLaunch, log: Logger): ChildProcess | undefined {
+  const { executable, args, environment, shell } = launch.spec;
+  try {
+    return spawn(executable, args, { cwd: launch.cwd, env: { ...environment }, shell, stdio: ['pipe', 'ignore', 'ignore'] });
+  } catch (error) {
+    log.error({ err: error }, 'the game cannot be spawned');
+    return undefined;
+  }
+}
+
+/**
  * Waits for the game to end.
  * @param child - The spawned process.
  * @returns How it ended, or undefined when it never started.
@@ -103,10 +121,10 @@ async function recordExit(record: RunLog, exit: Exit, log: Logger): Promise<bool
  * @returns How the game ended and whether that was recorded, or undefined when it could not be started.
  */
 export async function runGame(launch: CheckedLaunch, record: RunLog, log: Logger): Promise<{ exit: Exit; recorded: boolean } | undefined> {
-  const { executable, args, environment, shell } = launch.spec;
   // Node adds this to every child's environment when its own process has it (ADR 0002 D5).
   delete process.env['NODE_V8_COVERAGE'];
-  const child = spawn(executable, args, { cwd: launch.cwd, env: { ...environment }, shell, stdio: ['pipe', 'ignore', 'ignore'] });
+  const child = startGame(launch, log);
+  if (child === undefined) return undefined;
   const ended = ending(child);
   // A game that exits closes its input; that is not the holder's failure.
   inputOf(child)?.on('error', () => undefined);
