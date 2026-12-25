@@ -1,13 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import type * as ChildProcessModule from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { definitionHash, parseHolderRecord, type HolderRecord } from '@gsm/contract/launch';
 import type { Registration } from '@gsm/contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { holdDirectories } from '../src/holder/directories.ts';
 import { run } from '../src/holder/main.ts';
 import { openRunLog } from '../src/holder/record.ts';
 
@@ -68,14 +69,27 @@ describe('gsm-holder', () => {
     directories: { install, data: install },
   });
 
+  const identity = (path: string): { path: string; device: string; inode: string } => {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return { path, device: String(dev), inode: String(ino) };
+  };
+
   // Writes what the supervisor writes before it starts the unit.
   const handOver = (stored: Registration, startId = FIRST, expected = definitionHash(stored)): void => {
-    const directory = { path: install, device: '1', inode: '2' };
+    const directory = identity(install);
     writeFileSync(join(dir, 'state/launch/alpha.json'), JSON.stringify({ schemaVersion: 1, serverId: 'alpha', definitionHash: definitionHash(stored), registration: stored }));
     writeFileSync(
       join(dir, 'state/start/alpha.json'),
       JSON.stringify({ schemaVersion: 1, serverId: 'alpha', startId, definitionHash: expected, directories: { install: directory, data: directory, working: directory }, applyUpdate: false }),
     );
+  };
+
+  // Changes what the start request says about its directories.
+  const rename = (change: (directories: Record<'install' | 'data' | 'working', { path: string; inode: string }>) => void): void => {
+    const path = join(dir, 'state/start/alpha.json');
+    const request = JSON.parse(readFileSync(path, 'utf8')) as { directories: Parameters<typeof change>[0] };
+    change(request.directories);
+    writeFileSync(path, JSON.stringify(request));
   };
 
   const hold = (args: string[] = ['alpha']): Promise<number> => run(args, env, uid);
@@ -169,6 +183,8 @@ describe('gsm-holder', () => {
       const path = join(dir, 'state/start/alpha.json');
       writeFileSync(path, JSON.stringify({ ...(JSON.parse(readFileSync(path, 'utf8')) as object), applyUpdate: true }));
     }],
+    ['the start does not name the registered directories', () => { handOver(registration()); rename((directories) => { directories.working = { ...directories.working, path: dir }; }); }],
+    ['the data directory is not the one the start verified', () => { handOver(registration()); rename((directories) => { directories.data = { ...directories.data, inode: '1' }; }); }],
   ])('runs and records nothing when %s', async (reason, arrange) => {
     arrange();
     expect(await hold()).toBe(65);
@@ -176,6 +192,74 @@ describe('gsm-holder', () => {
     expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
     expect(existsSync(join(dir, 'game/runs'))).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    ['a link to the directory itself', () => { renameSync(install, join(dir, 'moved')); symlinkSync(join(dir, 'moved'), install); }],
+    ["a link to another server's directory", () => { mkdirSync(join(dir, 'other')); rmSync(install, { recursive: true }); symlinkSync(join(dir, 'other'), install); }],
+    ['another directory', () => { renameSync(install, join(dir, 'moved')); mkdirSync(install); }],
+    ['a file', () => { rmSync(install, { recursive: true }); writeFileSync(install, ''); }],
+    ['nothing', () => { rmSync(install, { recursive: true }); }],
+  ])('refuses a directory swapped for %s after it was verified', async (_name, swap) => {
+    handOver(registration());
+    swap();
+    expect(await hold()).toBe(65);
+    expect(output.join('')).toContain('the install directory is not the one the start verified');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, 'game/runs'))).toBe(false);
+  });
+
+  it('refuses a link higher up the path, even to the very same directory', async () => {
+    const parent = join(dir, 'parent');
+    mkdirSync(parent);
+    renameSync(install, join(parent, 'install'));
+    install = join(parent, 'install');
+    handOver(registration());
+    renameSync(parent, join(dir, 'moved'));
+    symlinkSync(join(dir, 'moved'), parent);
+    expect(await hold()).toBe(65);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('does not call a fault that says nothing about the directory a refusal', async () => {
+    const directory = { ...identity(install), path: `${install}\0` };
+    await expect(holdDirectories({ install: directory, data: directory, working: directory })).rejects.toMatchObject({ code: 'ERR_INVALID_ARG_VALUE' });
+  });
+
+  it('runs in the verified directory when its path is swapped after it was opened', async () => {
+    const { spawn: realSpawn } = await vi.importActual<typeof ChildProcessModule>('node:child_process');
+    mkdirSync(join(dir, 'other'));
+    vi.mocked(spawn).mockImplementationOnce((...args: Parameters<typeof spawn>) => {
+      renameSync(install, join(dir, 'moved'));
+      symlinkSync(join(dir, 'other'), install);
+      return realSpawn(...args);
+    });
+    handOver(registration());
+    expect(await hold()).toBe(0);
+    expect(readdirSync(join(dir, 'other'))).toEqual([]);
+    expect(JSON.parse(readFileSync(join(dir, 'moved/ran.json'), 'utf8'))).toMatchObject({ cwd: join(dir, 'moved') });
+  });
+
+  it('holds every directory while the game runs, hands none to it, and then lets go', async () => {
+    mkdirSync(join(install, 'world'));
+    const held = (): string[] => readdirSync('/proc/self/fd').flatMap((fd) => {
+      try {
+        const target = readlinkSync(`/proc/self/fd/${fd}`);
+        return target.startsWith(install) ? [target] : [];
+      } catch {
+        return [];
+      }
+    });
+    // Lists what it was given that points into the install, then stays long enough to be looked at.
+    const look = `const fs = require('node:fs'); const got = fs.readdirSync('/proc/self/fd').flatMap((fd) => { try { const to = fs.readlinkSync('/proc/self/fd/' + fd); return to.startsWith(process.argv[1]) ? [to] : []; } catch { return []; } }); fs.writeFileSync('given.json', JSON.stringify(got)); setTimeout(() => {}, 1000)`;
+    handOver(registration({ workingDirectory: 'world', arguments: ['-e', look, '--', install] }));
+    rename((directories) => { directories.working = identity(join(install, 'world')); });
+    const ending = hold();
+    await vi.waitFor(() => { expect(existsSync(join(install, 'world/given.json'))).toBe(true); }, { timeout: 5000 });
+    expect(held().sort()).toEqual([install, install, join(install, 'world')]);
+    expect(await ending).toBe(0);
+    expect(JSON.parse(readFileSync(join(install, 'world/given.json'), 'utf8'))).toEqual([]);
+    expect(held()).toEqual([]);
   });
 
   it('writes a readable record for a script runtime with as many arguments as a launch may have', async () => {

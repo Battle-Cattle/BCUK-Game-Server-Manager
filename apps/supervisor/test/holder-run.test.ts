@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import type { HolderRecord } from '@gsm/contract/launch';
 import { createLogger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CheckedLaunch } from '../src/holder/launch.ts';
-import { runGame } from '../src/holder/run.ts';
+import { runGame, type OpenedLaunch } from '../src/holder/run.ts';
 import * as proc from '../src/identity/proc.ts';
 import { createFileAtomically } from '../src/store/files.ts';
 
@@ -15,8 +14,8 @@ vi.mock('../src/identity/proc.ts', async (original) => {
 });
 
 // A game that runs for the time given, then exits 8.
-const launch = (ms: number): CheckedLaunch => ({
-  start: {} as CheckedLaunch['start'],
+const launch = (ms: number): OpenedLaunch => ({
+  start: {} as OpenedLaunch['start'],
   spec: { executable: process.execPath, args: ['-e', `setTimeout(() => process.exit(8), ${String(ms)})`], environment: {}, workingDirectory: '.', shell: false },
   cwd: tmpdir(),
 });

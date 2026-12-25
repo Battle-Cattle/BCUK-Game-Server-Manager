@@ -2,8 +2,10 @@ import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { loadPolicy } from '@gsm/contract/launch';
 import { AbsolutePath, ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
-import { checkLaunch, LaunchRefused } from './launch.ts';
+import { holdDirectories } from './directories.ts';
+import { checkLaunch } from './launch.ts';
 import { openRunLog } from './record.ts';
+import { LaunchRefused } from './refused.ts';
 import { runGame } from './run.ts';
 
 /** Exit codes, from `sysexits.h`, so the unit's status says what happened. */
@@ -30,9 +32,16 @@ const holderSpec = {
  */
 async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, env: NodeJS.ProcessEnv, policyOwner: number, log: Logger): Promise<number> {
   const launch = await checkLaunch(config.stateDir, serverId, loadPolicy(config.policyPath, policyOwner));
-  // Before the game: without the record nothing is run.
-  const record = await openRunLog(config.gameStateDir, launch.start, env['INVOCATION_ID'] || undefined);
-  const result = await runGame(launch, record, log);
+  // Before the record, so a refused directory leaves none; held until the game has ended.
+  const directories = await holdDirectories(launch.start.directories);
+  let result: Awaited<ReturnType<typeof runGame>>;
+  try {
+    // Before the game: without the record nothing is run.
+    const record = await openRunLog(config.gameStateDir, launch.start, env['INVOCATION_ID'] || undefined);
+    result = await runGame({ ...launch, cwd: directories.cwd }, record, log);
+  } finally {
+    await directories.close();
+  }
   if (result === undefined) {
     log.fatal({ serverId }, 'the game could not be started');
     return EXIT_NOT_STARTED;
