@@ -158,7 +158,7 @@ describe('gsm-holder', () => {
     expect(await hold()).toBe(74);
     expect(output.join('')).toContain('the run record cannot be updated');
     expect(output.join('')).toContain('the game has ended');
-  });
+  }, 20_000);
 
   it('reports a runtime that cannot be started, and records no exit for it', async () => {
     handOver(registration({ executable: 'gone' }));

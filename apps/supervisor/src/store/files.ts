@@ -91,7 +91,6 @@ async function removeLeftovers(path: string): Promise<void> {
  * @param publish - Puts the temporary file in place as the target.
  */
 async function publishFile(path: string, text: string, mode: number, publish: (temporary: string) => Promise<void>): Promise<void> {
-  await removeLeftovers(path);
   const temporary = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temporary, 'wx', mode);
   try {
@@ -120,6 +119,8 @@ async function publishFile(path: string, text: string, mode: number, publish: (t
  * @param renamed - Called once the new contents are in place, before the directory sync that can still fail.
  */
 export async function writeFileAtomically(path: string, text: string, mode: number, renamed?: () => void): Promise<void> {
+  // Only here: the caller of a replacement is the file's one writer, which a caller of a create may not be.
+  await removeLeftovers(path);
   await publishFile(path, text, mode, async (temporary) => {
     await rename(temporary, path);
     renamed?.();
@@ -128,7 +129,8 @@ export async function writeFileAtomically(path: string, text: string, mode: numb
 
 /**
  * Creates a file that must not exist yet, whole or not at all: the temporary file is linked to the
- * target's name, which fails rather than replace what is there.
+ * target's name, which fails rather than replace what is there. Another writer may be at work on the
+ * path, so no temporary file but this call's own is touched.
  * @param path - The file.
  * @param text - Its contents.
  * @param mode - The file's mode, whatever the process's umask is.

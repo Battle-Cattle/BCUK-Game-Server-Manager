@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { HolderRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { identifyOwnProcess } from '../identity/proc.ts';
@@ -6,6 +7,10 @@ import type { CheckedLaunch } from './launch.ts';
 import type { RunLog } from './record.ts';
 
 type Exit = NonNullable<HolderRecord['exit']>;
+
+/** The waits between the first tries at recording something, after which the holder goes on at the last one. */
+const RETRY_MS = [100, 500, 2000];
+const LATER_RETRY_MS = 10_000;
 
 /**
  * Waits for the game to end.
@@ -44,6 +49,42 @@ async function note(record: RunLog, change: Partial<HolderRecord>, log: Logger):
 }
 
 /**
+ * Records the game's identity, which the supervisor needs to adopt or stop the run: tried again until it
+ * is on disk or the game has ended.
+ * @param child - The spawned process.
+ * @param ended - Settles when the game ends.
+ * @param record - The record.
+ * @param log - The holder's logger.
+ */
+async function recordGame(child: ChildProcess, ended: Promise<unknown>, record: RunLog, log: Logger): Promise<void> {
+  const { pid } = child;
+  for (let attempt = 0; pid !== undefined && child.exitCode === null && child.signalCode === null; attempt += 1) {
+    // In the same turn as the check above, so the child is not reaped and the PID is still its own.
+    const game = identifyOwnProcess(pid);
+    if (game !== undefined && (await note(record, { game }, log))) return;
+    // Not on the first try, where a game that has just exited looks the same.
+    if (game === undefined && attempt === 1) log.warn({ pid }, 'the game cannot be identified yet');
+    await Promise.race([ended, sleep(RETRY_MS[attempt] ?? LATER_RETRY_MS, undefined, { ref: false })]);
+  }
+}
+
+/**
+ * Records how the game ended, which tells an expected restart from a crash. The tries are bounded, so a
+ * storage fault cannot keep the unit of a game that is gone active for ever.
+ * @param record - The record.
+ * @param exit - How it ended.
+ * @param log - The holder's logger.
+ * @returns False when it was not written.
+ */
+async function recordExit(record: RunLog, exit: Exit, log: Logger): Promise<boolean> {
+  for (const wait of [0, ...RETRY_MS]) {
+    await sleep(wait);
+    if (await note(record, { exit }, log)) return true;
+  }
+  return false;
+}
+
+/**
  * Runs the game without a shell, with exactly the environment of the specification, and records its
  * identity and how it ended. Its input stays open; its output is discarded until the console log of #174.
  * @param launch - The checked start.
@@ -59,10 +100,9 @@ export async function runGame(launch: CheckedLaunch, record: RunLog, log: Logger
   const ended = ending(child);
   // A game that exits closes its input; that is not the holder's failure.
   child.stdin.on('error', () => undefined);
-  // Read now, without yielding: once the child is reaped there is nothing to read.
-  const game = child.pid === undefined ? undefined : identifyOwnProcess(child.pid);
-  if (game !== undefined) await note(record, { game }, log);
+  // Its first try runs now, without yielding: once the child is reaped there is nothing to read.
+  await recordGame(child, ended, record, log);
   const exit = await ended;
   if (exit === undefined) return undefined;
-  return { exit, recorded: await note(record, { exit }, log) };
+  return { exit, recorded: await recordExit(record, exit, log) };
 }
