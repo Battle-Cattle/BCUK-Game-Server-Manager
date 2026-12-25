@@ -69,10 +69,15 @@ async function openVerified(expected: Directories['install'], name: string): Pro
     if (NOT_THERE.has((error as NodeJS.ErrnoException).code)) throw refusal;
     throw error;
   }
-  const stats = await handle.stat({ bigint: true });
-  if (String(stats.dev) === expected.device && String(stats.ino) === expected.inode) return handle;
-  await handle.close();
-  throw refusal;
+  let verified = false;
+  try {
+    const stats = await handle.stat({ bigint: true });
+    verified = String(stats.dev) === expected.device && String(stats.ino) === expected.inode;
+  } finally {
+    if (!verified) await handle.close();
+  }
+  if (!verified) throw refusal;
+  return handle;
 }
 
 /**

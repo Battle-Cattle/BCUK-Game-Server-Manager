@@ -250,13 +250,14 @@ describe('gsm-holder', () => {
         return [];
       }
     });
-    // Lists what it was given that points into the install, then stays long enough to be looked at.
-    const look = `const fs = require('node:fs'); const got = fs.readdirSync('/proc/self/fd').flatMap((fd) => { try { const to = fs.readlinkSync('/proc/self/fd/' + fd); return to.startsWith(process.argv[1]) ? [to] : []; } catch { return []; } }); fs.writeFileSync('given.json', JSON.stringify(got)); setTimeout(() => {}, 1000)`;
+    // Lists what it was given that points into the install, then stays until released (or gives up after ten seconds).
+    const look = `const fs = require('node:fs'); const got = fs.readdirSync('/proc/self/fd').flatMap((fd) => { try { const to = fs.readlinkSync('/proc/self/fd/' + fd); return to.startsWith(process.argv[1]) ? [to] : []; } catch { return []; } }); fs.writeFileSync('given.json', JSON.stringify(got)); setInterval(() => { if (fs.existsSync('release')) process.exit(0); }, 20); setTimeout(() => process.exit(1), 10000)`;
     handOver(registration({ workingDirectory: 'world', arguments: ['-e', look, '--', install] }));
     rename((directories) => { directories.working = identity(join(install, 'world')); });
     const ending = hold();
     await vi.waitFor(() => { expect(existsSync(join(install, 'world/given.json'))).toBe(true); }, { timeout: 5000 });
     expect(held().sort()).toEqual([install, install, join(install, 'world')]);
+    writeFileSync(join(install, 'world/release'), '');
     expect(await ending).toBe(0);
     expect(JSON.parse(readFileSync(join(install, 'world/given.json'), 'utf8'))).toEqual([]);
     expect(held()).toEqual([]);
