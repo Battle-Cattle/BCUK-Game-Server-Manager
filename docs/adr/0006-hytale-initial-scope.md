@@ -1,6 +1,6 @@
 # ADR 0006: Hytale initial scope
 
-- **Status:** **Proposed.** Not accepted. Section 2 marks which choices the owner has made and which are recommendations.
+- **Status:** **Accepted** by the repo owner on 2026-12-25 (PR #186), who accepted the recommendations. (Proposed earlier the same day.)
 - **Date:** 2026-12-25
 - **Issue:** [#88](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/88) (part 0 of 7 of #5)
 - **Checked against:** `main` @ `c445094`
@@ -14,16 +14,16 @@ This ADR chooses Hytale's values for the contract in ADR 0005, so that #48 to #5
 
 | # | Decision | Chosen | State |
 |---|---|---|---|
-| H1 | Authentication | A person does the device login. No unattended or provider route | Recommended |
-| H2 | Download | Hytale Downloader CLI, official host only, digest computed and pinned (trust on first use) | Recommended |
-| H3 | Updates | The manager applies them, only when a person asks. The server's own updater is off | Recommended |
-| H4 | Launch | Direct `java`, a closed argument set, never `start.sh` | Recommended (ADR 0002 already rules out `start.sh`) |
-| H5 | Telemetry | `--disable-sentry` is passed | Recommended |
+| H1 | Authentication | A person does the device login. No unattended or provider route | Accepted |
+| H2 | Download | Hytale Downloader CLI, official host only, digest computed and pinned (trust on first use) | Accepted |
+| H3 | Updates | The manager applies them, only when a person asks. The server's own updater is off | Accepted |
+| H4 | Launch | Direct `java`, a closed argument set, never `start.sh` | Accepted (ADR 0002 already rules out `start.sh`) |
+| H5 | Telemetry | `--disable-sentry` is passed | Accepted |
 | H6 | Stop | Strategy `none` until a stop is verified | Follows ADR 0002 |
 | H7 | Player count | Start without one. **Adding it is wanted** | **Owner, 2026-12-25** |
-| H8 | Backups and credentials | Every copy `unverified`; credential files never copied out | Recommended |
-| H9 | Import | A separate, owner-approved adopt step | Recommended |
-| H10 | Ports and memory | UDP 5520 default. **No firewall is in place** (owner, 2026-12-25). Refuse a start over the memory ceiling | Firewall: owner fact. Rest recommended |
+| H8 | Backups and credentials | Every copy `unverified`; credential files never copied out | Accepted |
+| H9 | Import | A separate, owner-approved adopt step | Accepted |
+| H10 | Ports and memory | UDP 5520 default. **No firewall is in place** (owner, 2026-12-25). Refuse a start over the memory ceiling | Firewall: owner fact. Rest accepted |
 
 ## 3. H1 to H3: authentication, download, updates
 
