@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
 /** What the supervisor can read of another user's process (ADR 0002 section 5, rule 5). */
@@ -7,6 +8,14 @@ export interface ProcessFacts {
   readonly uid: number;
   /** The unified (cgroup v2) path. */
   readonly cgroup: string;
+}
+
+/** A process of the caller's own user: its identity, the file it runs and its command line. */
+export interface OwnProcess {
+  readonly pid: number;
+  readonly startTicks: string;
+  readonly executable: { readonly device: string; readonly inode: string };
+  readonly argv: string[];
 }
 
 /**
@@ -20,12 +29,45 @@ function statFields(stat: string): string[] {
 
 /**
  * The start time of a process that can still run.
+ * @param stat - The text of its `/proc` stat file.
+ * @returns The ticks, or undefined for one that has exited and only waits to be reaped.
+ */
+function startTicksOf(stat: string): string | undefined {
+  const fields = statFields(stat);
+  return fields[0] === 'Z' || fields[0] === 'X' ? undefined : fields[19];
+}
+
+/**
+ * The start time of a process that can still run.
  * @param dir - Its `/proc` directory.
  * @returns The ticks, or undefined for one that has exited and only waits to be reaped.
  */
 async function liveStartTicks(dir: string): Promise<string | undefined> {
-  const fields = statFields(await readFile(`${dir}/stat`, 'utf8'));
-  return fields[0] === 'Z' || fields[0] === 'X' ? undefined : fields[19];
+  return startTicksOf(await readFile(`${dir}/stat`, 'utf8'));
+}
+
+/**
+ * Reads, without yielding, what identifies a child and the file it runs. The holder calls it straight
+ * after `spawn`, before the event loop can reap the child, so the PID cannot yet be another process's.
+ * Reading another user's executable is not permitted, so it works only on the caller's own processes.
+ * @param pid - The process.
+ * @param procRoot - Where `/proc` is; only tests change it.
+ * @returns The identity, or undefined when the process has exited or cannot be read.
+ */
+export function identifyOwnProcess(pid: number, procRoot = '/proc'): OwnProcess | undefined {
+  const dir = `${procRoot}/${String(pid)}`;
+  try {
+    const startTicks = startTicksOf(readFileSync(`${dir}/stat`, 'utf8'));
+    const { dev, ino } = statSync(`${dir}/exe`, { bigint: true });
+    const argv = readFileSync(`${dir}/cmdline`, 'utf8').split('\0').slice(0, -1);
+    // An `exec` between the two reads would pair one program's file with another's command line.
+    const after = statSync(`${dir}/exe`, { bigint: true });
+    if (after.dev !== dev || after.ino !== ino) return undefined;
+    if (startTicks === undefined || argv.length === 0) return undefined;
+    return { pid, startTicks, executable: { device: String(dev), inode: String(ino) }, argv };
+  } catch {
+    return undefined;
+  }
 }
 
 /**

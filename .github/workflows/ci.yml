@@ -63,8 +63,13 @@ jobs:
             dest="$(mktemp -d)"
             cp -r "release/$app" "$dest/"
             set +e; (cd "$dest/$app" && node dist/main.js); code=$?; set -e
-            rm -rf "$dest"
             test "$code" -eq 78
+            # The holder's command: without a server ID it must refuse with EX_USAGE (64).
+            if [ "$app" = supervisor ]; then
+              set +e; "$dest/$app/bin/gsm-holder"; code=$?; set -e
+              test "$code" -eq 64
+            fi
+            rm -rf "$dest"
           done
 
   # Publishes coverage in a job of its own, so only this job can mint the OIDC token qlty-action

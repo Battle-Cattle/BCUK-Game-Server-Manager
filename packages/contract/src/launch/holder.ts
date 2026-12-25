@@ -13,7 +13,11 @@ const Timestamp = Type.String({ minLength: 1, maxLength: 40 });
 const Hash = Type.String({ pattern: '^[0-9a-f]{64}$' });
 /** One command-line argument as the holder reads it back. */
 const Argument = Type.String({ maxLength: 4096 });
-const Argv = Type.Array(Argument, { minItems: 1, maxItems: 257 });
+/**
+ * The 256 arguments of a launch and the executable, plus what `#!` lines put before them: Linux follows up
+ * to five interpreters that are scripts themselves, each adding itself and at most one option.
+ */
+const Argv = Type.Array(Argument, { minItems: 1, maxItems: 267 });
 
 /** `start/<id>.json`: written by the supervisor before it starts the unit, read by the holder, which gets only the ID. */
 const StartRequestSchema = Type.Object(
@@ -24,7 +28,7 @@ const StartRequestSchema = Type.Object(
     startId: Uuid,
     /** The launch record the holder must find, so a changed one is not run. */
     definitionHash: Hash,
-    /** The objects the supervisor verified: the holder opens each and refuses any other. */
+    /** The objects the supervisor verified. The holder is to open each and refuse any other (#173); it does not yet. */
     directories: Type.Object({ install: directory, data: directory, working: directory }, strict),
     /** Apply staged files at this start: asked for, or following an expected-restart exit (ADR 0002 section 9). */
     applyUpdate: Type.Boolean(),

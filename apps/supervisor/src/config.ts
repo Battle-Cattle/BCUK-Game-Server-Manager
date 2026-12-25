@@ -20,10 +20,18 @@ function checkGroupId(value: string): string | undefined {
   return /^\d+$/.test(value) && Number(value) > 0xfffffffe ? 'is not a valid group ID' : undefined;
 }
 
+/** The settings the supervisor and the holder both read, so the two agree. */
+export const sharedSpec = {
+  stateDir: { env: 'GSM_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-supervisor' },
+  /** The root-owned policy file: runtimes, allowed environment names and caps (#137). */
+  policyPath: { env: 'GSM_POLICY_PATH', schema: AbsolutePath, default: '/etc/gsm/policy.json' },
+  logLevel: { env: 'GSM_LOG_LEVEL', schema: LogLevel, default: 'info' },
+} as const;
+
 /** The supervisor's settings (ADR 0002 sections 6 and 7); non-secret values come from the unit. */
 const supervisorSpec = {
   ...permittedDirectories,
-  stateDir: { env: 'GSM_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-supervisor' },
+  ...sharedSpec,
   socketPath: socketPathField('GSM_SOCKET_PATH', '/run/gsm/supervisor.sock'),
   /** The group that may connect to the socket: a name from the group file or a numeric ID (ADR 0002 section 7). */
   socketGroup: {
@@ -32,9 +40,6 @@ const supervisorSpec = {
     default: 'gsm-ipc',
     validate: checkGroupId,
   },
-  /** The root-owned policy file: runtimes, allowed environment names and caps (#137). */
-  policyPath: { env: 'GSM_POLICY_PATH', schema: AbsolutePath, default: '/etc/gsm/policy.json' },
-  logLevel: { env: 'GSM_LOG_LEVEL', schema: LogLevel, default: 'info' },
 } as const;
 
 /** The supervisor's validated configuration. */
