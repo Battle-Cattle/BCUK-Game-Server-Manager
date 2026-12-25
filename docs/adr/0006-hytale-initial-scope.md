@@ -28,11 +28,12 @@ This ADR chooses Hytale's values for the contract in ADR 0005, so that #48 to #5
 ## 3. H1 to H3: authentication, download, updates
 
 - **Device login** is an ADR 0005 `await-actor` step: interactive only, by a person with `administer`, audited, never by an API token, schedule or the bot. Only the person who started it sees the code and URL, and both are redacted from the persisted log and the live stream. It expires after 900 seconds. `--auth-mode offline` is never used.
+- **Delivery to the server:** after the person starts the step, the manager writes the registered command `/auth login device` to the running server's stdin (ADR 0005 `console.sendRegistered`). This depends on the server reading piped stdin, which is untested (section 9). Without another verified path, a failed test means the server cannot be authenticated, and this ADR is revisited.
 - **Unattended authentication** stays unsupported until the owner has read the provider guide and allows it by a dated note here.
 - **Licence limit:** unverified (sources say 100 or 500). The manager enforces neither.
 - **Download:** the downloader is a registered tool and runs as a registered job (ADR 0005 section 7). Its host list is exact and set by #49 from what the tool actually contacts. No published hash is recorded, so the `unverified` flag and the pinned digest apply. This does not prove the first download is genuine. Bootstrap from `HytaleServer.jar` is not used.
 - **Updates:** `Update.AutoApplyMode=Disabled` is written at install and is manager-owned. `HYTALE_DISABLE_UPDATES` is also set in the launch environment. An update is downloaded by a job into a staging directory and applied by the `copy-staged-files` pre-start action on an explicit intent (ADR 0002 section 9).
-- **Console:** `/update` and `/auth` typed on the console are refused (ADR 0005 section 5). A command typed in game by an operator cannot be blocked this way; #51 tests whether the two settings above stop it.
+- **Console:** `/update` and `/auth` typed on the console by a person are refused (the manager's own registered login command is not) (ADR 0005 section 5). A command typed in game by an operator cannot be blocked this way; #51 tests whether the two settings above stop it.
 - **Exit code `8`** is still declared as an expected restart.
 
 ## 4. H4 and H5: launch
@@ -40,6 +41,7 @@ This ADR chooses Hytale's values for the contract in ADR 0005, so that #48 to #5
 - `executable`: a Java 25 runtime the manager chose.
 - `workingDirectory`: the install's `Server/` directory.
 - JVM arguments, closed set: `-Xms`, `-Xmx`, `-XX:AOTCache=HytaleServer.aot`.
+- Then, always: `-jar HytaleServer.jar`.
 - Server arguments, closed set: `--assets ../Assets.zip`, `--bind`, `--disable-sentry`.
 - Never passed: `--accept-early-plugins`, `--allow-op`, `--auth-mode offline`, and the `--backup` flags.
 - `jvm.options` is not read at launch. On import, each line must be in the closed set or it is shown and dropped.
@@ -71,7 +73,7 @@ Stop strategy `none` (ADR 0002 section 8): `stop` is refused with the reason, an
 
 - One UDP port per instance, default 5520, `exposure: public`, always passed with `--bind`.
 - The owner reports no firewall, so every port the server or a plugin opens is reachable from the internet. Anything not meant to be public must bind loopback.
-- **Memory:** a start is refused if the declared limits of the running servers plus this one exceed the group ceiling. This rule is game-neutral and belongs to the shared foundation, not the Hytale adapter.
+- **Memory:** a start is refused if the declared limits of the running and starting servers plus this one exceed the group ceiling. The check and the reservation are one serialised step, so two starts cannot both pass, and a failed start releases its reservation once its processes are gone. This rule is game-neutral and belongs to the shared foundation, not the Hytale adapter.
 
 ## 9. Capabilities, provisional until verified
 
@@ -79,11 +81,12 @@ A test flips a row by a dated note, not by rewriting this ADR.
 
 | Capability | State at first | What flips it | Issue |
 |---|---|---|---|
-| Install, manual update | Supported with the `unverified` download flag | A hash source removes the flag | #49 |
-| Console read | Supported | | #51 |
+| Install, manual update | Unavailable (not verified) | A real install and a real update succeed. Downloads keep the `unverified` flag until there is a hash source | #49 |
+| Console read | Unavailable (not verified) | A real server's output reaches the console stream | #51 |
+| Device login (server) | Unavailable (not verified) | `/auth login device` written to stdin completes a login | #49, #51 |
 | Console send | Unavailable (not verified) | Piped stdin works without a terminal | #51 |
 | Graceful stop | Unavailable (not verified), strategy `none` | A tested command or signal saves and exits cleanly | #51 |
-| Stopped backup | Supported, level `unverified` | A verified graceful stop allows `consistent` | #53 |
+| Stopped backup | Unavailable (not verified), later level `unverified` | A copy of a real stopped server restores and starts. A verified graceful stop allows `consistent` | #53 |
 | Live backup | Unsupported | A tested consistent method | #53 |
 | Player count | Unavailable | A source with a verified age bound, bound to loopback | #52 |
 | Player list, player management | Unavailable (not verified) | Tests on a real server | #52 |
@@ -97,7 +100,11 @@ Real-server tests need a game licence.
 | Open item | Test | Issue |
 |---|---|---|
 | Readiness | Find a reliable log line, or use the UDP `port-listening` signal | #51 |
-| Device login | The code and URL appear in no log, stream or other person's view | #49 |
+| Install and update | Install, then update to a newer version, on a real server | #49 |
+| Console output | A real server's lines reach the stream | #51 |
+| Stopped copy | Restore it and start the server | #53 |
+| Login delivery | The registered command on stdin completes a login | #49, #51 |
+| Device login secrecy | The code and URL appear in no log, stream or other person's view | #49 |
 | Updater off | No download, staging or exit `8` with both settings on, including `/update` typed in game | #51 |
 | Staged update | A downloaded update is applied only on intent; a failed copy leaves the server stopped | #49 |
 | stdin | Commands work; record behaviour on end-of-file and holder death | #51 |
@@ -108,4 +115,4 @@ Real-server tests need a game licence.
 
 ## 11. Consequences
 
-Phase 4 can start without reading the provider guide or settling the unknowns. The first release of Hytale support cannot stop a server gracefully or shut it down when idle, and every backup is `unverified`. Each server install needs a person for the device login.
+Phase 4 can start without reading the provider guide or settling the unknowns. Each capability is reported as unavailable until its test passes. The first release of Hytale support cannot stop a server gracefully or shut it down when idle, and every backup is `unverified`. Each server install needs a person for the device login.
