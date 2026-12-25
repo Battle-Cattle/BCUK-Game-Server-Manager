@@ -42,7 +42,7 @@ describe('recording a run', () => {
       },
     };
   };
-  const run = (ms: number, record: Parameters<typeof runGame>[1]): ReturnType<typeof runGame> => runGame(launch(ms), record, createLogger('test', 'info'));
+  const run = (ms: number, record: Parameters<typeof runGame>[1], log = createLogger('test', 'info')): ReturnType<typeof runGame> => runGame(launch(ms), record, log);
 
   it.each(['game', 'exit'] as const)('tries again when the %s cannot be written', async (field) => {
     expect(await run(1000, flaky(field, 1))).toMatchObject({ exit: { code: 8 }, recorded: true });
@@ -51,8 +51,11 @@ describe('recording a run', () => {
 
   it('tries again while a running game cannot be identified, and says so', async () => {
     vi.mocked(proc.identifyOwnProcess).mockReturnValueOnce(undefined).mockReturnValueOnce(undefined);
-    await run(2000, flaky('game', 0));
+    const log = createLogger('test', 'info');
+    const warn = vi.spyOn(log, 'warn');
+    await run(2000, flaky('game', 0), log);
     expect(written[0]).toHaveProperty('game');
+    expect(warn).toHaveBeenCalledWith({ pid: expect.any(Number) as number }, 'the game cannot be identified yet');
   }, 20_000);
 
   it('stops trying for the game once it has ended', async () => {

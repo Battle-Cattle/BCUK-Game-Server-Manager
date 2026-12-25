@@ -13,7 +13,8 @@ const Timestamp = Type.String({ minLength: 1, maxLength: 40 });
 const Hash = Type.String({ pattern: '^[0-9a-f]{64}$' });
 /** One command-line argument as the holder reads it back. */
 const Argument = Type.String({ maxLength: 4096 });
-const Argv = Type.Array(Argument, { minItems: 1, maxItems: 257 });
+/** The 256 arguments of a launch and the executable, plus what a script's `#!` line puts before them. */
+const Argv = Type.Array(Argument, { minItems: 1, maxItems: 259 });
 
 /** `start/<id>.json`: written by the supervisor before it starts the unit, read by the holder, which gets only the ID. */
 const StartRequestSchema = Type.Object(

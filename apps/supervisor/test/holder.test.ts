@@ -7,6 +7,7 @@ import { definitionHash, parseHolderRecord, type HolderRecord } from '@gsm/contr
 import type { Registration } from '@gsm/contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '../src/holder/main.ts';
+import { openRunLog } from '../src/holder/record.ts';
 
 const uid = process.getuid?.() ?? 0;
 const FIRST = '11111111-1111-4111-8111-111111111111';
@@ -29,7 +30,7 @@ describe('gsm-holder', () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-holder-')));
     install = join(dir, 'install');
     for (const name of ['install', 'state/launch', 'state/start', 'game']) mkdirSync(join(dir, name), { recursive: true });
-    writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes: { node: process.execPath, gone: join(dir, 'gone') }, environment: ['VALUE'] }), { mode: 0o600 });
+    writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes: { node: process.execPath, gone: join(dir, 'gone'), script: join(dir, 'launcher') }, environment: ['VALUE'] }), { mode: 0o600 });
     env = { GSM_STATE_DIR: join(dir, 'state'), GSM_GAME_STATE_DIR: join(dir, 'game'), GSM_POLICY_PATH: join(dir, 'policy.json'), INVOCATION_ID: 'run-1' };
     output = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => output.push(String(chunk)) > 0);
@@ -149,6 +150,26 @@ describe('gsm-holder', () => {
     expect(output.join('')).toContain(reason);
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
     expect(existsSync(join(dir, 'game/runs'))).toBe(false);
+  });
+
+  it('writes a readable record for a script runtime with as many arguments as a launch may have', async () => {
+    writeFileSync(join(dir, 'launcher'), `#!${process.execPath} --no-warnings\nsetTimeout(() => process.exit(0), 300);\n`, { mode: 0o700 });
+    handOver(registration({ executable: 'script', arguments: Array.from({ length: 256 }, () => 'a') }));
+    expect(await hold()).toBe(0);
+    expect(record().game?.argv).toHaveLength(259);
+    expect(record().exit).toMatchObject({ code: 0 });
+  });
+
+  it('drops an identity that could not be read back, and keeps the record readable for the exit', async () => {
+    handOver(registration());
+    const start = { schemaVersion: 1, serverId: 'alpha', startId: FIRST, definitionHash: 'a'.repeat(64), applyUpdate: false } as const;
+    const directory = { path: install, device: '1', inode: '2' };
+    const log = await openRunLog(join(dir, 'game'), { ...start, directories: { install: directory, data: directory, working: directory } }, undefined);
+    const game = { pid: 11, startTicks: '1', executable: { device: '1', inode: '2' }, argv: ['x'.repeat(4097)] };
+    await expect(log.add({ game })).rejects.toThrow(RangeError);
+    await log.add({ exit: { at: '2026-12-25T00:00:00.000Z', code: 8 } });
+    expect(record()).not.toHaveProperty('game');
+    expect(record().exit).toMatchObject({ code: 8 });
   });
 
   it('keeps holding the game, and says so, when the record can no longer be updated', async () => {

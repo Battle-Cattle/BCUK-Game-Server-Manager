@@ -60,6 +60,9 @@ export function identifyOwnProcess(pid: number, procRoot = '/proc'): OwnProcess 
     const startTicks = startTicksOf(readFileSync(`${dir}/stat`, 'utf8'));
     const { dev, ino } = statSync(`${dir}/exe`, { bigint: true });
     const argv = readFileSync(`${dir}/cmdline`, 'utf8').split('\0').slice(0, -1);
+    // An `exec` between the two reads would pair one program's file with another's command line.
+    const after = statSync(`${dir}/exe`, { bigint: true });
+    if (after.dev !== dev || after.ino !== ino) return undefined;
     if (startTicks === undefined || argv.length === 0) return undefined;
     return { pid, startTicks, executable: { device: String(dev), inode: String(ino) }, argv };
   } catch {

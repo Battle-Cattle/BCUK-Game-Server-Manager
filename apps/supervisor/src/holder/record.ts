@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { RECORD_VERSION, type HolderRecord, type StartRequest } from '@gsm/contract/launch';
+import { parseHolderRecord, RECORD_VERSION, type HolderRecord, type StartRequest } from '@gsm/contract/launch';
 import { identifyOwnProcess, readBootId } from '../identity/proc.ts';
 import { createFileAtomically, ensureDirectory, writeFileAtomically } from '../store/files.ts';
 
@@ -12,6 +12,8 @@ export interface RunLog {
   /**
    * Replaces the record with these fields added.
    * @param change - What is now known.
+   * @throws {Error} When it cannot be written, or would leave a record that cannot be read back; such a
+   *   change is dropped, so it does not take what is added later with it.
    */
   add(change: Partial<HolderRecord>): Promise<void>;
 }
@@ -57,8 +59,12 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   await createFileAtomically(path, JSON.stringify(record), RECORD_MODE);
   return {
     add: async (change) => {
-      record = { ...record, ...change };
-      await writeFileAtomically(path, JSON.stringify(record), RECORD_MODE);
+      const next = { ...record, ...change };
+      const text = JSON.stringify(next);
+      if (parseHolderRecord(serverId, text).kind !== 'ok') throw new RangeError('the run record could not be read back');
+      // Kept even if the write fails, so the next write carries it.
+      record = next;
+      await writeFileAtomically(path, text, RECORD_MODE);
     },
   };
 }
