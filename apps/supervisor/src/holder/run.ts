@@ -8,8 +8,8 @@ import type { RunLog } from './record.ts';
 
 type Exit = NonNullable<HolderRecord['exit']>;
 
-/** A checked start whose working directory is held open. */
-export type OpenedLaunch = CheckedLaunch & { readonly cwd: string };
+/** What running a game needs: how to run it, and its working directory, held open. */
+export type OpenedLaunch = Pick<CheckedLaunch, 'spec'> & { readonly cwd: string };
 
 /** The waits between the first tries at recording something, after which the holder goes on at the last one. */
 const RETRY_MS = [100, 500, 2000];

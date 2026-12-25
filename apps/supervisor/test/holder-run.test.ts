@@ -15,7 +15,6 @@ vi.mock('../src/identity/proc.ts', async (original) => {
 
 // A game that runs for the time given, then exits 8.
 const launch = (ms: number): OpenedLaunch => ({
-  start: {} as OpenedLaunch['start'],
   spec: { executable: process.execPath, args: ['-e', `setTimeout(() => process.exit(8), ${String(ms)})`], environment: {}, workingDirectory: '.', shell: false },
   cwd: tmpdir(),
 });
