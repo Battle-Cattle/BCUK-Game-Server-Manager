@@ -164,6 +164,11 @@ describe('gsm-holder', () => {
     ['the definition is not the one the start asks for', () => { handOver(registration(), FIRST, 'a'.repeat(64)); }],
     ['the executable is not a registered runtime', () => { handOver(registration({ executable: 'java' })); }],
     ['the pre-start action is not supported', () => { handOver(registration({ preStart: { kind: 'copy-staged-files', from: 'a', to: 'b' } })); }],
+    ['applying an update is not supported', () => {
+      handOver(registration());
+      const path = join(dir, 'state/start/alpha.json');
+      writeFileSync(path, JSON.stringify({ ...(JSON.parse(readFileSync(path, 'utf8')) as object), applyUpdate: true }));
+    }],
   ])('runs and records nothing when %s', async (reason, arrange) => {
     arrange();
     expect(await hold()).toBe(65);

@@ -67,7 +67,8 @@ export async function checkLaunch(stateDir: string, serverId: string, policy: Po
   if (computed !== start.definitionHash || computed !== launch.definitionHash) throw new LaunchRefused('the definition is not the one the start asks for');
   const result = spawnSpec(registration, policy);
   if (!result.ok) throw new LaunchRefused(result.reason);
-  // The copy action comes with #49; running without it would start on the old files.
+  // The copy action comes with #49; running without it would start on the old files, asked for or not.
+  if (start.applyUpdate) throw new LaunchRefused('applying an update is not supported');
   if (registration.definition.preStart.kind !== 'none') throw new LaunchRefused('the pre-start action is not supported');
   return { start, spec: result.spec, cwd: join(registration.directories.install, result.spec.workingDirectory) };
 }
