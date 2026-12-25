@@ -73,7 +73,7 @@ Stop strategy `none` (ADR 0002 section 8): `stop` is refused with the reason, an
 
 - One UDP port per instance, default 5520, `exposure: public`, always passed with `--bind`.
 - The owner reports no firewall, so every port the server or a plugin opens is reachable from the internet. Anything not meant to be public must bind loopback.
-- **Memory:** a start is refused if the declared limits of every server with a live process (starting, running, stopping or any other state) plus this one exceed the group ceiling. The check and the reservation are one serialised step, so two starts cannot both pass. A reservation is released only when the server's processes have exited, including after a failed start. This rule is game-neutral and belongs to the shared foundation, not the Hytale adapter.
+- **Memory:** a start is refused if the outstanding reservations plus this one's declared limit exceed the group ceiling. A server holds a reservation from the moment its start is admitted, before any unit is launched, until its start is abandoned without launching or its processes have all exited. That covers pending, starting, running and stopping servers, and any other with a live process. The check and the new reservation are one serialised step, so two starts cannot both pass. This rule is game-neutral and belongs to the shared foundation, not the Hytale adapter.
 
 ## 9. Capabilities, provisional until verified
 
