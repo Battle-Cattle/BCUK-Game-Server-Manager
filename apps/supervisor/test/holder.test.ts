@@ -255,9 +255,14 @@ describe('gsm-holder', () => {
     handOver(registration({ workingDirectory: 'world', arguments: ['-e', look, '--', install] }));
     rename((directories) => { directories.working = identity(join(install, 'world')); });
     const ending = hold();
-    await vi.waitFor(() => { expect(existsSync(join(install, 'world/given.json'))).toBe(true); }, { timeout: 5000 });
-    expect(held().sort()).toEqual([install, install, join(install, 'world')]);
-    writeFileSync(join(install, 'world/release'), '');
+    try {
+      await vi.waitFor(() => { expect(existsSync(join(install, 'world/given.json'))).toBe(true); }, { timeout: 5000 });
+      expect(held().sort()).toEqual([install, install, join(install, 'world')]);
+    } finally {
+      // Also after a failure, so that no game outlives its test.
+      writeFileSync(join(install, 'world/release'), '');
+      await ending;
+    }
     expect(await ending).toBe(0);
     expect(JSON.parse(readFileSync(join(install, 'world/given.json'), 'utf8'))).toEqual([]);
     expect(held()).toEqual([]);
