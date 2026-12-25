@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { HolderRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
@@ -99,7 +100,8 @@ export async function runGame(launch: CheckedLaunch, record: RunLog, log: Logger
   const child = spawn(executable, args, { cwd: launch.cwd, env: { ...environment }, shell, stdio: ['pipe', 'ignore', 'ignore'] });
   const ended = ending(child);
   // A game that exits closes its input; that is not the holder's failure.
-  child.stdin.on('error', () => undefined);
+  // There is no pipe at all when the spawn failed for want of descriptors, whatever the type says.
+  (child.stdin as Writable | undefined)?.on('error', () => undefined);
   // Its first try runs now, without yielding: once the child is reaped there is nothing to read.
   await recordGame(child, ended, record, log);
   const exit = await ended;

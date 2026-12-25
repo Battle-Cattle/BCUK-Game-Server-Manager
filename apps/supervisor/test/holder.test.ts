@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import type * as ChildProcessModule from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,6 +179,25 @@ describe('gsm-holder', () => {
     expect(await hold()).toBe(0);
     expect(record().game?.argv).toHaveLength(259);
     expect(record().exit).toMatchObject({ code: 0 });
+  });
+
+  it('records a script whose interpreter is a script', async () => {
+    writeFileSync(join(dir, 'inner'), `#!${process.execPath} --no-warnings\nsetTimeout(() => process.exit(0), 300);\n`, { mode: 0o700 });
+    writeFileSync(join(dir, 'launcher'), `#!${join(dir, 'inner')} --option\n`, { mode: 0o700 });
+    handOver(registration({ executable: 'script', arguments: Array.from({ length: 256 }, () => 'a') }));
+    expect(await hold()).toBe(0);
+    expect(record().game?.argv).toHaveLength(261);
+  });
+
+  it('reports a game that cannot be started when not even its input pipe could be made', async () => {
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      const child = new EventEmitter();
+      process.nextTick(() => child.emit('error', new Error('EMFILE')));
+      return child as unknown as ReturnType<typeof spawn>;
+    });
+    handOver(registration());
+    expect(await hold()).toBe(69);
+    expect(record()).not.toHaveProperty('exit');
   });
 
   it('drops an identity that could not be read back, and keeps the record readable for the exit', async () => {
