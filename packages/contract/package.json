@@ -28,6 +28,6 @@
   },
   "dependencies": {
     "pino": "^10.4.0",
-    "typebox": "^1.4.10"
+    "typebox": "^1.4.12"
   }
 }
