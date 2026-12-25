@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, readdir, rename, rmdir, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, link, mkdir, open, readdir, rename, rmdir, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 /** The largest stored file that is read: far above what a request body of 64 KiB can produce. */
@@ -84,14 +84,13 @@ async function removeLeftovers(path: string): Promise<void> {
 }
 
 /**
- * Replaces a file so that a reader, or a restart after a power cut, finds the old contents or the new
- * ones whole: a temporary file is written and synced, renamed over the target, and the directory synced.
+ * Writes and syncs a temporary file beside the target, has it put in place, and syncs the directory.
  * @param path - The file.
  * @param text - The new contents.
  * @param mode - The file's mode, whatever the process's umask is.
- * @param renamed - Called once the new contents are in place, before the directory sync that can still fail.
+ * @param publish - Puts the temporary file in place as the target.
  */
-export async function writeFileAtomically(path: string, text: string, mode: number, renamed?: () => void): Promise<void> {
+async function publishFile(path: string, text: string, mode: number, publish: (temporary: string) => Promise<void>): Promise<void> {
   await removeLeftovers(path);
   const temporary = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temporary, 'wx', mode);
@@ -103,14 +102,44 @@ export async function writeFileAtomically(path: string, text: string, mode: numb
     } finally {
       await handle.close();
     }
-    await rename(temporary, path);
-    renamed?.();
+    await publish(temporary);
   } catch (error) {
     // Best effort: a leftover temporary file is never read, and the first failure is the one to report.
     await unlink(temporary).catch(() => undefined);
     throw error;
   }
   await syncDirectory(dirname(path));
+}
+
+/**
+ * Replaces a file so that a reader, or a restart after a power cut, finds the old contents or the new
+ * ones whole: a temporary file is written and synced, renamed over the target, and the directory synced.
+ * @param path - The file.
+ * @param text - The new contents.
+ * @param mode - The file's mode, whatever the process's umask is.
+ * @param renamed - Called once the new contents are in place, before the directory sync that can still fail.
+ */
+export async function writeFileAtomically(path: string, text: string, mode: number, renamed?: () => void): Promise<void> {
+  await publishFile(path, text, mode, async (temporary) => {
+    await rename(temporary, path);
+    renamed?.();
+  });
+}
+
+/**
+ * Creates a file that must not exist yet, whole or not at all: the temporary file is linked to the
+ * target's name, which fails rather than replace what is there.
+ * @param path - The file.
+ * @param text - Its contents.
+ * @param mode - The file's mode, whatever the process's umask is.
+ * @throws {Error} With code `EEXIST` when there is already something at the path.
+ */
+export async function createFileAtomically(path: string, text: string, mode: number): Promise<void> {
+  await publishFile(path, text, mode, async (temporary) => {
+    await link(temporary, path);
+    // The file is in place; a temporary name that stays behind is never read.
+    await unlink(temporary).catch(() => undefined);
+  });
 }
 
 /**

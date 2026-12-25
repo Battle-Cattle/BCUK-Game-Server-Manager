@@ -8,7 +8,7 @@
 // install script runs.
 // Usage: node scripts/package-release.mjs <supervisor|api>
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -71,6 +71,13 @@ mkdirSync(out, { recursive: true });
 cpSync(join(appDir, 'dist'), join(out, 'dist'), { recursive: true });
 // SQL migrations are read at run time from `migrations/` beside `dist/` (the API's database, #18).
 if (existsSync(join(appDir, 'migrations'))) cpSync(join(appDir, 'migrations'), join(out, 'migrations'), { recursive: true });
+// The command a game unit runs (ADR 0002 section 4). `exec` keeps the unit's main PID on the holder.
+if (app === 'supervisor') {
+  const holder = join(out, 'bin', 'gsm-holder');
+  mkdirSync(join(out, 'bin'));
+  writeFileSync(holder, '#!/bin/sh\nexec node "$(dirname "$(readlink -f "$0")")/../dist/holder/main.js" "$@"\n');
+  chmodSync(holder, 0o755);
+}
 for (const pkg of packages) {
   cpSync(pkg.dir, join(out, 'node_modules', relative(join(root, 'node_modules'), pkg.dir)), { recursive: true });
 }
