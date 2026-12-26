@@ -110,6 +110,66 @@ function ifPresent(operation: () => void): void {
 }
 
 /**
+ * Removes files beyond a count that the policy has since lowered.
+ * @param directory - The server's log directory.
+ * @param logFiles - How many files may stay.
+ */
+function removeSurplus(directory: string, logFiles: number): void {
+  for (const name of readdirSync(directory)) {
+    if (Number(/^console\.(\d+)\.log$/u.exec(name)?.[1] ?? 0) >= logFiles) unlinkSync(join(directory, name));
+  }
+}
+
+/**
+ * Makes room for a new `console.log`, dropping the oldest file.
+ * @param path - The path of each file, by its age.
+ * @param logFiles - How many files may exist.
+ * @throws {Error} When a file cannot be moved.
+ */
+function shift(path: (index: number) => string, logFiles: number): void {
+  if (logFiles === 1) {
+    ifPresent(() => {
+      unlinkSync(path(0));
+    });
+  }
+  for (let index = logFiles - 2; index >= 0; index -= 1) {
+    ifPresent(() => {
+      renameSync(path(index), path(index + 1));
+    });
+  }
+}
+
+/**
+ * The files of a log, written as one: `console.log` is rotated before it would pass its cap.
+ * @param path - The path of each file, by its age.
+ * @param caps - The policy's caps.
+ * @returns `write` and `close`.
+ * @throws {Error} When `console.log` cannot be opened.
+ */
+function rotatingFile(path: (index: number) => string, caps: Pick<Caps, 'logFileBytes' | 'logFiles'>): { write: (data: Buffer) => void; close: () => void } {
+  let file: Current | undefined = openCurrent(path(0));
+  const close = (): void => {
+    if (file === undefined) return;
+    const { fd } = file;
+    file = undefined;
+    closeSync(fd);
+  };
+  return {
+    close,
+    write: (data) => {
+      file ??= openCurrent(path(0));
+      if (file.size > 0 && file.size + data.length > caps.logFileBytes) {
+        close();
+        // Throws when a file cannot be moved, so the current one does not grow past its cap.
+        shift(path, caps.logFiles);
+        file = openCurrent(path(0));
+      }
+      writeAll(file, data);
+    },
+  };
+}
+
+/**
  * Opens a server's console log under `logs/<id>/`, continuing its sequence numbers.
  * @param gameStateDir - The holder's state directory, which must exist.
  * @param serverId - A valid server ID.
@@ -124,41 +184,17 @@ export async function openConsoleLog(gameStateDir: string, serverId: string, cap
   await ensureDirectory(logs, DIRECTORY_MODE);
   await ensureDirectory(directory, DIRECTORY_MODE);
   const path = (index: number): string => join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`);
-  // Files beyond a count that the policy has since lowered.
-  for (const name of readdirSync(directory)) {
-    if (Number(/^console\.(\d+)\.log$/u.exec(name)?.[1] ?? 0) >= caps.logFiles) unlinkSync(join(directory, name));
-  }
-  let file: Current | undefined = openCurrent(path(0));
+  removeSurplus(directory, caps.logFiles);
+  const file = rotatingFile(path, caps);
   let seq = (lastSeq(path(0)) ?? lastSeq(path(1)) ?? -1) + 1;
   let failing = false;
-
-  const close = (): void => {
-    if (file === undefined) return;
-    const { fd } = file;
-    file = undefined;
-    closeSync(fd);
-  };
-  // Throws when a file cannot be moved, so the current one does not grow past its cap.
-  const rotate = (): void => {
-    close();
-    if (caps.logFiles === 1) ifPresent(() => { unlinkSync(path(0)); });
-    for (let index = caps.logFiles - 2; index >= 0; index -= 1) ifPresent(() => { renameSync(path(index), path(index + 1)); });
-  };
-  const write = (data: Buffer): void => {
-    file ??= openCurrent(path(0));
-    if (file.size > 0 && file.size + data.length > caps.logFileBytes) {
-      rotate();
-      file = openCurrent(path(0));
-    }
-    writeAll(file, data);
-  };
 
   return {
     append: (text) => {
       const entry: HolderLine = { seq, at: new Date().toISOString(), text };
       seq += 1;
       try {
-        write(Buffer.from(`${JSON.stringify(entry)}\n`));
+        file.write(Buffer.from(`${JSON.stringify(entry)}\n`));
         failing = false;
       } catch (error) {
         // Once per failure, not once per line.
@@ -166,6 +202,6 @@ export async function openConsoleLog(gameStateDir: string, serverId: string, cap
         failing = true;
       }
     },
-    close,
+    close: file.close,
   };
 }
