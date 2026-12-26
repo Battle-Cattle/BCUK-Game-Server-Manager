@@ -28,7 +28,7 @@ const StartRequestSchema = Type.Object(
     startId: Uuid,
     /** The launch record the holder must find, so a changed one is not run. */
     definitionHash: Hash,
-    /** The objects the supervisor verified. The holder is to open each and refuse any other (#173); it does not yet. */
+    /** The objects the supervisor verified. The holder opens each and refuses any other. */
     directories: Type.Object({ install: directory, data: directory, working: directory }, strict),
     /** Apply staged files at this start: asked for, or following an expected-restart exit (ADR 0002 section 9). */
     applyUpdate: Type.Boolean(),

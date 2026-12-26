@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   definitionHash,
   parseLaunchRecord,
@@ -10,24 +10,13 @@ import {
   type StartRequest,
 } from '@gsm/contract/launch';
 import { readStoredFile } from '../store/files.ts';
-
-/** A start the holder will not run. The message is fixed text and never quotes a file. */
-export class LaunchRefused extends Error {
-  /**
-   * @param message - Why.
-   */
-  constructor(message: string) {
-    super(message);
-    this.name = 'LaunchRefused';
-  }
-}
+import { LaunchRefused } from './refused.ts';
 
 /** A start that passed every check. */
 export interface CheckedLaunch {
   readonly start: StartRequest;
-  /** How to run the game, with `cwd` as the absolute working directory. */
+  /** How to run the game. Its directories are opened by `holdDirectories` immediately before. */
   readonly spec: SpawnSpec;
-  readonly cwd: string;
 }
 
 /**
@@ -49,8 +38,8 @@ async function readHandedOver<T>(parse: (serverId: string, text: string) => Pars
 
 /**
  * Reads the start request and the launch record, and checks that the definition is the one the
- * supervisor expects and that the current policy still allows it (ADR 0002 D5). Nothing is changed.
- * The directories are not yet opened and compared with the request's: that is #173.
+ * supervisor expects, that the request names the definition's directories and that the current policy
+ * still allows it (ADR 0002 D5). Nothing is changed, and no directory is opened yet.
  * @param stateDir - The supervisor's state directory.
  * @param serverId - A valid server ID.
  * @param policy - The policy from the root-owned file.
@@ -70,5 +59,11 @@ export async function checkLaunch(stateDir: string, serverId: string, policy: Po
   // The copy action comes with #49; running without it would start on the old files, asked for or not.
   if (start.applyUpdate) throw new LaunchRefused('applying an update is not supported');
   if (registration.definition.preStart.kind !== 'none') throw new LaunchRefused('the pre-start action is not supported');
-  return { start, spec: result.spec, cwd: join(registration.directories.install, result.spec.workingDirectory) };
+  const { install, data } = registration.directories;
+  const named = start.directories;
+  const working = resolve(install, result.spec.workingDirectory);
+  if (named.install.path !== install || named.data.path !== data || named.working.path !== working) {
+    throw new LaunchRefused('the start does not name the registered directories');
+  }
+  return { start, spec: result.spec };
 }

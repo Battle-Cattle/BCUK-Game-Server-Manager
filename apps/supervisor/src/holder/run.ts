@@ -8,6 +8,9 @@ import type { RunLog } from './record.ts';
 
 type Exit = NonNullable<HolderRecord['exit']>;
 
+/** What running a game needs: how to run it, and its working directory, held open. */
+export type OpenedLaunch = Pick<CheckedLaunch, 'spec'> & { readonly cwd: string };
+
 /** The waits between the first tries at recording something, after which the holder goes on at the last one. */
 const RETRY_MS = [100, 500, 2000];
 const LATER_RETRY_MS = 10_000;
@@ -30,7 +33,7 @@ function inputOf(child: ChildProcess): ChildProcess['stdin'] {
  * @returns The process, or undefined when `spawn` threw, as it does for some paths; other failures come
  *   later, as its `error` event.
  */
-function startGame(launch: CheckedLaunch, log: Logger): ChildProcess | undefined {
+function startGame(launch: OpenedLaunch, log: Logger): ChildProcess | undefined {
   const { executable, args, environment, shell } = launch.spec;
   try {
     return spawn(executable, args, { cwd: launch.cwd, env: { ...environment }, shell, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -120,7 +123,7 @@ async function recordExit(record: RunLog, exit: Exit, log: Logger): Promise<bool
  * @param log - The holder's logger.
  * @returns How the game ended and whether that was recorded, or undefined when it could not be started.
  */
-export async function runGame(launch: CheckedLaunch, record: RunLog, log: Logger): Promise<{ exit: Exit; recorded: boolean } | undefined> {
+export async function runGame(launch: OpenedLaunch, record: RunLog, log: Logger): Promise<{ exit: Exit; recorded: boolean } | undefined> {
   // Node adds this to every child's environment when its own process has it (ADR 0002 D5).
   delete process.env['NODE_V8_COVERAGE'];
   const child = startGame(launch, log);

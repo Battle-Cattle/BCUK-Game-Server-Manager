@@ -51,8 +51,8 @@ async function problemWith(deps: VerifyDeps, record: StateRecord): Promise<Direc
  * Checks again, immediately before use, that a server's directories are the ones registered: the same
  * paths, the same objects, no link on the way, claimed by no other registration,
  * and no other registration unreadable (or the records unlistable) or with a directory missing from where it was recorded. It narrows but
- * cannot close the window up to the use: the holder opens each one with `O_DIRECTORY | O_NOFOLLOW` and
- * works through that handle (#24).
+ * cannot close the window up to the use: the holder opens each one without following a link and works
+ * through that handle (`holder/directories.ts`).
  * @param deps - What the check works with.
  * @param record - The server's state record, read under its lock.
  * @returns The verified paths, and nothing else.
