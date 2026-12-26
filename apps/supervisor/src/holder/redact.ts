@@ -12,13 +12,15 @@ const BARE_CONTROL = new RegExp(String.raw`(?![\t\u0007\u0018\u001A\u001B\u0090\
 
 /**
  * Terminal sequences, in their 7-bit and 8-bit forms: CSI; the string ones (OSC, DCS, SOS, PM, APC), to their
- * terminator or the end of the line; and any other escape with its intermediates, such as `ESC ( B`. BEL rings
- * without ending any but a string one. An unfinished sequence is removed too, as the next ESC drops it.
+ * terminator or the end of the line; and any other escape with its intermediates, such as `ESC ( B`. BEL ends
+ * only an OSC. An unfinished sequence is removed too, as the next ESC drops it.
  */
 const SEQUENCE = new RegExp(
   [
     String.raw`(?:\u001B\u0007*\[|\u009B)[ -?\u0007]*[@-~]?`,
-    String.raw`(?:\u001B\u0007*[\]PX^_]|[\u0090\u0098\u009D-\u009F])[^\u0007\u0018\u001A\u001B\u009C]*(?:\u0007|\u009C|\u001B\\)?`,
+    // Only OSC also ends at BEL (xterm); the other strings keep it and end at ST.
+    String.raw`(?:\u001B\u0007*\]|\u009D)[^\u0007\u0018\u001A\u001B\u009C]*(?:\u0007|\u009C|\u001B\\)?`,
+    String.raw`(?:\u001B\u0007*[PX^_]|[\u0090\u0098\u009E\u009F])[^\u0018\u001A\u001B\u009C]*(?:\u009C|\u001B\\)?`,
     String.raw`\u001B[ -/\u0007]*[0-~]?`,
   ].join('|'),
   'gu',

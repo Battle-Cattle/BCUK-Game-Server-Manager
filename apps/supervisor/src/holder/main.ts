@@ -2,11 +2,11 @@ import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { loadPolicy } from '@gsm/contract/launch';
 import { AbsolutePath, ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
-import { openConsoleLog } from './console-log.ts';
+import { prepareConsoleLog } from './console-log.ts';
 import { holdDirectories } from './directories.ts';
 import { checkLaunch } from './launch.ts';
 import { redactLine } from './redact.ts';
-import { hasRunRecord, openRunLog } from './record.ts';
+import { openRunLog } from './record.ts';
 import { LaunchRefused } from './refused.ts';
 import { runGame } from './run.ts';
 
@@ -35,17 +35,17 @@ const holderSpec = {
 async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, env: NodeJS.ProcessEnv, policyOwner: number, log: Logger): Promise<number> {
   const policy = loadPolicy(config.policyPath, policyOwner);
   const launch = await checkLaunch(config.stateDir, serverId, policy);
-  // Opening the log drops what is over the caps, which a start that runs nothing must not do.
-  if (hasRunRecord(config.gameStateDir, launch.start)) throw new Error('this start already has a run record');
   // Before the record, so a refused directory leaves none; held until the game has ended.
   const directories = await holdDirectories(launch.start.directories);
   let result: Awaited<ReturnType<typeof runGame>>;
   try {
     // Before the record, so a start whose output could not be kept leaves none.
-    const consoleLog = await openConsoleLog(config.gameStateDir, serverId, policy.caps, log);
+    const openConsoleLog = await prepareConsoleLog(config.gameStateDir, serverId);
+    // Before the game: without the record nothing is run.
+    const record = await openRunLog(config.gameStateDir, launch.start, env['INVOCATION_ID'] || undefined);
+    // After the record, as this drops what is over the caps, which a start that runs nothing must not do.
+    const consoleLog = openConsoleLog(policy.caps, log);
     try {
-      // Before the game: without the record nothing is run.
-      const record = await openRunLog(config.gameStateDir, launch.start, env['INVOCATION_ID'] || undefined);
       const { redactOutput } = launch.consoleFilter;
       // The only way from the game's output to the log, so nothing is stored unredacted.
       result = await runGame({ ...launch, cwd: directories.cwd }, record, (text) => { consoleLog.append(redactLine(text, redactOutput)); }, log);

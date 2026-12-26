@@ -157,8 +157,12 @@ describe('gsm-holder', () => {
 
   it('runs nothing when the record cannot be written', async () => {
     writeFileSync(join(dir, 'game/runs'), '');
+    // A file beyond the count, which only a start with a record may remove.
+    mkdirSync(join(dir, 'game/logs/alpha'), { recursive: true });
+    writeFileSync(join(dir, 'game/logs/alpha/console.9.log'), 'keep');
     handOver(registration());
     expect(await hold()).toBe(74);
+    expect(existsSync(join(dir, 'game/logs/alpha/console.9.log'))).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
   });
@@ -371,6 +375,7 @@ describe('gsm-holder', () => {
     expect(await hold()).toBe(0);
     expect(lines().sort()).toEqual(['Enter code: [redacted]', 'Enter code: [redacted]', 'oops SECRET-2 code: x', 'ready']);
     expect(output.join('')).not.toMatch(/SECRET-[13]/u);
+    expect(readFileSync(join(dir, 'game/logs/alpha/console.log'), 'utf8')).not.toMatch(/SECRET-[13]/u);
   });
 
   it('records the exit and stops reading when something the game started keeps its output open', async () => {

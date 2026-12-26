@@ -6,7 +6,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { parseHolderLine, type HolderLine } from '@gsm/contract/launch';
 import { createLogger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openConsoleLog } from '../src/holder/console-log.ts';
+import { prepareConsoleLog, type ConsoleLog } from '../src/holder/console-log.ts';
 import { consoleInput } from '../src/holder/input.ts';
 import { MAX_LINE, readLines } from '../src/holder/lines.ts';
 import { redactLine, REDACTED } from '../src/holder/redact.ts';
@@ -56,6 +56,8 @@ describe('output redaction', () => {
     ['to\u001B7ken\u001BP1$r\u001B\\=SECRET', `token=${REDACTED}`],
     ['to\u009B1mken\u001B[3\r1m=SECRET', `token=${REDACTED}`],
     ['before \u001B]unterminated token=SECRET', 'before '],
+    ['to\u001BP1$r\u0007X\u001B\\ken=SECRET', `token=${REDACTED}`],
+    ['to\u0090\u0007X\u009Cken=SECRET', `token=${REDACTED}`],
     ['to\u001B[3\u00071mken=SECRET', `token=${REDACTED}`],
     ['to\u001B\u0007[1mken\u001B(\u0007B=SECRET', `token=${REDACTED}`],
     ['to\u001B[3\u001B[1mken\u009B2\u009B1m=SECRET', `token=${REDACTED}`],
@@ -105,6 +107,9 @@ describe('console input', () => {
     'say hi\r',
     '/update apply --confirmx\u0008',
     'x'.repeat(MAX_LINE + 1),
+    '/auth',
+    '\u200B/update apply --confirm',
+    '/update\u200B apply --confirm',
   ])('refuses %j', (line) => {
     expect(consoleInput(stdin(), [...rules])(line)).toBe('refused');
     expect(typed).toBe('');
@@ -136,7 +141,7 @@ describe('the console log', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const open = (logFileBytes = 10_000, logFiles = 3): ReturnType<typeof openConsoleLog> => openConsoleLog(dir, 'alpha', { logFileBytes, logFiles }, logger);
+  const open = async (logFileBytes = 10_000, logFiles = 3): Promise<ConsoleLog> => (await prepareConsoleLog(dir, 'alpha'))({ logFileBytes, logFiles }, logger);
   const entries = (name = 'console.log'): HolderLine[] =>
     readFileSync(join(directory, name), 'utf8')
       .split('\n')
@@ -201,6 +206,23 @@ describe('the console log', () => {
     expect(readdirSync(directory)).toEqual(['console.log']);
     expect(entries().map((entry) => entry.seq)).toEqual([1]);
     expect(statSync(join(directory, 'console.log')).mode & 0o777).toBe(0o640);
+  });
+
+  it('finds the last number behind more broken lines than it reads at first', async () => {
+    const first = await open(1_000_000);
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.log'), `{"seq":${'x'.repeat(4000)}\n`.repeat(40), { flag: 'a' });
+    const second = await open(1_000_000);
+    second.append('two');
+    second.close();
+    expect(entries().map((entry) => entry.seq)).toEqual([0, 1]);
+  });
+
+  it('opens nothing rather than start the numbers again when the previous file cannot be read', async () => {
+    mkdirSync(directory, { recursive: true });
+    symlinkSync(join(dir, 'target'), join(directory, 'console.1.log'));
+    await expect(open()).rejects.toMatchObject({ code: 'ELOOP' });
   });
 
   it.each(['', 'half a line'])('keeps the numbers when one file is left and the current one holds %j', async (current) => {
@@ -291,6 +313,8 @@ describe('the console log', () => {
     log.append('three');
     log.close();
     expect(entries().map((entry) => entry.text)).toEqual(['one', 'three']);
+    // The part that was written is cut off again.
+    expect(readFileSync(join(directory, 'console.log'), 'utf8').split('\n')).toHaveLength(3);
   });
 
   it.each(['logs', 'logs/alpha'])('refuses a link in place of %s', async (name) => {

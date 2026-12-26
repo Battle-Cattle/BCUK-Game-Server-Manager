@@ -7,7 +7,7 @@ import { parseHolderLine } from '@gsm/contract/launch';
 const FILE_MODE = 0o640;
 /** A link is not followed and a FIFO does not block; the game runs as this user and could leave either. */
 export const SAFE = constants.O_NOFOLLOW | constants.O_NONBLOCK;
-/** Enough to hold the last whole line, which is under 25 KiB even when every character is escaped. */
+/** Read first: enough to hold the last whole line, which is under 25 KiB even when every character is escaped. */
 const TAIL_BYTES = 64 * 1024;
 
 /** The open `console.log`. */
@@ -30,22 +30,27 @@ export function tail(fd: number, size: number, most = TAIL_BYTES): Buffer {
 }
 
 /**
- * The sequence number of a file's last whole entry.
+ * The sequence number of a file's last whole entry, looking further back while the end holds none.
  * @param path - A log file.
  * @returns The number, or undefined when there is no file or no entry in it.
+ * @throws {Error} When the file is there but cannot be read, so its numbers are not started again.
  */
 export function lastSeq(path: string): number | undefined {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | SAFE);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
   try {
     const stats = fstatSync(fd);
     if (!stats.isFile()) return undefined;
-    const lines = tail(fd, stats.size).toString('utf8').split('\n');
-    return lines.map(parseHolderLine).findLast((line) => line !== undefined)?.seq;
+    for (let most = TAIL_BYTES; ; most *= 2) {
+      const lines = tail(fd, stats.size, most).toString('utf8').split('\n');
+      const last = lines.map(parseHolderLine).findLast((line) => line !== undefined);
+      if (last !== undefined || most >= stats.size) return last?.seq;
+    }
   } finally {
     closeSync(fd);
   }
@@ -89,7 +94,7 @@ export function openCurrent(path: string): Current {
  * Runs a clean-up after a failure, without letting it take the place of that failure.
  * @param cleanUp - The clean-up.
  */
-function quietly(cleanUp: () => void): void {
+export function quietly(cleanUp: () => void): void {
   try {
     cleanUp();
   } catch {

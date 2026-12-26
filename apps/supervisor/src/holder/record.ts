@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseHolderRecord, RECORD_VERSION, type HolderRecord, type StartRequest } from '@gsm/contract/launch';
 import { identifyOwnProcess, readBootId } from '../identity/proc.ts';
@@ -49,28 +48,6 @@ function storedText(record: HolderRecord, limit = MAX_FILE_BYTES): string {
 }
 
 /**
- * Where the record of a start is kept.
- * @param gameStateDir - The holder's state directory.
- * @param start - The start.
- * @returns The path.
- */
-function recordPath(gameStateDir: string, start: StartRequest): string {
-  const { serverId, startId } = start;
-  return join(gameStateDir, 'runs', serverId, `${startId}.json`);
-}
-
-/**
- * Whether a start already has its record, so can be refused before anything else is changed for it.
- * {@link openRunLog} still decides: it creates the record only if there is none.
- * @param gameStateDir - The holder's state directory.
- * @param start - The start.
- * @returns Whether there is a record.
- */
-export function hasRunRecord(gameStateDir: string, start: StartRequest): boolean {
-  return existsSync(recordPath(gameStateDir, start));
-}
-
-/**
  * Writes the record of a start, which must be its first: `runs/<id>/<startId>.json`. A later start has
  * another `startId`, so it never overwrites an earlier one, and a unit started again for the same start
  * request finds the record there and runs nothing.
@@ -96,7 +73,7 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   const runs = join(gameStateDir, 'runs');
   await ensureDirectory(runs, DIRECTORY_MODE);
   await ensureDirectory(join(runs, serverId), DIRECTORY_MODE);
-  const path = recordPath(gameStateDir, start);
+  const path = join(runs, serverId, `${startId}.json`);
   await createFileAtomically(path, storedText(record), RECORD_MODE);
   return {
     add: async (change) => {

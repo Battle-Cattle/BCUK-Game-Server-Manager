@@ -12,13 +12,13 @@ const CONTROL = /(?!\t)\p{Cc}/u;
 export type Sent = 'sent' | 'refused' | 'closed' | 'busy';
 
 /**
- * Text as it is compared: without differences in case or spacing that a game may ignore, so they cannot
- * pass a rule.
+ * Text as it is compared: without differences in case, spacing or invisible characters that a game may ignore,
+ * so they cannot pass a rule.
  * @param text - Input or a rule's text.
  * @returns The text in the compared form.
  */
 function compared(text: string): string {
-  return text.replace(/\s+/gu, ' ').trimStart().toLowerCase();
+  return text.replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trimStart().toLowerCase();
 }
 
 /**
@@ -30,7 +30,11 @@ function compared(text: string): string {
 function isRefused(line: string, rules: ConsoleFilter['refuseInput']): boolean {
   if (line.length > MAX_LINE || CONTROL.test(line)) return true;
   const typed = compared(line);
-  return rules.some(({ match, text }) => (match === 'exact' ? typed.trimEnd() === compared(text).trimEnd() : typed.startsWith(compared(text))));
+  return rules.some(({ match, text }) => {
+    const rule = compared(text);
+    // A command typed with nothing after it is refused by the rule for it with arguments.
+    return typed.trimEnd() === rule.trimEnd() || (match !== 'exact' && typed.startsWith(rule));
+  });
 }
 
 /**
