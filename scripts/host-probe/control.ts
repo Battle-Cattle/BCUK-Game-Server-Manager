@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { OTHER_UNIT, RULE_FILE, RULE_TEXT, SOCKET_DIR, SUP_USER, unitOf } from './names.ts';
 import { need, NotRun, type Note } from './report.ts';
-import { alive, destroy, eventOf, events, must, run, show, sleep, start, waitFor } from './system.ts';
+import { alive, createLog, destroy, eventOf, events, must, run, show, sleep, start, waitFor } from './system.ts';
 import { using, control, KILL, timedOutStop } from './common.ts';
 
 /**
@@ -13,6 +13,7 @@ import { using, control, KILL, timedOutStop } from './common.ts';
 async function allowed(note: Note): Promise<void> {
   const unit = unitOf('g1');
   writeFileSync('/var/lib/gsmprobe/cfg/g1.json', '{}');
+  await createLog('g1');
   // polkit picks a new rule up by itself, a moment later.
   await waitFor('the rule to let the start through', async () => (await control('start', unit)).code === 0, 15);
   await eventOf('g1', 'holder-ready');

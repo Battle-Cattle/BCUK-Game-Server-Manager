@@ -1,17 +1,16 @@
 // The host checks of ADR 0002 section 12 (#170). Run on the real host as root:
 //   sudo node scripts/host-probe/probe.ts            every check that needs no reboot, then clean up
 //   sudo node scripts/host-probe/probe.ts prepare-reboot     then reboot the host, then:
-//   sudo node scripts/host-probe/probe.ts after-reboot       the shutdown checks, then clean up
+//   sudo node scripts/host-probe/probe.ts after-reboot [--rebooted-by-itself]   the shutdown checks
 //   sudo node scripts/host-probe/probe.ts cleanup            after an interrupted run
 // See README.md beside this file.
-import { spawnSync } from 'node:child_process';
 import { release } from 'node:os';
 import { parseArgs } from 'node:util';
 import { hostChecks } from './checks.ts';
-import { DEFAULT_BASE, probeHost } from './host.ts';
-import { notRebooted, prepareReboot, REBOOT_CHECKS } from './reboot.ts';
-import { messageOf, runAll, type Host } from './report.ts';
-import { run } from './system.ts';
+import { DEFAULT_BASE, probeHost, removeAll } from './host.ts';
+import { notRebooted, prepareReboot, rebootChecks } from './reboot.ts';
+import { cleanedUp, messageOf, runAll, type Host } from './report.ts';
+import { halt, run } from './system.ts';
 
 /**
  * Writes one line of the report.
@@ -41,38 +40,48 @@ async function prepare(host: Host): Promise<boolean> {
 
 /**
  * Judges the shutdown, then removes everything. Before a reboot it changes nothing.
- * @param host - The host, set up before the reboot.
+ * @param byItself - The owner's word that the reboot needed no forced reset.
  * @returns True when nothing failed.
  */
-async function afterReboot(host: Host): Promise<boolean> {
+async function afterReboot(byItself: boolean): Promise<boolean> {
   const reason = notRebooted();
-  if (reason === undefined) return runAll(REBOOT_CHECKS, { ...host, setUp: () => Promise.resolve() }, print);
-  print(`NOT RUN: ${reason}`);
-  return false;
+  if (reason !== undefined) {
+    print(`NOT RUN: ${reason}`);
+    return false;
+  }
+  // The fixtures are the ones `prepare-reboot` left, so this run takes them over.
+  const host: Host = { setUp: () => Promise.resolve(), tearDown: removeAll };
+  cleanUpOnSignal(host);
+  return runAll(rebootChecks(byItself), host, print);
 }
 
 /**
  * Removes what an earlier run left.
- * @param host - The host.
  * @returns True when nothing is left.
  */
-async function cleanUp(host: Host): Promise<boolean> {
-  const left = await host.tearDown();
-  print(left.length === 0 ? 'Cleaned up.' : `NOT CLEANED UP:\n  ${left.join('\n  ')}`);
+async function cleanUp(): Promise<boolean> {
+  const left = await removeAll();
+  print(cleanedUp(left));
   return left.length === 0;
 }
 
 /**
- * On an interrupt, cleans up in a second process while this one is blocked, so the check that was
- * running cannot create anything more.
- * @param base - The `--base` of this run.
+ * On an interrupt, halts whatever is running and then removes what this run made.
+ * @param host - The host of this run.
  */
-function cleanUpOnSignal(base: string): void {
+function cleanUpOnSignal(host: Host): void {
+  let stopping = false;
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     process.on(signal, () => {
-      const args = [import.meta.filename, 'cleanup', '--base', base];
-      spawnSync(process.execPath, args, { stdio: 'inherit' });
-      process.exit(130);
+      if (stopping) return;
+      stopping = true;
+      print('Interrupted: cleaning up.');
+      void halt()
+        .then(() => host.tearDown())
+        .then((left) => {
+          print(cleanedUp(left));
+        })
+        .finally(() => process.exit(130));
     });
   }
 }
@@ -82,18 +91,22 @@ function cleanUpOnSignal(base: string): void {
  * @returns True when nothing failed.
  */
 async function main(): Promise<boolean> {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { base: { type: 'string', default: DEFAULT_BASE } } });
-  const host = probeHost(values.base);
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { base: { type: 'string', default: DEFAULT_BASE }, 'rebooted-by-itself': { type: 'boolean', default: false } },
+  });
   const [mode = 'run'] = positionals;
-  if (mode !== 'cleanup') cleanUpOnSignal(values.base);
   const systemd = (await run('systemctl', ['--version'])).out.split('\n')[0] ?? '';
   print(`gsm host probe, ${new Date().toISOString()}: ${systemd}, kernel ${release()}, Node ${process.version}`);
-  if (mode === 'run') return runAll(hostChecks(values.base), host, print);
-  if (mode === 'prepare-reboot') return prepare(host);
-  if (mode === 'after-reboot') return afterReboot(host);
-  if (mode === 'cleanup') return cleanUp(host);
-  print(`unknown mode ${mode}: run, prepare-reboot, after-reboot or cleanup`);
-  return false;
+  if (mode === 'after-reboot') return afterReboot(values['rebooted-by-itself']);
+  if (mode === 'cleanup') return cleanUp();
+  if (mode !== 'run' && mode !== 'prepare-reboot') {
+    print(`unknown mode ${mode}: run, prepare-reboot, after-reboot or cleanup`);
+    return false;
+  }
+  const host = probeHost(values.base);
+  cleanUpOnSignal(host);
+  return mode === 'run' ? runAll(hostChecks(values.base), host, print) : prepare(host);
 }
 
 process.exitCode = (await main()) ? 0 : 1;

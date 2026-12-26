@@ -1,7 +1,11 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { normalisedBase, probeHost } from '../scripts/host-probe/host.ts';
+import { gracefulStory } from '../scripts/host-probe/lifecycle.ts';
 import { RULE_TEXT } from '../scripts/host-probe/names.ts';
+import { reachedShutdown } from '../scripts/host-probe/reboot.ts';
 import { need, NotRun, runAll, type Check, type Host } from '../scripts/host-probe/report.ts';
+import { halt, run, sleep } from '../scripts/host-probe/system.ts';
 
 // A check that does what `run` does.
 const check = (id: string, run: () => void): Check => ({
@@ -51,6 +55,49 @@ describe('host probe runner', () => {
     const out: string[] = [];
     await expect(runAll([passes], host(undefined, ['user gsmprobe-sup']), (text) => out.push(text))).resolves.toBe(false);
     expect(out.at(-1)).toContain('NOT CLEANED UP');
+  });
+});
+
+describe('host probe safety', () => {
+  it('takes only a normalised absolute path as the base', () => {
+    expect(normalisedBase('/srv/gsmprobe')).toBe(true);
+    for (const base of ['/', 'srv/x', '/srv/new/../etc', '/srv/x/', '//srv/x']) expect(normalisedBase(base)).toBe(false);
+  });
+
+  it('removes nothing when its own set-up was refused', async () => {
+    const out: string[] = [];
+    const refused: Host = { setUp: () => Promise.reject(new Error('already exists')), tearDown: probeHost('/srv/gsmprobe').tearDown };
+    await expect(runAll([passes], refused, (text) => out.push(text))).resolves.toBe(false);
+    expect(out.at(-1)).toContain('Nothing was removed');
+  });
+
+  it('lets nothing that was under way go further once halted, after its commands have ended', async () => {
+    const reached: string[] = [];
+    void run('sleep', ['0.2']).then(() => reached.push('command'));
+    void sleep(10).then(() => reached.push('wait'));
+    await halt();
+    await expect(run('true', [])).resolves.toMatchObject({ code: 0 });
+    await sleep(50);
+    expect(reached).toEqual([]);
+  });
+});
+
+describe('host probe verdicts', () => {
+  const good = ['game-saved', 'game-exit', 'execstop-done', 'holder-sigterm'];
+
+  it('passes G8 only when the stop helper finished before any signal', () => {
+    const judge = (seen: string[]) => (): void => {
+      gracefulStory(seen);
+    };
+    expect(judge(good)).not.toThrow();
+    expect(judge(['game-saved', 'game-exit', 'holder-sigterm', 'execstop-done'])).toThrow('signalled before');
+    expect(judge(['game-saved', 'game-exit', 'holder-sigterm'])).toThrow('no execstop-done');
+  });
+
+  it('does not take a request to reboot for a shutdown', () => {
+    expect(reachedShutdown('systemd-logind: System is rebooting.\nsystemd: Shutting down.')).toBe(false);
+    expect(reachedShutdown('systemd[1]: Reached target reboot.target - System Reboot.')).toBe(true);
+    expect(reachedShutdown('systemd-journald[300]: Journal stopped')).toBe(true);
   });
 });
 

@@ -27,8 +27,21 @@ interface Result {
 export interface Host {
   /** Creates what the checks share. */
   readonly setUp: () => Promise<void>;
-  /** Removes everything, also after a partial set-up. Returns what it could not remove. */
-  readonly tearDown: () => Promise<string[]>;
+  /**
+   * Removes everything, also after a partial set-up. Returns what it could not remove, or
+   * undefined when this run made nothing, so there is nothing of its own to remove.
+   */
+  readonly tearDown: () => Promise<string[] | undefined>;
+}
+
+/**
+ * What a clean-up did, as printed.
+ * @param left - What `tearDown` returned.
+ * @returns The line.
+ */
+export function cleanedUp(left: string[] | undefined): string {
+  if (left === undefined) return 'Nothing was removed: this run had made nothing.';
+  return left.length === 0 ? 'Cleaned up.' : `NOT CLEANED UP:\n  ${left.join('\n  ')}`;
 }
 
 /**
@@ -100,8 +113,8 @@ export async function runAll(checks: readonly Check[], host: Host, print: (text:
     for (const check of checks) print(format({ id: check.id, title: check.title, status: 'NOT RUN', lines: [] }));
   } finally {
     const left = await host.tearDown();
-    ok &&= left.length === 0;
-    print(left.length === 0 ? 'Cleaned up.' : `NOT CLEANED UP:\n  ${left.join('\n  ')}`);
+    ok &&= (left?.length ?? 0) === 0;
+    print(cleanedUp(left));
   }
   return ok;
 }

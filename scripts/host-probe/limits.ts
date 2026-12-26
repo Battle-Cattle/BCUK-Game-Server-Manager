@@ -6,11 +6,10 @@ import { asSup, destroy, eventOf, events, override, show, start, waitFor } from 
 import { using, story } from './common.ts';
 
 /**
- * Starts the G4 server and sends its game one command, as the supervisor's user.
+ * Sends the G4 game one command, as the supervisor's user.
  * @param command - What the game is told to do.
  */
 async function tell(command: string): Promise<void> {
-  await start('g4', { subcgroup: true });
   const script = `require('net').connect('${SOCKET_DIR}/g4.sock', function () { this.end('${command}\\n'); })`;
   const sent = await asSup(process.execPath, '-e', script);
   need(sent.code === 0, `could not reach the console socket: ${sent.err}`);
@@ -31,8 +30,9 @@ async function oomKills(): Promise<number> {
  * @param note - The evidence.
  */
 async function sliceMemory(note: Note): Promise<void> {
-  await tell('hog-memory');
+  await start('g4', { subcgroup: true });
   const before = await oomKills();
+  await tell('hog-memory');
   await waitFor('the game to be killed for memory', async () => (await oomKills()) > before, 60);
   const allocated = events('g4').filter((entry) => entry.event === 'allocated').at(-1)?.['mb'];
   note(`memory: the game raised its own limit and was killed after ${String(allocated)} MB, under the slice's ${String(SLICE_MEMORY_MB)} MB`);
@@ -44,6 +44,7 @@ async function sliceMemory(note: Note): Promise<void> {
  * @param note - The evidence.
  */
 async function sliceTasks(note: Note): Promise<void> {
+  await start('g4', { subcgroup: true });
   await tell('hog-tasks');
   const ended = (): boolean => story('g4').some((event) => ['tasks-refused', 'tasks-unbounded', 'game-exit'].includes(event));
   await waitFor('the game to be refused another task', ended, 90);
@@ -99,8 +100,9 @@ function judge(seen: Seen, game: string, note: Note): void {
   note(`cgroup.procs: every file of the unit's tree readable and the game listed: ${String(listed)}`);
   need(seen.readable['cgroup'] === true || listed, 'STOP POINT: cgroup membership cannot be checked');
   need(matches(seen.attestation.holder) && matches(seen.attestation.game), 'the attestation does not match the running executables');
-  need(seen.facts !== undefined, "the supervisor's own /proc reader could not read the game");
-  note(`attestation matches; readProcess: ${JSON.stringify(seen.facts)}`);
+  // The reader needs /proc/<pid>/cgroup; where that is hidden, ADR 0002 allows the tree instead.
+  need(seen.facts !== undefined || seen.readable['cgroup'] !== true, "the supervisor's own /proc reader could not read the game");
+  note(`attestation matches; readProcess: ${seen.facts === undefined ? 'nothing without /proc/<pid>/cgroup: the reader needs the cgroup.procs fallback' : JSON.stringify(seen.facts)}`);
 }
 
 /**

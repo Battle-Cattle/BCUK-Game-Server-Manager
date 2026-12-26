@@ -1,7 +1,7 @@
 // What the checks do to the host, as root: run commands, control the probe's units, read their logs.
 import { execFile } from 'node:child_process';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
-import { CFG_DIR, EVENT_DIR, SUP_USER, UNIT_DIR, unitOf, type ServerConfig } from './names.ts';
+import { chmodSync, closeSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { CFG_DIR, EVENT_DIR, GAME_USER, SUP_USER, UNIT_DIR, unitOf, type ServerConfig } from './names.ts';
 import { need } from './report.ts';
 
 export interface Ran {
@@ -18,17 +18,39 @@ export interface Event {
   readonly [key: string]: unknown;
 }
 
+/** Raised by `halt`: a command or wait begun before it never returns to its caller. */
+let epoch = 0;
+/** The commands that have not ended. */
+const pending = new Set<Promise<void>>();
+
+/**
+ * Stops whatever is under way from going any further, so it cannot create anything more while the
+ * probe cleans up, and waits for the commands already running to end.
+ */
+export async function halt(): Promise<void> {
+  epoch += 1;
+  await Promise.all(pending);
+}
+
 /**
  * Runs a command without a shell.
  * @param file - The command.
  * @param args - Its arguments.
- * @returns The exit code and output; it never rejects.
+ * @returns The exit code and output; it never rejects, and never resolves if `halt` came first.
  */
 export function run(file: string, args: string[]): Promise<Ran> {
+  const begun = epoch;
   return new Promise((resolve) => {
+    let ended: () => void = () => undefined;
+    const done = new Promise<void>((settle) => {
+      ended = settle;
+    });
+    pending.add(done);
     execFile(file, args, { timeout: 120_000 }, (error, out, err) => {
+      pending.delete(done);
+      ended();
       const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
-      resolve({ code, out: out.trim(), err: err.trim() || (error?.message ?? '') });
+      if (begun === epoch) resolve({ code, out: out.trim(), err: err.trim() || (error?.message ?? '') });
     });
   });
 }
@@ -58,10 +80,15 @@ export function asSup(...command: string[]): Promise<Ran> {
 /**
  * Waits.
  * @param ms - How long.
- * @returns A promise that resolves then.
+ * @returns A promise that resolves then, unless `halt` came first.
  */
 export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  const begun = epoch;
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      if (begun === epoch) resolve();
+    }, ms);
+  });
 }
 
 /**
@@ -146,6 +173,19 @@ export async function override(id: string, ...lines: string[]): Promise<void> {
 }
 
 /**
+ * Makes a server's event log, empty and writable by the two test users only. The directory is
+ * root's, so nobody else can put a link where root is about to write.
+ * @param id - The server ID.
+ */
+export async function createLog(id: string): Promise<void> {
+  const log = `${EVENT_DIR}/${id}.jsonl`;
+  rmSync(log, { force: true });
+  closeSync(openSync(log, 'wx', 0o660));
+  await must('chown', `${GAME_USER}:${SUP_USER}`, log);
+  chmodSync(log, 0o660);
+}
+
+/**
  * Configures a server and starts its unit.
  * @param id - The server ID.
  * @param config - How its processes behave.
@@ -153,10 +193,7 @@ export async function override(id: string, ...lines: string[]): Promise<void> {
  */
 export async function start(id: string, config: ServerConfig = {}): Promise<Event> {
   writeFileSync(`${CFG_DIR}/${id}.json`, JSON.stringify(config), { mode: 0o644 });
-  // Made here so that every test user can append to it, whatever the writer's umask.
-  const log = `${EVENT_DIR}/${id}.jsonl`;
-  writeFileSync(log, '');
-  chmodSync(log, 0o666);
+  await createLog(id);
   await must('systemctl', 'start', unitOf(id));
   const ready = await eventOf(id, 'holder-ready');
   await eventOf(id, 'game-start');

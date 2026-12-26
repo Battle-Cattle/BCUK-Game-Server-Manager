@@ -38,13 +38,14 @@ export async function g5(note: Note): Promise<void> {
 }
 
 /**
- * G8 with a stop command: it ran to completion, and nothing was signalled before the game saved.
- * @param id - The server ID.
+ * G8 with a stop command: the game saved and exited and the stop helper finished, all before
+ * systemd signalled anything.
+ * @param seen - The server's events, in order.
  */
-export function gracefulStory(id: string): void {
-  const seen = story(id);
-  need(seen.includes('game-saved'), `the game did not save: ${seen.join(', ')}`);
-  need(!seen.slice(0, seen.indexOf('game-saved')).some((event) => event.endsWith('sigterm')), `signalled before the game saved: ${seen.join(', ')}`);
+export function gracefulStory(seen: readonly string[]): void {
+  for (const event of ['game-saved', 'game-exit', 'execstop-done']) need(seen.includes(event), `no ${event}: ${seen.join(', ')}`);
+  const early = seen.slice(0, seen.indexOf('execstop-done')).some((event) => event.endsWith('sigterm'));
+  need(!early, `signalled before the stop helper finished: ${seen.join(', ')}`);
 }
 
 /**
@@ -65,7 +66,7 @@ export async function g8(note: Note): Promise<void> {
     await start('g8', { strategy: 'command' });
     await must('systemctl', 'stop', unitOf('g8'));
     note(`stop command: ${story('g8').join(', ')}`);
-    gracefulStory('g8');
+    gracefulStory(story('g8'));
     await start('g8n', { strategy: 'none' });
     await must('systemctl', 'stop', unitOf('g8n'));
     note(`strategy none: ${story('g8n').join(', ')}`);
