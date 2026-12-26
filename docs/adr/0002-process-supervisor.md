@@ -241,7 +241,7 @@ Checked against `main` @ `cf6551c`. The owner ran a probe on the real host as ro
 | G6 | Not run | Sibling hiding is not wanted (section 13, choice 2) |
 | G7 | Pass | `stat`, `status`, `cgroup` and `cmdline` of a game process were readable (`/proc` has no `hidepid`), every `cgroup.procs` of the unit's tree listed, and the holder's attestation matched the running files |
 | G8 | Pass | On `systemctl stop` and at reboot, `ExecStop` ran the stop command and the game saved before any signal. With strategy `none` the helper did nothing and `SIGTERM` reached the game; a game that ignored it was left running |
-| Directory handles (added to #170 from PR #191) | Pass | The holder's own code opened the three directories through `/proc/self/fd` with `O_PATH` and the game started in the working directory by its handle |
+| Directory handles (added to #170 from PR #191) | Pass | The holder's own code opened the three directories through `/proc/self/fd` with `O_PATH` and the game started in the working directory by its handle. Opening them by path as the game user needs search permission on every parent, so this shows that too, for these paths |
 
 **What later parts must do.**
 
@@ -249,7 +249,7 @@ Checked against `main` @ `cf6551c`. The owner ran a probe on the real host as ro
 2. **#182: order.** The holder first moves itself into a sub-cgroup of its own, then enables the controllers on the unit's cgroup, then makes the game's and moves the game into it.
 3. **#177: systemd's own refusal.** A start over left-over processes fails with `Result=resources`. The supervisor's check of section 8 is still required; this is what it sees if a process appears after that check.
 4. **#26: shutdown time.** `TimeoutStopSec` runs out three times in turn for a server that obeys nothing (`ExecStop`, `SIGTERM`, the final `SIGTERM`): 45 s for a 15 s timeout at the reboot. Such a game unit can therefore hold up a reboot for about three times the unit's value, not once. That is the game unit's share only: the rest of the shutdown adds its own time.
-5. **#26: unit settings tested.** `KillMode=control-group`, `SendSIGKILL=no`, `Restart=no`, `UMask=0007`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `Delegate=yes`, a `Slice=` with `MemoryMax=`, `MemorySwapMax=0` and `TasksMax=`. The memory test also set `OOMPolicy=continue`, so that the holder outlives an out-of-memory kill; the game unit should set it.
+5. **#26: unit settings tested.** `KillMode=control-group`, `SendSIGKILL=no`, `Restart=no`, `UMask=0007`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `Delegate=yes`, a `Slice=` with `MemoryMax=`, `MemorySwapMax=0` and `TasksMax=`. The memory test also set `OOMPolicy=continue`, so that systemd does not stop the unit when the kernel OOM-kills one of its processes; the game unit should set it. It does not protect the holder from being the process chosen: in the run it was not, and if it is, section 4 applies.
 6. **#26: Node.** The host's Node is now an `nvm` install under the bot user's home (the `/usr/local/bin/node` of the [host assessment](../phase-0/host-assessment.md) is gone). The probe ran a root-owned copy. The manager's services need a system-wide Node of their own.
 7. **#26: parents of the install roots.** The directory check ran below `/srv`, through parents that root made with mode `755`. The install must keep search permission for the game user on every parent.
 

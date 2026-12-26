@@ -94,7 +94,7 @@ function cleanUpOnSignal(host: Host): void {
  */
 function refusal(): string | undefined {
   if (process.getuid?.() !== 0) return 'run it as root';
-  return takeLock(LOCK_FILE) ? undefined : `another run of the probe holds ${LOCK_FILE}`;
+  return takeLock(LOCK_FILE) === undefined ? `another run of the probe holds ${LOCK_FILE}` : undefined;
 }
 
 /**

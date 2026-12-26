@@ -1,5 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreBinaries": ["flock"],
   "workspaces": {
     ".": { "entry": ["scripts/*.mjs", "scripts/host-probe/{probe,unit}.ts", "tests/**/*.test.ts"] },
     "apps/*": { "entry": ["test/**/*.test.ts"] },

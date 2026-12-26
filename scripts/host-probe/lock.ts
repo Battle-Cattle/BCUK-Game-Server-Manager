@@ -1,40 +1,19 @@
 // One invocation at a time: two would set up, judge and tear down the same names.
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, openSync } from 'node:fs';
 
 /**
- * Whether a process exists.
- * @param pid - The process.
- * @returns False when there is none with that ID.
+ * Takes a kernel lock on a file, held until this process ends, however it ends.
+ * @param path - The lock file, in a directory only root can write. It is left in place.
+ * @returns The descriptor that holds the lock, or undefined when another holds it.
  */
-function running(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
-/**
- * Takes the lock file for this process, taking over one whose owner has gone.
- * @param path - The lock file, in a directory only root can write.
- * @returns False when another process holds it.
- */
-export function takeLock(path: string): boolean {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      writeFileSync(path, String(process.pid), { flag: 'wx' });
-      process.once('exit', () => {
-        rmSync(path, { force: true });
-      });
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const owner = Number(readFileSync(path, 'utf8'));
-      // An empty file is one being written by its owner right now.
-      if (owner === 0 || running(owner)) return false;
-      rmSync(path, { force: true });
-    }
-  }
-  return false;
+export function takeLock(path: string): number | undefined {
+  const held = openSync(path, 'a', 0o600);
+  // Node has no flock. The lock belongs to the open file, so it outlives the `flock` that takes it.
+  const { status, error } = spawnSync('flock', ['--nonblock', '3'], { stdio: ['ignore', 'ignore', 'inherit', held] });
+  if (status === 0) return held;
+  closeSync(held);
+  // 1 is flock's answer for a lock already held.
+  if (status !== 1) throw error ?? new Error(`flock failed with status ${String(status)}`);
+  return undefined;
 }

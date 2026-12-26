@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -68,15 +68,18 @@ describe('host probe safety', () => {
     for (const path of ['/tmp', '/dev/null', '/no-such-directory']) expect(rootOnly(path)).toBe(false);
   });
 
-  it('lets one run at a time hold the lock, and takes over one left by a run that has gone', () => {
+  it('lets one holder at a time take the lock, and frees it when the holder lets go', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsmprobe-'));
     const lock = join(dir, 'lock');
     try {
-      expect(takeLock(lock)).toBe(true);
-      expect(takeLock(lock)).toBe(false);
-      // Above the kernel's highest process ID.
-      writeFileSync(lock, '999999999');
-      expect(takeLock(lock)).toBe(true);
+      const held = takeLock(lock);
+      expect(held).toBeDefined();
+      expect(takeLock(lock)).toBeUndefined();
+      // The kernel does the same when a holder dies.
+      closeSync(held ?? -1);
+      const next = takeLock(lock);
+      expect(next).toBeDefined();
+      closeSync(next ?? -1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
