@@ -1,0 +1,103 @@
+import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
+import { parseHolderLine } from '@gsm/contract/launch';
+
+/** Reading and writing one console log file. */
+
+/** Readable by the supervisor's group, like the run records (ADR 0002 section 4). */
+const FILE_MODE = 0o640;
+/** A link is not followed and a FIFO does not block; the game runs as this user and could leave either. */
+export const SAFE = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+/** Enough to hold the last whole line, which is under 25 KiB even when every character is escaped. */
+const TAIL_BYTES = 64 * 1024;
+
+/** The open `console.log`. */
+export interface Current {
+  readonly fd: number;
+  size: number;
+}
+
+/**
+ * The last bytes of an open file.
+ * @param fd - The file.
+ * @param size - Its size.
+ * @param most - How many bytes at most.
+ * @returns The end of the file.
+ */
+export function tail(fd: number, size: number, most = TAIL_BYTES): Buffer {
+  const buffer = Buffer.alloc(Math.min(size, most));
+  const length = readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+  return buffer.subarray(0, length);
+}
+
+/**
+ * The sequence number of a file's last whole entry.
+ * @param path - A log file.
+ * @returns The number, or undefined when there is no file or no entry in it.
+ */
+export function lastSeq(path: string): number | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | SAFE);
+  } catch {
+    return undefined;
+  }
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) return undefined;
+    const lines = tail(fd, stats.size).toString('utf8').split('\n');
+    return lines.map(parseHolderLine).findLast((line) => line !== undefined)?.seq;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Writes all of a buffer, counting what reached the file even when the rest fails.
+ * @param file - The open log.
+ * @param data - What to write.
+ */
+export function writeAll(file: Current, data: Buffer): void {
+  for (let written = 0; written < data.length; ) {
+    const count = writeSync(file.fd, data, written);
+    written += count;
+    file.size += count;
+  }
+}
+
+/**
+ * Opens `console.log` for appending, ending a line that an earlier holder left unfinished.
+ * @param path - The file.
+ * @returns The open file.
+ * @throws {Error} When it cannot be opened or is not a regular file.
+ */
+export function openCurrent(path: string): Current {
+  const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | SAFE, FILE_MODE);
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) throw new Error('the console log is not a regular file');
+    fchmodSync(fd, FILE_MODE);
+    const file = { fd, size: stats.size };
+    if (file.size > 0 && tail(fd, file.size).at(-1) !== 0x0a) writeAll(file, Buffer.from('\n'));
+    return file;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+/**
+ * Puts new contents in place of a file in one step, so it is never seen empty or half written.
+ * @param path - The file.
+ * @param data - Its contents.
+ */
+export function replace(path: string, data: Buffer): void {
+  const temporary = `${path}.tmp`;
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | SAFE, FILE_MODE);
+  try {
+    fchmodSync(fd, FILE_MODE);
+    writeAll({ fd, size: 0 }, data);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temporary, path);
+}
