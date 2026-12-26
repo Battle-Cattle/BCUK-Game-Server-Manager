@@ -1,5 +1,5 @@
 import type * as Fs from 'node:fs';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -11,10 +11,10 @@ import { consoleInput } from '../src/holder/input.ts';
 import { MAX_LINE, readLines } from '../src/holder/lines.ts';
 import { redactLine, REDACTED } from '../src/holder/redact.ts';
 
-// The real `writeSync` and `rmSync`, watched, so a test can fail a write part of the way, or a removal.
+// The real `writeSync`, `closeSync` and `rmSync`, watched, so a test can fail a write part of the way, or its clean-up.
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof Fs>();
-  return { ...original, writeSync: vi.fn(original.writeSync), rmSync: vi.fn(original.rmSync) };
+  return { ...original, writeSync: vi.fn(original.writeSync), closeSync: vi.fn(original.closeSync), rmSync: vi.fn(original.rmSync) };
 });
 
 describe('reading output by line', () => {
@@ -229,11 +229,17 @@ describe('the console log', () => {
     expect(entries().map((entry) => entry.text)).toEqual(['one']);
   });
 
-  it('reports the failed write when the temporary file cannot be removed either', async () => {
+  it('reports the failed write when the temporary file cannot be closed or removed either', async () => {
     const error = vi.spyOn(logger, 'error');
     const log = await open(120, 1);
     log.append('one');
     const failed = new Error('ENOSPC');
+    const { closeSync: close } = await vi.importActual<typeof Fs>('node:fs');
+    // The first close is of the full console.log, the second of the temporary file.
+    vi.mocked(closeSync).mockImplementationOnce(close).mockImplementationOnce((fd) => {
+      close(fd);
+      throw new Error('EIO');
+    });
     vi.mocked(writeSync).mockImplementationOnce(() => {
       throw failed;
     });

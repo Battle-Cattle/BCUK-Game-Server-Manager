@@ -86,6 +86,18 @@ export function openCurrent(path: string): Current {
 }
 
 /**
+ * Runs a clean-up after a failure, without letting it take the place of that failure.
+ * @param cleanUp - The clean-up.
+ */
+function quietly(cleanUp: () => void): void {
+  try {
+    cleanUp();
+  } catch {
+    // The first failure says more.
+  }
+}
+
+/**
  * Puts new contents in place of a file in one step, so it is never seen empty or half written.
  * @param path - The file.
  * @param data - Its contents.
@@ -97,17 +109,19 @@ export function replace(path: string, data: Buffer): void {
     try {
       fchmodSync(fd, FILE_MODE);
       writeAll({ fd, size: 0 }, data);
-    } finally {
-      closeSync(fd);
+    } catch (error) {
+      quietly(() => {
+        closeSync(fd);
+      });
+      throw error;
     }
+    closeSync(fd);
     renameSync(temporary, path);
   } catch (error) {
-    // Left there it would be a file beyond the count.
-    try {
+    // Left there it would be a file beyond the count; the next start removes what cannot be removed now.
+    quietly(() => {
       rmSync(temporary, { force: true });
-    } catch {
-      // The first failure says more, and the next start removes what is left.
-    }
+    });
     throw error;
   }
 }
