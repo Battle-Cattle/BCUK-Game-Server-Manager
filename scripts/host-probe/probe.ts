@@ -31,7 +31,7 @@ async function prepare(host: Host): Promise<boolean> {
     await prepareReboot();
   } catch (error) {
     print(`Not prepared: ${messageOf(error)}`);
-    await host.tearDown();
+    print(cleanedUp(await host.tearDown()));
     return false;
   }
   print('Three test servers are running. Reboot the host now (`sudo systemctl reboot`), then run `after-reboot`.');
