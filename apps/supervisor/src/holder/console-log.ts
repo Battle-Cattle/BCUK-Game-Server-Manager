@@ -117,5 +117,7 @@ export async function prepareConsoleLog(gameStateDir: string, serverId: string):
     if (!lstatSync(each).isDirectory()) throw new Error('the console log directory is not a directory');
   }
   closeSync(openCurrent(join(directory, 'console.log')).fd);
+  // The files the numbers continue from have to be readable too.
+  for (const name of ['console.log', 'console.1.log']) lastSeq(join(directory, name));
   return (caps, log) => openLog(directory, caps, log);
 }

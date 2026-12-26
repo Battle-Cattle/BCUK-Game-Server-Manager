@@ -68,9 +68,17 @@ describe('recording a run', () => {
     const late = `setTimeout(() => process.stdout.write('late'), 3500)`;
     const game = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(late)}], { stdio: 'inherit', detached: true }).unref(); process.stdout.write('bye\\n')`;
     const lines: string[] = [];
-    const slow: Parameters<typeof runGame>[1] = { add: (change) => ('game' in change ? new Promise((done) => setTimeout(done, 5000)) : Promise.resolve()) };
+    let identified = false;
+    const slow: Parameters<typeof runGame>[1] = {
+      add: (change) => {
+        if (!('game' in change)) return Promise.resolve();
+        identified = true;
+        return new Promise((done) => setTimeout(done, 5000));
+      },
+    };
     const started = launch(0);
     await runGame({ ...started, spec: { ...started.spec, args: ['-e', game] } }, slow, (line) => lines.push(line), createLogger('test', 'info'));
+    expect(identified).toBe(true);
     expect(lines).toEqual(['bye']);
   }, 20_000);
 

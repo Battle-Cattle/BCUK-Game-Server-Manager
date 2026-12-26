@@ -1,12 +1,13 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Caps } from '@gsm/contract/launch';
-import { lastSeq, replace, SAFE, tail } from './log-file.ts';
+import { type Caps, parseHolderLine } from '@gsm/contract/launch';
+import { lastEntry, lastSeq, replace, SAFE, tail } from './log-file.ts';
 
 /** Keeping a server's set of console log files within the policy's caps. */
 
 /**
- * Cuts a file that is over a cap the policy has since lowered down to its last whole lines that fit.
+ * Cuts a file that is over a cap the policy has since lowered down to its last whole lines that fit. When those
+ * hold no entry, only the last entry before them is kept, so its number is not lost.
  * @param path - A log file.
  * @param limit - The most bytes it may have.
  */
@@ -23,6 +24,10 @@ function trim(path: string, limit: number): void {
     if (stats.size + Number(unfinished) <= limit) return;
     if (unfinished) end = Buffer.concat([end, Buffer.from('\n')]).subarray(-(limit + 1));
     kept = end.subarray(end.indexOf(0x0a) + 1);
+    if (kept.toString('utf8').split('\n').every((line) => parseHolderLine(line) === undefined)) {
+      const last = lastEntry(fd, stats.size);
+      if (last !== undefined) kept = Buffer.from(`${JSON.stringify(last)}\n`);
+    }
   } finally {
     closeSync(fd);
   }

@@ -1,5 +1,5 @@
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { parseHolderLine } from '@gsm/contract/launch';
+import { type HolderLine, parseHolderLine } from '@gsm/contract/launch';
 
 /** Reading and writing one console log file. */
 
@@ -33,9 +33,9 @@ export function tail(fd: number, size: number, most = TAIL_BYTES): Buffer {
  * Reads an open file backwards, a piece at a time, so a large one is never held whole.
  * @param fd - The file.
  * @param size - Its size.
- * @returns The number of its last whole entry, or undefined when it has none.
+ * @returns Its last whole entry, or undefined when it has none.
  */
-function lastSeqBefore(fd: number, size: number): number | undefined {
+export function lastEntry(fd: number, size: number): HolderLine | undefined {
   let carried = Buffer.alloc(0);
   for (let end = size; end > 0; end -= TAIL_BYTES) {
     const data = Buffer.concat([tail(fd, end), carried]);
@@ -43,7 +43,7 @@ function lastSeqBefore(fd: number, size: number): number | undefined {
     const begins = end > TAIL_BYTES ? data.indexOf(0x0a) + 1 : 0;
     const lines = data.subarray(begins).toString('utf8').split('\n');
     const last = lines.map(parseHolderLine).findLast((line) => line !== undefined);
-    if (last !== undefined) return last.seq;
+    if (last !== undefined) return last;
     // More than a piece without a break is no entry, and is not kept.
     carried = data.subarray(0, begins > TAIL_BYTES ? 0 : begins);
   }
@@ -67,7 +67,7 @@ export function lastSeq(path: string): number | undefined {
   try {
     const stats = fstatSync(fd);
     if (!stats.isFile()) return undefined;
-    return lastSeqBefore(fd, stats.size);
+    return lastEntry(fd, stats.size)?.seq;
   } finally {
     closeSync(fd);
   }

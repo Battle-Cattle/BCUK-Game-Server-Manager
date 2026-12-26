@@ -370,6 +370,16 @@ describe('the console log', () => {
     expect([...entries('console.1.log'), ...entries()].map((entry) => [entry.seq, entry.text])).toEqual([[0, 'one'], [1, 'two']]);
   });
 
+  it.each([1, 3])('keeps the last number when a lowered cap would leave only broken lines, with %i files', async (logFiles) => {
+    const first = await open(100_000, logFiles);
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.log'), `{"seq":${'x'.repeat(4000)}\n`.repeat(17), { flag: 'a' });
+    // Closed with nothing written, as by a holder that ends before the game says anything.
+    (await open(64 * 1024, logFiles)).close();
+    expect(entries().map((entry) => [entry.seq, entry.text])).toEqual([[0, 'one']]);
+  });
+
   it.each(['logs', 'logs/alpha'])('refuses a link in place of %s', async (name) => {
     mkdirSync(join(dir, 'elsewhere/alpha'), { recursive: true });
     writeFileSync(join(dir, 'elsewhere/alpha/console.9.log'), 'keep');
