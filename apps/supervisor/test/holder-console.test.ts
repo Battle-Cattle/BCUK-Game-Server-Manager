@@ -11,10 +11,10 @@ import { consoleInput } from '../src/holder/input.ts';
 import { MAX_LINE, readLines } from '../src/holder/lines.ts';
 import { redactLine, REDACTED } from '../src/holder/redact.ts';
 
-// The real `writeSync`, watched, so a test can fail a write part of the way.
+// The real `writeSync` and `rmSync`, watched, so a test can fail a write part of the way, or a removal.
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof Fs>();
-  return { ...original, writeSync: vi.fn(original.writeSync) };
+  return { ...original, writeSync: vi.fn(original.writeSync), rmSync: vi.fn(original.rmSync) };
 });
 
 describe('reading output by line', () => {
@@ -227,6 +227,22 @@ describe('the console log', () => {
     log.close();
     expect(readdirSync(directory)).toEqual(['console.log']);
     expect(entries().map((entry) => entry.text)).toEqual(['one']);
+  });
+
+  it('reports the failed write when the temporary file cannot be removed either', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const log = await open(120, 1);
+    log.append('one');
+    const failed = new Error('ENOSPC');
+    vi.mocked(writeSync).mockImplementationOnce(() => {
+      throw failed;
+    });
+    vi.mocked(rmSync).mockImplementationOnce(() => {
+      throw new Error('EACCES');
+    });
+    log.append('x'.repeat(60));
+    log.close();
+    expect(error).toHaveBeenCalledWith({ err: failed }, 'console output cannot be logged');
   });
 
   it('cuts files over a lowered cap down to their last whole lines', async () => {

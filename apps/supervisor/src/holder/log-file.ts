@@ -103,7 +103,11 @@ export function replace(path: string, data: Buffer): void {
     renameSync(temporary, path);
   } catch (error) {
     // Left there it would be a file beyond the count.
-    rmSync(temporary, { force: true });
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // The first failure says more, and the next start removes what is left.
+    }
     throw error;
   }
 }
