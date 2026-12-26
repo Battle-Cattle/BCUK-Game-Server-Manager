@@ -40,7 +40,7 @@ describe('recording a run', () => {
       },
     };
   };
-  const run = (ms: number, record: Parameters<typeof runGame>[1], log = createLogger('test', 'info')): ReturnType<typeof runGame> => runGame(launch(ms), record, log);
+  const run = (ms: number, record: Parameters<typeof runGame>[1], log = createLogger('test', 'info')): ReturnType<typeof runGame> => runGame(launch(ms), record, () => undefined, log);
 
   it.each(['game', 'exit'] as const)('tries again when the %s cannot be written', async (field) => {
     expect(await run(1000, flaky(field, 1))).toMatchObject({ exit: { code: 8 }, recorded: true });

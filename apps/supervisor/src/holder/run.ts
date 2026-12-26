@@ -4,6 +4,7 @@ import type { HolderRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { identifyOwnProcess } from '../identity/proc.ts';
 import type { CheckedLaunch } from './launch.ts';
+import { readLines } from './lines.ts';
 import type { RunLog } from './record.ts';
 
 type Exit = NonNullable<HolderRecord['exit']>;
@@ -14,6 +15,8 @@ export type OpenedLaunch = Pick<CheckedLaunch, 'spec'> & { readonly cwd: string 
 /** The waits between the first tries at recording something, after which the holder goes on at the last one. */
 const RETRY_MS = [100, 500, 2000];
 const LATER_RETRY_MS = 10_000;
+/** How long output is still read after the game has ended: a process it left behind can hold the pipe open. */
+const DRAIN_MS = 2000;
 
 /**
  * The game's input. There is no pipe at all when the spawn failed for want of descriptors, which the type
@@ -26,8 +29,8 @@ function inputOf(child: ChildProcess): ChildProcess['stdin'] {
 }
 
 /**
- * Starts the game without a shell, with exactly the environment of the specification. Its output is
- * discarded until the console log of #174.
+ * Starts the game without a shell, with exactly the environment of the specification, and pipes for its
+ * input and output.
  * @param launch - The checked start.
  * @param log - The holder's logger.
  * @returns The process, or undefined when `spawn` threw, as it does for some paths; other failures come
@@ -36,7 +39,7 @@ function inputOf(child: ChildProcess): ChildProcess['stdin'] {
 function startGame(launch: OpenedLaunch, log: Logger): ChildProcess | undefined {
   const { executable, args, environment, shell } = launch.spec;
   try {
-    return spawn(executable, args, { cwd: launch.cwd, env: { ...environment }, shell, stdio: ['pipe', 'ignore', 'ignore'] });
+    return spawn(executable, args, { cwd: launch.cwd, env: { ...environment }, shell, stdio: ['pipe', 'pipe', 'pipe'] });
   } catch (error) {
     log.error({ err: error }, 'the game cannot be spawned');
     return undefined;
@@ -116,24 +119,43 @@ async function recordExit(record: RunLog, exit: Exit, log: Logger): Promise<bool
 }
 
 /**
- * Runs the game without a shell, with exactly the environment of the specification, and records its
- * identity and how it ended. Its input stays open; its output is discarded until the console log of #174.
+ * Waits for the rest of the output of a game that has ended, for a bounded time, then lets go of it.
+ * @param child - The process.
+ * @param read - Settles when both streams have closed.
+ */
+async function drain(child: ChildProcess, read: Promise<unknown>): Promise<void> {
+  const timer = new AbortController();
+  await Promise.race([read, sleep(DRAIN_MS, undefined, { signal: timer.signal }).catch(() => undefined)]);
+  timer.abort();
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  await read;
+}
+
+/**
+ * Runs the game without a shell, with exactly the environment of the specification, reads its output and
+ * records its identity and how it ended. Its input stays open.
  * @param launch - The checked start.
  * @param record - The record of this start, already written.
+ * @param onLine - Takes each line of the game's output; it must not throw.
  * @param log - The holder's logger.
  * @returns How the game ended and whether that was recorded, or undefined when it could not be started.
  */
-export async function runGame(launch: OpenedLaunch, record: RunLog, log: Logger): Promise<{ exit: Exit; recorded: boolean } | undefined> {
+export async function runGame(launch: OpenedLaunch, record: RunLog, onLine: (text: string) => void, log: Logger): Promise<{ exit: Exit; recorded: boolean } | undefined> {
   // Node adds this to every child's environment when its own process has it (ADR 0002 D5).
   delete process.env['NODE_V8_COVERAGE'];
   const child = startGame(launch, log);
   if (child === undefined) return undefined;
   const ended = ending(child);
+  // Read from the start, so a game that writes much is never left waiting on a full pipe.
+  const read = Promise.all([readLines(child.stdout, onLine), readLines(child.stderr, onLine)]);
   // A game that exits closes its input; that is not the holder's failure.
   inputOf(child)?.on('error', () => undefined);
   // Its first try runs now, without yielding: once the child is reaped there is nothing to read.
   await recordGame(child, ended, record, log);
   const exit = await ended;
-  if (exit === undefined) return undefined;
-  return { exit, recorded: await recordExit(record, exit, log) };
+  // Before the output is drained: the exit is what the supervisor waits for.
+  const recorded = exit !== undefined && (await recordExit(record, exit, log));
+  await drain(child, read);
+  return exit === undefined ? undefined : { exit, recorded };
 }

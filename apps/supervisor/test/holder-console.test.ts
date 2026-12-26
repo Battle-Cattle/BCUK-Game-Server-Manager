@@ -1,0 +1,206 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
+import { parseHolderLine, type HolderLine } from '@gsm/contract/launch';
+import { createLogger } from '@gsm/contract/runtime';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openConsoleLog } from '../src/holder/console-log.ts';
+import { consoleInput } from '../src/holder/input.ts';
+import { MAX_LINE, readLines } from '../src/holder/lines.ts';
+import { redactLine, REDACTED } from '../src/holder/redact.ts';
+
+describe('reading output by line', () => {
+  const read = async (chunks: (string | Buffer)[]): Promise<string[]> => {
+    const stream = new PassThrough();
+    const lines: string[] = [];
+    const done = readLines(stream, (line) => lines.push(line));
+    for (const chunk of chunks) stream.write(chunk);
+    stream.end();
+    await done;
+    return lines;
+  };
+
+  it('joins chunks, drops line endings and passes on a last line with none', async () => {
+    const euro = Buffer.from('€');
+    expect(await read(['on', 'e\r\ntwo\n\nth', euro.subarray(0, 1), euro.subarray(1)])).toEqual(['one', 'two', '', 'th€']);
+  });
+
+  it('keeps only the start of a long line and nothing of its rest', async () => {
+    expect(await read(['a'.repeat(MAX_LINE), 'rest', 'more\nnext\n'])).toEqual(['a'.repeat(MAX_LINE), 'next']);
+  });
+
+  it('has nothing to read from a process that has no output', async () => {
+    await expect(readLines(undefined, () => undefined)).resolves.toBeUndefined();
+  });
+});
+
+describe('output redaction', () => {
+  const rules = [{ afterPrefix: 'Enter code: ' }, { afterPrefix: 'token=' }];
+
+  it.each([
+    ['nothing secret', 'nothing secret'],
+    ['Enter code: ABCD-1234', `Enter code: ${REDACTED}`],
+    ['[auth] token=xyz and Enter code: AB', `[auth] token=${REDACTED}`],
+    ['Enter code: ', 'Enter code: '],
+    ['\u001B[1mEnter\u001B[0m code: \u001B[32mABCD', `Enter code: ${REDACTED}`],
+    ['\u001B]0;title\u0007tab\there\u0008', 'tab\there'],
+  ])('turns %j into %j', (line, expected) => {
+    expect(redactLine(line, rules)).toBe(expected);
+  });
+
+  it('never makes a line longer than one may be', () => {
+    const line = `token=${'x'.repeat(MAX_LINE - 6)}`;
+    expect(redactLine(`${'a'.repeat(MAX_LINE - 7)}token=s`, rules)).toHaveLength(MAX_LINE);
+    expect(redactLine(line, rules)).toBe(`token=${REDACTED}`);
+  });
+});
+
+describe('console input', () => {
+  const rules = [
+    { match: 'exact', text: '/update apply --confirm' },
+    { match: 'prefix', text: '/auth ' },
+  ] as const;
+  let typed: string;
+  const stdin = (): Writable =>
+    new Writable({
+      write: (chunk, _encoding, done) => {
+        typed += String(chunk);
+        done();
+      },
+    });
+  beforeEach(() => {
+    typed = '';
+  });
+
+  it('writes an allowed line to the game', () => {
+    const send = consoleInput(stdin(), [...rules]);
+    expect(send('say hello')).toBe('sent');
+    expect(send('/update apply')).toBe('sent');
+    expect(typed).toBe('say hello\n/update apply\n');
+  });
+
+  it.each([
+    '/update apply --confirm',
+    '  /Update   APPLY --confirm ',
+    '/auth login device',
+    '/AUTH\tstatus',
+    'say hi\n/update apply --confirm',
+    'say hi\r',
+    '/update apply --confirmx\u0008',
+    'x'.repeat(MAX_LINE + 1),
+  ])('refuses %j', (line) => {
+    expect(consoleInput(stdin(), [...rules])(line)).toBe('refused');
+    expect(typed).toBe('');
+  });
+
+  it('says when the game has no input, or is not reading it', () => {
+    expect(consoleInput(undefined, [])('a')).toBe('closed');
+    const ended = stdin();
+    ended.end();
+    expect(consoleInput(ended, [])('a')).toBe('closed');
+    const stuck = new Writable({ write: () => undefined });
+    stuck.write('x'.repeat(70_000));
+    expect(consoleInput(stuck, [])('a')).toBe('busy');
+  });
+});
+
+describe('the console log', () => {
+  let dir: string;
+  let directory: string;
+  const logger = createLogger('test', 'info');
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'gsm-log-'));
+    directory = join(dir, 'logs/alpha');
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const open = (logFileBytes = 10_000, logFiles = 3): ReturnType<typeof openConsoleLog> => openConsoleLog(dir, 'alpha', { logFileBytes, logFiles }, logger);
+  const entries = (name = 'console.log'): HolderLine[] =>
+    readFileSync(join(directory, name), 'utf8')
+      .split('\n')
+      .flatMap((line) => parseHolderLine(line) ?? []);
+
+  it('writes timestamped, numbered lines that the group may read', async () => {
+    const log = await open();
+    log.append('one');
+    log.append('two');
+    log.close();
+    log.close();
+    expect(entries().map(({ seq, text }) => [seq, text])).toEqual([[0, 'one'], [1, 'two']]);
+    expect(new Date(entries()[0]?.at ?? '').getTime()).not.toBeNaN();
+    expect(statSync(join(directory, 'console.log')).mode & 0o777).toBe(0o640);
+  });
+
+  it.each([1, 3])('stays within its caps with %i files', async (files) => {
+    const log = await open(300, files);
+    for (let line = 0; line < 100; line += 1) log.append(`line ${String(line)}`);
+    log.close();
+    const names = readdirSync(directory);
+    expect(names).toHaveLength(files);
+    for (const name of names) expect(statSync(join(directory, name)).size).toBeLessThanOrEqual(300);
+    expect(entries().at(-1)?.seq).toBe(99);
+  });
+
+  it('continues the numbers of an earlier run and ends a line it left unfinished', async () => {
+    const first = await open();
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.log'), '{"seq":', { flag: 'a' });
+    const second = await open();
+    second.append('two');
+    second.close();
+    expect(entries().map((entry) => entry.seq)).toEqual([0, 1]);
+  });
+
+  it('takes the numbers from the previous file when the current one is new', async () => {
+    const first = await open();
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.1.log'), readFileSync(join(directory, 'console.log')));
+    rmSync(join(directory, 'console.log'));
+    const second = await open();
+    second.append('two');
+    second.close();
+    expect(entries()[0]?.seq).toBe(1);
+  });
+
+  it('removes files beyond a lowered count', async () => {
+    mkdirSync(directory, { recursive: true });
+    for (const name of ['console.1.log', 'console.2.log', 'console.7.log']) writeFileSync(join(directory, name), '');
+    (await open(300, 2)).close();
+    expect(readdirSync(directory).sort()).toEqual(['console.1.log', 'console.log']);
+  });
+
+  it('refuses a link or a directory in place of the log', async () => {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(dir, 'target'), 'keep');
+    symlinkSync(join(dir, 'target'), join(directory, 'console.log'));
+    await expect(open()).rejects.toMatchObject({ code: 'ELOOP' });
+    expect(readFileSync(join(dir, 'target'), 'utf8')).toBe('keep');
+    rmSync(join(directory, 'console.log'));
+    mkdirSync(join(directory, 'console.log'));
+    await expect(open()).rejects.toMatchObject({ code: 'EISDIR' });
+  });
+
+  it('drops lines and says so once while it cannot rotate, then carries on', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const log = await open(120, 2);
+    log.append('one');
+    mkdirSync(join(directory, 'console.1.log/in-the-way'), { recursive: true });
+    log.append('x'.repeat(60));
+    log.append('y'.repeat(60));
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(entries().map((entry) => entry.text)).toEqual(['one']);
+    rmSync(join(directory, 'console.1.log'), { recursive: true });
+    log.append('z'.repeat(60));
+    log.close();
+    expect(entries().map((entry) => entry.seq)).toEqual([3]);
+    expect(entries('console.1.log').map((entry) => entry.seq)).toEqual([0]);
+  });
+});
