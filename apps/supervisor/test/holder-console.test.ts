@@ -1,5 +1,5 @@
 import type * as Fs from 'node:fs';
-import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -11,10 +11,11 @@ import { consoleInput } from '../src/holder/input.ts';
 import { MAX_LINE, readLines } from '../src/holder/lines.ts';
 import { redactLine, REDACTED } from '../src/holder/redact.ts';
 
-// The real `writeSync`, `closeSync` and `rmSync`, watched, so a test can fail a write part of the way, or its clean-up.
+// The real `writeSync`, `closeSync`, `ftruncateSync` and `rmSync`, watched, so a test can fail a write part of
+// the way, or its clean-up.
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof Fs>();
-  return { ...original, writeSync: vi.fn(original.writeSync), closeSync: vi.fn(original.closeSync), rmSync: vi.fn(original.rmSync) };
+  return { ...original, writeSync: vi.fn(original.writeSync), closeSync: vi.fn(original.closeSync), ftruncateSync: vi.fn(original.ftruncateSync), rmSync: vi.fn(original.rmSync) };
 });
 
 describe('reading output by line', () => {
@@ -343,6 +344,30 @@ describe('the console log', () => {
     expect(entries().map((entry) => entry.text)).toEqual(['one', 'three']);
     // The part that was written is cut off again.
     expect(readFileSync(join(directory, 'console.log'), 'utf8').split('\n')).toHaveLength(3);
+  });
+
+  it('keeps the numbers when writes stop part of the way and cannot be cut off', async () => {
+    const { writeSync: write, ftruncateSync: truncate } = await vi.importActual<typeof Fs>('node:fs');
+    const log = await open(200, 2);
+    log.append('one');
+    // Each line gets 150 bytes in and fails; the newline that ends what is left still goes through.
+    vi.mocked(writeSync).mockImplementation(((fd: number, data: Buffer, offset = 0) => {
+      if (data.length === 1) return write(fd, data, offset);
+      if (offset === 0) return write(fd, data, 0, 150);
+      throw new Error('ENOSPC');
+    }) as typeof writeSync);
+    vi.mocked(ftruncateSync).mockImplementation(() => {
+      throw new Error('EIO');
+    });
+    for (let line = 0; line < 4; line += 1) log.append('x'.repeat(200));
+    log.close();
+    vi.mocked(writeSync).mockImplementation(write);
+    vi.mocked(ftruncateSync).mockImplementation(truncate);
+    expect(statSync(join(directory, 'console.log')).size).toBe(150);
+    const second = await open(200, 2);
+    second.append('two');
+    second.close();
+    expect([...entries('console.1.log'), ...entries()].map((entry) => [entry.seq, entry.text])).toEqual([[0, 'one'], [1, 'two']]);
   });
 
   it.each(['logs', 'logs/alpha'])('refuses a link in place of %s', async (name) => {
