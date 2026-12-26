@@ -43,7 +43,7 @@ async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, e
     const openConsoleLog = await prepareConsoleLog(config.gameStateDir, serverId);
     // Before the game: without the record nothing is run.
     const record = await openRunLog(config.gameStateDir, launch.start, env['INVOCATION_ID'] || undefined);
-    // After the record, as this drops what is over the caps, which a start that runs nothing must not do.
+    // After the record, as this drops what is over the caps, which a start refused before it must not do.
     const consoleLog = openConsoleLog(policy.caps, log);
     try {
       const { redactOutput } = launch.consoleFilter;
