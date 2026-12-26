@@ -239,10 +239,9 @@ function rotatingFile(path: (index: number) => string, caps: Pick<Caps, 'logFile
 export async function openConsoleLog(gameStateDir: string, serverId: string, caps: Pick<Caps, 'logFileBytes' | 'logFiles'>, log: Logger): Promise<ConsoleLog> {
   const logs = join(gameStateDir, 'logs');
   const directory = join(logs, serverId);
-  await ensureDirectory(logs, DIRECTORY_MODE);
-  await ensureDirectory(directory, DIRECTORY_MODE);
-  // A link here would have files removed and written somewhere else.
+  // A link would have files made, removed and written somewhere else, so each level is checked before the next.
   for (const each of [logs, directory]) {
+    await ensureDirectory(each, DIRECTORY_MODE);
     if (!lstatSync(each).isDirectory()) throw new Error('the console log directory is not a directory');
   }
   const path = (index: number): string => join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`);

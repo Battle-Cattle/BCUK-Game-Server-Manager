@@ -249,6 +249,13 @@ describe('the console log', () => {
     expect(readFileSync(join(dir, 'elsewhere/alpha/console.9.log'), 'utf8')).toBe('keep');
   });
 
+  it('creates nothing through a link in place of logs', async () => {
+    mkdirSync(join(dir, 'elsewhere'));
+    symlinkSync(join(dir, 'elsewhere'), join(dir, 'logs'));
+    await expect(open()).rejects.toThrow('not a directory');
+    expect(readdirSync(join(dir, 'elsewhere'))).toEqual([]);
+  });
+
   it('refuses a link or a directory in place of the log', async () => {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(dir, 'target'), 'keep');
