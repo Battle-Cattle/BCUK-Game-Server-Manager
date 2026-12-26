@@ -137,9 +137,13 @@ function trim(path: string, limit: number): void {
   let kept: Buffer;
   try {
     const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.size <= limit) return;
+    if (!stats.isFile() || stats.size === 0) return;
     // One byte more than fits, to tell whether the cut falls between two lines.
-    const end = tail(fd, stats.size, limit + 1);
+    let end = tail(fd, stats.size, limit + 1);
+    // An unfinished line is ended when the file is next opened, so that newline has to fit too.
+    const unfinished = end.at(-1) !== 0x0a;
+    if (stats.size + Number(unfinished) <= limit) return;
+    if (unfinished) end = Buffer.concat([end, Buffer.from('\n')]).subarray(-(limit + 1));
     kept = end.subarray(end.indexOf(0x0a) + 1);
   } finally {
     closeSync(fd);

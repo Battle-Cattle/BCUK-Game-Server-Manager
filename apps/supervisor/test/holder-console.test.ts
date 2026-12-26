@@ -213,6 +213,18 @@ describe('the console log', () => {
     }
   });
 
+  it.each([0, 1, 50])('keeps an unfinished file within a lowered cap, %i bytes over it', async (over) => {
+    const first = await open();
+    for (let line = 0; line < 10; line += 1) first.append(`line ${String(line)}`);
+    first.close();
+    const path = join(directory, 'console.log');
+    writeFileSync(path, '{"seq":', { flag: 'a' });
+    const cap = statSync(path).size - over;
+    (await open(cap, 3)).close();
+    expect(statSync(path).size).toBeLessThanOrEqual(cap);
+    expect(entries().at(-1)?.seq).toBe(9);
+  });
+
   it('can still read the line after one that was only half written', async () => {
     const { writeSync: real } = await vi.importActual<typeof Fs>('node:fs');
     const log = await open();
