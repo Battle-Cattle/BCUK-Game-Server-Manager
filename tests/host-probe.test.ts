@@ -5,7 +5,7 @@ import { gracefulStory } from '../scripts/host-probe/lifecycle.ts';
 import { RULE_TEXT } from '../scripts/host-probe/names.ts';
 import { reachedShutdown } from '../scripts/host-probe/reboot.ts';
 import { need, NotRun, runAll, type Check, type Host } from '../scripts/host-probe/report.ts';
-import { halt, run, sleep } from '../scripts/host-probe/system.ts';
+import { halt, run, sleep, unlessHalted } from '../scripts/host-probe/system.ts';
 
 // A check that does what `run` does.
 const check = (id: string, run: () => void): Check => ({
@@ -75,7 +75,15 @@ describe('host probe safety', () => {
     const reached: string[] = [];
     void run('sleep', ['0.2']).then(() => reached.push('command'));
     void sleep(10).then(() => reached.push('wait'));
+    // As a socket answer arriving during the clean-up would.
+    let answer: () => void = () => undefined;
+    void unlessHalted(
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    ).then(() => reached.push('socket'));
     await halt();
+    answer();
     await expect(run('true', [])).resolves.toMatchObject({ code: 0 });
     await sleep(50);
     expect(reached).toEqual([]);

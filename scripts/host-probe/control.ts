@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { OTHER_UNIT, RULE_FILE, RULE_TEXT, SOCKET_DIR, SUP_USER, unitOf } from './names.ts';
 import { need, NotRun, type Note } from './report.ts';
-import { alive, createLog, destroy, eventOf, events, must, run, show, sleep, start, waitFor } from './system.ts';
+import { alive, createLog, destroy, eventOf, events, must, run, show, sleep, start, unlessHalted, waitFor } from './system.ts';
 import { using, control, KILL, timedOutStop } from './common.ts';
 
 /**
@@ -84,7 +84,7 @@ export async function g2(note: Note): Promise<void> {
  * @returns True when an attestation comes back.
  */
 function attests(id: string): Promise<boolean> {
-  return new Promise((resolve) => {
+  const answered = new Promise<boolean>((resolve) => {
     const socket = connect(`${SOCKET_DIR}/${id}.sock`, () => socket.write('attest\n'));
     const done = (answer: boolean): void => {
       socket.destroy();
@@ -100,6 +100,7 @@ function attests(id: string): Promise<boolean> {
       done(false);
     });
   });
+  return unlessHalted(answered);
 }
 
 /**

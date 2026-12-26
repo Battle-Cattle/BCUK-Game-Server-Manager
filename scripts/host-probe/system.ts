@@ -78,17 +78,27 @@ export function asSup(...command: string[]): Promise<Ran> {
 }
 
 /**
+ * Holds back the result of anything but a command (a timer, a socket) from a caller that `halt`
+ * has since stopped.
+ * @param work - What is awaited; it must not reject.
+ * @returns Its result, unless `halt` came first.
+ */
+export function unlessHalted<T>(work: Promise<T>): Promise<T> {
+  const begun = epoch;
+  return new Promise((resolve) => {
+    void work.then((value) => {
+      if (begun === epoch) resolve(value);
+    });
+  });
+}
+
+/**
  * Waits.
  * @param ms - How long.
  * @returns A promise that resolves then, unless `halt` came first.
  */
 export function sleep(ms: number): Promise<void> {
-  const begun = epoch;
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      if (begun === epoch) resolve();
-    }, ms);
-  });
+  return unlessHalted(new Promise((resolve) => setTimeout(resolve, ms)));
 }
 
 /**
