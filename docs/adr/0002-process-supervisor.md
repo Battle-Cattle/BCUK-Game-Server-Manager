@@ -3,6 +3,7 @@
 - **Status:** **Accepted** by the repo owner on 2026-12-08, who confirmed all four choices in section 13 as written, with no changes. The host checks in section 12 are conditions of Phase 1 (#22, #24, #26). (Proposed earlier the same day.)
 - **Post-acceptance note (2026-12-08):** after the owner's acceptance and an independent whole-design review, sections 6, 8, 9, 11, 12 and 15 were simplified and tightened: one in-flight operation record replaces separate restart, forced-stop, stop-deadline and update markers (section 6); the Hytale update mechanics are reduced to principles and left to #48, #49 and #24 (section 9); and four safety rules were added (every start needs an empty cgroup, a restored inactivity countdown is never resumed (it restarts from the full period), a forced-stop intent is never auto-cancelled, and `stale` servers are not eligible for forced termination). The four choices in section 13 are unchanged.
 - **Amended 2026-12-24 (#171, the start handoff):** the unit passes the holder only the server ID, so the supervisor writes `start/<id>.json` (`startId`, definition hash, verified directory identities, `applyUpdate`; group `gsm-game` read-only, like `launch/`) before it starts the unit. The holder evaluates the readiness signal and records when it saw it; the supervisor enforces the startup timeout. The holder's socket speaks `HOLDER_OPERATIONS` of `packages/contract`.
+- **Host checks run 2026-12-26 (#170):** G1 to G5, G7, G8 and the directory-handle check passed on the real host; no fallback was taken. Section 16 has the results and what they require of later parts.
 - **Date:** 2026-12-08
 - **Issue:** [#12](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/12) (part 4 of 8 of #1)
 - **Inputs:** [`docs/spec.md`](../spec.md) sections 5, 11, 12, 18, 21; [ADR 0001](0001-stack-and-repository-layout.md); [`host-assessment.md`](../phase-0/host-assessment.md) (live host, 2026-11-28); [`hytale-assessment.md`](../phase-0/hytale-assessment.md).
@@ -225,3 +226,40 @@ On 2026-12-08 the repo owner accepted all four of these choices as written, with
 | #33 | Console endpoints on the API that read the supervisor's `streamConsole` |
 | #61, #62 | The inactivity engine in the supervisor and its settings |
 | #69 | Release delivery for the supervisor and the units' install step; Caddy never routes to the supervisor |
+
+## 16. Host check results (2026-12-26, #170)
+
+Checked against `main` @ `cf6551c`. The owner ran a probe on the real host as root: systemd 259 (`259.9-0ubuntu0.1`), kernel `7.0.0-56-generic`, Node v24.24.0. It created its own `gsmprobe-*` users, units, slice and polkit rule, ran dummy holder and game processes in a unit with the game unit's sandbox settings of section 4, and removed everything afterwards. The shutdown parts of G3 and G8 used a real reboot. The probe is not kept in this repository.
+
+| Check | Result | Seen on the host |
+|---|---|---|
+| G1 | Pass | The supervisor's user could start, stop and kill a `…-server@<id>` unit. It was refused: stop, kill and restart of another unit, start of a server unit with a malformed ID, restart and `set-property` of a server unit, and `daemon-reload` |
+| G2 | Pass | `InvocationID` differed between two starts and was readable with `systemctl show` without root |
+| G3 | Pass | With `SendSIGKILL=no` an expired stop timeout left the unit `failed` (`Result=timeout`), its cgroup populated and the game alive; the holder still attested, and forced termination by the supervisor's user ended both. A start over left-over processes was **refused by systemd** (`Result=resources`, "Will not start SendSIGKILL=no service … while processes exist") and no second game ran. A reboot completed with a server that obeyed nothing |
+| G4 | Pass | The holder made a sub-cgroup with `memory.max` and `pids.max`. A game that raised its own limits was still held by the slice: killed for memory below the slice's 256 MB, and refused a task below its 96 |
+| G5 | Pass | A supervisor restart left the unit's `InvocationID`, holder and game unchanged, sent them no signal, and the new supervisor reconnected |
+| G6 | Not run | Sibling hiding is not wanted (section 13, choice 2) |
+| G7 | Pass | `stat`, `status`, `cgroup` and `cmdline` of a game process were readable (`/proc` has no `hidepid`), every `cgroup.procs` of the unit's tree listed, and the holder's attestation matched the running files |
+| G8 | Pass | On `systemctl stop` and at reboot, `ExecStop` ran the stop command and the game saved before any signal. With strategy `none` the helper did nothing and `SIGTERM` reached the game; a game that ignored it was left running |
+| Directory handles (added to #170 from PR #191) | Pass | The holder's own code opened the three directories through `/proc/self/fd` with `O_PATH` and the game started in the working directory by its handle |
+
+**What later parts must do.**
+
+1. **#182: sub-cgroup mode.** Under `UMask=0007` the game's sub-cgroup is created with mode `770`, which the supervisor cannot list, so the `cgroup.procs` source of G7 would not work. The holder sets its sub-cgroups to `755`. G7 passed with that change.
+2. **#182: order.** The holder first moves itself into a sub-cgroup of its own, then enables the controllers on the unit's cgroup, then makes the game's and moves the game into it.
+3. **#177: systemd's own refusal.** A start over left-over processes fails with `Result=resources`. The supervisor's check of section 8 is still required; this is what it sees if a process appears after that check.
+4. **#26: shutdown time.** `TimeoutStopSec` runs out three times in turn for a server that obeys nothing (`ExecStop`, `SIGTERM`, the final `SIGTERM`): 45 s for a 15 s timeout at the reboot. The unit's value therefore bounds a reboot at about three times itself, not once.
+5. **#26: unit settings tested.** `KillMode=control-group`, `SendSIGKILL=no`, `Restart=no`, `UMask=0007`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `Delegate=yes`, a `Slice=` with `MemoryMax=`, `MemorySwapMax=0` and `TasksMax=`. The memory test also set `OOMPolicy=continue`, so that the holder outlives an out-of-memory kill; the game unit should set it.
+6. **#26: Node.** The host's Node is now an `nvm` install under the bot user's home (the `/usr/local/bin/node` of the [host assessment](../phase-0/host-assessment.md) is gone). The probe ran a root-owned copy. The manager's services need a system-wide Node of their own.
+7. **#26: parents of the install roots.** The directory check ran below `/srv`, through parents that root made with mode `755`. The install must keep search permission for the game user on every parent.
+
+**The polkit rule that passed G1**, with the probe's names:
+
+```js
+polkit.addRule(function (action, subject) {
+  if (subject.user !== 'gsmprobe-sup' || action.id !== 'org.freedesktop.systemd1.manage-units') return polkit.Result.NOT_HANDLED;
+  var server = /^gsmprobe-server@[a-z0-9][a-z0-9-]{0,39}\.service$/.test(action.lookup('unit'));
+  var verb = ['start', 'stop', 'kill'].indexOf(action.lookup('verb')) >= 0;
+  return server && verb ? polkit.Result.YES : polkit.Result.NO;
+});
+```
