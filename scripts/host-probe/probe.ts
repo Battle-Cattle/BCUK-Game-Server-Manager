@@ -89,34 +89,42 @@ function cleanUpOnSignal(host: Host): void {
 }
 
 /**
+ * Why this invocation may not touch the host, if it may not.
+ * @returns The reason, or undefined once it holds the lock.
+ */
+function refusal(): string | undefined {
+  if (process.getuid?.() !== 0) return 'run it as root';
+  return takeLock(LOCK_FILE) ? undefined : `another run of the probe holds ${LOCK_FILE}`;
+}
+
+/**
+ * Carries out one mode.
+ * @param mode - The mode.
+ * @param byItself - The owner's word that the reboot needed no forced reset.
+ * @returns True when nothing failed.
+ */
+function dispatch(mode: string, byItself: boolean): Promise<boolean> {
+  if (mode === 'after-reboot') return afterReboot(byItself);
+  if (mode === 'cleanup') return cleanUp();
+  const host = probeHost();
+  cleanUpOnSignal(host);
+  return mode === 'run' ? runAll(hostChecks(), host, print) : prepare(host);
+}
+
+/**
  * Runs the mode the arguments ask for.
  * @returns True when nothing failed.
  */
 async function main(): Promise<boolean> {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: { 'rebooted-by-itself': { type: 'boolean', default: false } },
-  });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { 'rebooted-by-itself': { type: 'boolean', default: false } } });
   const [mode = 'run'] = positionals;
   const systemd = (await run('systemctl', ['--version'])).out.split('\n')[0] ?? '';
   print(`gsm host probe, ${new Date().toISOString()}: ${systemd}, kernel ${release()}, Node ${process.version}`);
-  if (process.getuid?.() !== 0) {
-    print('run it as root');
-    return false;
-  }
-  if (!takeLock(LOCK_FILE)) {
-    print(`another run of the probe holds ${LOCK_FILE}`);
-    return false;
-  }
-  if (mode === 'after-reboot') return afterReboot(values['rebooted-by-itself']);
-  if (mode === 'cleanup') return cleanUp();
-  if (mode !== 'run' && mode !== 'prepare-reboot') {
-    print(`unknown mode ${mode}: run, prepare-reboot, after-reboot or cleanup`);
-    return false;
-  }
-  const host = probeHost();
-  cleanUpOnSignal(host);
-  return mode === 'run' ? runAll(hostChecks(), host, print) : prepare(host);
+  const known = ['run', 'prepare-reboot', 'after-reboot', 'cleanup'].includes(mode);
+  const refused = known ? refusal() : `unknown mode ${mode}: run, prepare-reboot, after-reboot or cleanup`;
+  if (refused === undefined) return dispatch(mode, values['rebooted-by-itself']);
+  print(refused);
+  return false;
 }
 
 process.exitCode = (await main()) ? 0 : 1;
