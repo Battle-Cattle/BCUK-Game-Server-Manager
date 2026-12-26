@@ -1,5 +1,5 @@
 // Creates the probe's users, directories and units, and removes all of them again.
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, lstatSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import * as names from './names.ts';
 import { need, type Host } from './report.ts';
@@ -46,12 +46,23 @@ function installCode(): void {
 }
 
 /**
+ * Whether a path is a real directory that only root can change.
+ * @param path - It.
+ * @returns False for anything else, a symbolic link or a missing path included.
+ */
+export function rootOnly(path: string): boolean {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  return found !== undefined && found.isDirectory() && found.uid === 0 && (found.mode & 0o022) === 0;
+}
+
+/**
  * Fails, changing nothing, unless this machine can run the probe and nothing of it is there.
  */
 async function preflight(): Promise<void> {
   need(existsSync('/run/systemd/system'), 'systemd is not running here');
   need(existsSync('/sys/fs/cgroup/cgroup.controllers'), 'cgroup v2 is not mounted');
-  need(existsSync('/srv'), '/srv must exist');
+  // The data directory goes under /srv: nobody else may be able to put something in its place.
+  need(['/', '/srv'].every(rootOnly), '/ and /srv must be directories that only root can change');
   for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `${user} already exists: run \`cleanup\` first`);
   for (const path of [names.ROOT_DIR, names.BASE_DIR]) need(!existsSync(path), `${path} already exists: run \`cleanup\` first`);
 }

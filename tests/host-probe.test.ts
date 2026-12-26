@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { probeHost } from '../scripts/host-probe/host.ts';
+import { probeHost, rootOnly } from '../scripts/host-probe/host.ts';
 import { gracefulStory } from '../scripts/host-probe/lifecycle.ts';
 import { takeLock } from '../scripts/host-probe/lock.ts';
 import { RULE_TEXT } from '../scripts/host-probe/names.ts';
@@ -63,6 +63,11 @@ describe('host probe runner', () => {
 });
 
 describe('host probe safety', () => {
+  it('takes a parent directory only where only root can change it', () => {
+    expect(rootOnly('/usr')).toBe(true);
+    for (const path of ['/tmp', '/dev/null', '/no-such-directory']) expect(rootOnly(path)).toBe(false);
+  });
+
   it('lets one run at a time hold the lock, and takes over one left by a run that has gone', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsmprobe-'));
     const lock = join(dir, 'lock');
