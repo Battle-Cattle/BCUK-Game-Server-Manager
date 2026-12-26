@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseHolderLine, type Caps, type HolderLine } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
@@ -33,10 +33,11 @@ interface Current {
  * The last bytes of an open file.
  * @param fd - The file.
  * @param size - Its size.
- * @returns At most `TAIL_BYTES` of its end.
+ * @param most - How many bytes at most.
+ * @returns The end of the file.
  */
-function tail(fd: number, size: number): Buffer {
-  const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+function tail(fd: number, size: number, most = TAIL_BYTES): Buffer {
+  const buffer = Buffer.alloc(Math.min(size, most));
   const length = readSync(fd, buffer, 0, buffer.length, size - buffer.length);
   return buffer.subarray(0, length);
 }
@@ -110,28 +111,70 @@ function ifPresent(operation: () => void): void {
 }
 
 /**
- * Removes files beyond a count that the policy has since lowered.
- * @param directory - The server's log directory.
- * @param logFiles - How many files may stay.
+ * Puts new contents in place of a file in one step, so it is never seen empty or half written.
+ * @param path - The file.
+ * @param data - Its contents.
  */
-function removeSurplus(directory: string, logFiles: number): void {
+function replace(path: string, data: Buffer): void {
+  const temporary = `${path}.tmp`;
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | SAFE, FILE_MODE);
+  try {
+    fchmodSync(fd, FILE_MODE);
+    writeAll({ fd, size: 0 }, data);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temporary, path);
+}
+
+/**
+ * Cuts a file that is over a cap the policy has since lowered down to its last whole lines that fit.
+ * @param path - A log file.
+ * @param limit - The most bytes it may have.
+ */
+function trim(path: string, limit: number): void {
+  const fd = openSync(path, constants.O_RDONLY | SAFE);
+  let kept: Buffer;
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size <= limit) return;
+    // One byte more than fits, to tell whether the cut falls between two lines.
+    const end = tail(fd, stats.size, limit + 1);
+    kept = end.subarray(end.indexOf(0x0a) + 1);
+  } finally {
+    closeSync(fd);
+  }
+  replace(path, kept);
+}
+
+/**
+ * Brings what an earlier run left within the current caps.
+ * @param directory - The server's log directory.
+ * @param caps - The policy's caps.
+ */
+function fit(directory: string, caps: Pick<Caps, 'logFileBytes' | 'logFiles'>): void {
+  const kept: string[] = [];
+  // Removed first: cutting a file uses the name a leftover may have.
   for (const name of readdirSync(directory)) {
-    if (Number(/^console\.(\d+)\.log$/u.exec(name)?.[1] ?? 0) >= logFiles) unlinkSync(join(directory, name));
+    const file = /^console(?:\.(\d+))?\.log(\.tmp)?$/u.exec(name);
+    if (file === null) continue;
+    const path = join(directory, name);
+    // A leftover of an interrupted replacement, or a file beyond the count.
+    if (file[2] !== undefined || Number(file[1] ?? 0) >= caps.logFiles) unlinkSync(path);
+    else kept.push(path);
+  }
+  for (const path of kept) {
+    if (lstatSync(path).isFile()) trim(path, caps.logFileBytes);
   }
 }
 
 /**
- * Makes room for a new `console.log`, dropping the oldest file.
+ * Makes room for a new `console.log`, dropping the oldest file. With one file there is nothing to move.
  * @param path - The path of each file, by its age.
  * @param logFiles - How many files may exist.
  * @throws {Error} When a file cannot be moved.
  */
 function shift(path: (index: number) => string, logFiles: number): void {
-  if (logFiles === 1) {
-    ifPresent(() => {
-      unlinkSync(path(0));
-    });
-  }
   for (let index = logFiles - 2; index >= 0; index -= 1) {
     ifPresent(() => {
       renameSync(path(index), path(index + 1));
@@ -160,11 +203,22 @@ function rotatingFile(path: (index: number) => string, caps: Pick<Caps, 'logFile
       file ??= openCurrent(path(0));
       if (file.size > 0 && file.size + data.length > caps.logFileBytes) {
         close();
+        // With one file the line takes its place whole, so the last number is never lost.
+        if (caps.logFiles === 1) {
+          replace(path(0), data);
+          return;
+        }
         // Throws when a file cannot be moved, so the current one does not grow past its cap.
         shift(path, caps.logFiles);
         file = openCurrent(path(0));
       }
-      writeAll(file, data);
+      try {
+        writeAll(file, data);
+      } catch (error) {
+        // Part of the line may be there: opening again ends it, so the next one can be read.
+        close();
+        throw error;
+      }
     },
   };
 }
@@ -183,8 +237,12 @@ export async function openConsoleLog(gameStateDir: string, serverId: string, cap
   const directory = join(logs, serverId);
   await ensureDirectory(logs, DIRECTORY_MODE);
   await ensureDirectory(directory, DIRECTORY_MODE);
+  // A link here would have files removed and written somewhere else.
+  for (const each of [logs, directory]) {
+    if (!lstatSync(each).isDirectory()) throw new Error('the console log directory is not a directory');
+  }
   const path = (index: number): string => join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`);
-  removeSurplus(directory, caps.logFiles);
+  fit(directory, caps);
   const file = rotatingFile(path, caps);
   let seq = (lastSeq(path(0)) ?? lastSeq(path(1)) ?? -1) + 1;
   let failing = false;

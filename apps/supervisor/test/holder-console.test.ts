@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import type * as Fs from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -9,6 +10,12 @@ import { openConsoleLog } from '../src/holder/console-log.ts';
 import { consoleInput } from '../src/holder/input.ts';
 import { MAX_LINE, readLines } from '../src/holder/lines.ts';
 import { redactLine, REDACTED } from '../src/holder/redact.ts';
+
+// The real `writeSync`, watched, so a test can fail a write part of the way.
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof Fs>();
+  return { ...original, writeSync: vi.fn(original.writeSync) };
+});
 
 describe('reading output by line', () => {
   const read = async (chunks: (string | Buffer)[]): Promise<string[]> => {
@@ -45,6 +52,10 @@ describe('output redaction', () => {
     ['Enter code: ', 'Enter code: '],
     ['\u001B[1mEnter\u001B[0m code: \u001B[32mABCD', `Enter code: ${REDACTED}`],
     ['\u001B]0;title\u0007tab\there\u0008', 'tab\there'],
+    ['to\u001B(Bken=SECRET', `token=${REDACTED}`],
+    ['to\u001B7ken\u001BP1$r\u001B\\=SECRET', `token=${REDACTED}`],
+    ['to\u009B1mken\u001B[3\r1m=SECRET', `token=${REDACTED}`],
+    ['before \u001B]unterminated token=SECRET', 'before '],
   ])('turns %j into %j', (line, expected) => {
     expect(redactLine(line, rules)).toBe(expected);
   });
@@ -175,6 +186,55 @@ describe('the console log', () => {
     for (const name of ['console.1.log', 'console.2.log', 'console.7.log']) writeFileSync(join(directory, name), '');
     (await open(300, 2)).close();
     expect(readdirSync(directory).sort()).toEqual(['console.1.log', 'console.log']);
+  });
+
+  it('keeps the numbers through a rotation with one file, and leaves no temporary one', async () => {
+    const log = await open(120, 1);
+    log.append('x'.repeat(40));
+    log.append('y'.repeat(40));
+    log.close();
+    expect(readdirSync(directory)).toEqual(['console.log']);
+    expect(entries().map((entry) => entry.seq)).toEqual([1]);
+    expect(statSync(join(directory, 'console.log')).mode & 0o777).toBe(0o640);
+  });
+
+  it('cuts files over a lowered cap down to their last whole lines', async () => {
+    const first = await open();
+    for (let line = 0; line < 10; line += 1) first.append(`line ${String(line)}`);
+    first.close();
+    writeFileSync(join(directory, 'console.1.log'), readFileSync(join(directory, 'console.log')));
+    writeFileSync(join(directory, 'console.log.tmp'), 'left over');
+    (await open(200, 3)).close();
+    expect(readdirSync(directory).sort()).toEqual(['console.1.log', 'console.log']);
+    for (const name of ['console.log', 'console.1.log']) {
+      expect(statSync(join(directory, name)).size).toBeLessThanOrEqual(200);
+      expect(entries(name).at(-1)?.seq).toBe(9);
+      expect(readFileSync(join(directory, name), 'utf8').startsWith('{"seq":')).toBe(true);
+    }
+  });
+
+  it('can still read the line after one that was only half written', async () => {
+    const { writeSync: real } = await vi.importActual<typeof Fs>('node:fs');
+    const log = await open();
+    log.append('one');
+    vi.mocked(writeSync)
+      .mockImplementationOnce(((fd: number, data: Buffer) => real(fd, data, 0, 10)) as typeof writeSync)
+      .mockImplementationOnce(() => {
+        throw new Error('EFBIG');
+      });
+    log.append('two');
+    log.append('three');
+    log.close();
+    expect(entries().map((entry) => entry.text)).toEqual(['one', 'three']);
+  });
+
+  it.each(['logs', 'logs/alpha'])('refuses a link in place of %s', async (name) => {
+    mkdirSync(join(dir, 'elsewhere/alpha'), { recursive: true });
+    writeFileSync(join(dir, 'elsewhere/alpha/console.9.log'), 'keep');
+    if (name === 'logs/alpha') mkdirSync(join(dir, 'logs'));
+    symlinkSync(join(dir, name === 'logs' ? 'elsewhere' : 'elsewhere/alpha'), join(dir, name));
+    await expect(open()).rejects.toThrow('not a directory');
+    expect(readFileSync(join(dir, 'elsewhere/alpha/console.9.log'), 'utf8')).toBe('keep');
   });
 
   it('refuses a link or a directory in place of the log', async () => {

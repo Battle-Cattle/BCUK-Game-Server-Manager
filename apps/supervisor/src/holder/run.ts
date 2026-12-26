@@ -154,8 +154,9 @@ export async function runGame(launch: OpenedLaunch, record: RunLog, onLine: (tex
   // Its first try runs now, without yielding: once the child is reaped there is nothing to read.
   await recordGame(child, ended, record, log);
   const exit = await ended;
-  // Before the output is drained: the exit is what the supervisor waits for.
+  // Its time starts when the game ends, however long the exit takes to record.
+  const drained = drain(child, read);
   const recorded = exit !== undefined && (await recordExit(record, exit, log));
-  await drain(child, read);
+  await drained;
   return exit === undefined ? undefined : { exit, recorded };
 }

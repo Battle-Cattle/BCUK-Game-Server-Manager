@@ -371,14 +371,16 @@ describe('gsm-holder', () => {
   });
 
   it('records the exit and stops reading when something the game started keeps its output open', async () => {
-    const leave = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => 0, 30000)'], { stdio: 'inherit', detached: true }); require('node:fs').writeFileSync('left.pid', String(child.pid)); child.unref(); process.stdout.write('bye')`;
+    // What it leaves behind ends when released (or gives up after twenty seconds), so no test signals a PID.
+    const stay = `setInterval(() => { if (require('node:fs').existsSync('release')) process.exit(0); }, 20); setTimeout(() => process.exit(1), 20000)`;
+    const leave = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stay)}], { stdio: 'inherit', detached: true }).unref(); process.stdout.write('bye')`;
     handOver(registration({ arguments: ['-e', leave] }));
     try {
       expect(await hold()).toBe(0);
       expect(record().exit).toMatchObject({ code: 0 });
       expect(lines()).toEqual(['bye']);
     } finally {
-      process.kill(Number(readFileSync(join(install, 'left.pid'), 'utf8')));
+      writeFileSync(join(install, 'release'), '');
     }
   }, 20_000);
 
