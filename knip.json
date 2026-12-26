@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
-    ".": { "entry": ["scripts/*.mjs", "tests/**/*.test.ts"] },
+    ".": { "entry": ["scripts/*.mjs", "scripts/host-probe/{probe,unit}.ts", "tests/**/*.test.ts"] },
     "apps/*": { "entry": ["test/**/*.test.ts"] },
     "packages/contract": { "entry": ["test/**/*.test.ts"] }
   }
