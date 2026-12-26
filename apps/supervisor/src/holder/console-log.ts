@@ -1,4 +1,4 @@
-import { closeSync, ftruncateSync, lstatSync } from 'node:fs';
+import { closeSync, ftruncateSync, lstatSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Caps, HolderLine } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
@@ -45,8 +45,10 @@ function rotatingFile(path: (index: number) => string, caps: Pick<Caps, 'logFile
           replace(path(0), data);
           return;
         }
+        // A file with no whole line, only what failed writes left, must not push out one that has some.
         // Throws when a file cannot be moved, so the current one does not grow past its cap.
-        shift(path, caps.logFiles);
+        if (lastSeq(path(0)) === undefined) unlinkSync(path(0));
+        else shift(path, caps.logFiles);
         file = openCurrent(path(0));
       }
       const { fd, size } = file;

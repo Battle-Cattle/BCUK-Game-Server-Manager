@@ -219,6 +219,20 @@ describe('the console log', () => {
     expect(entries().map((entry) => entry.seq)).toEqual([0, 1]);
   });
 
+  it('does not rotate a file with no whole line over the one that has the numbers', async () => {
+    const first = await open();
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.1.log'), readFileSync(join(directory, 'console.log')));
+    // What failed writes leave when they cannot be cut off again.
+    writeFileSync(join(directory, 'console.log'), `{"seq":${'x'.repeat(150)}\n`);
+    const second = await open(200, 2);
+    second.append('two');
+    second.close();
+    expect(entries('console.1.log').map((entry) => entry.seq)).toEqual([0]);
+    expect(entries().map((entry) => entry.seq)).toEqual([1]);
+  });
+
   it('opens nothing rather than start the numbers again when the previous file cannot be read', async () => {
     mkdirSync(directory, { recursive: true });
     symlinkSync(join(dir, 'target'), join(directory, 'console.1.log'));
