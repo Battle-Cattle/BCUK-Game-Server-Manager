@@ -63,6 +63,17 @@ describe('recording a run', () => {
     vi.mocked(proc.identifyOwnProcess).mockReset();
   });
 
+  it('stops reading in time even while the identity is still being written', async () => {
+    // Something the game leaves behind writes to its output well after the drain has given up.
+    const late = `setTimeout(() => process.stdout.write('late'), 3500)`;
+    const game = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(late)}], { stdio: 'inherit', detached: true }).unref(); process.stdout.write('bye\\n')`;
+    const lines: string[] = [];
+    const slow: Parameters<typeof runGame>[1] = { add: (change) => ('game' in change ? new Promise((done) => setTimeout(done, 5000)) : Promise.resolve()) };
+    const started = launch(0);
+    await runGame({ ...started, spec: { ...started.spec, args: ['-e', game] } }, slow, (line) => lines.push(line), createLogger('test', 'info'));
+    expect(lines).toEqual(['bye']);
+  }, 20_000);
+
   it('gives up on the exit after a few tries', async () => {
     expect(await run(100, flaky('exit', Number.POSITIVE_INFINITY))).toMatchObject({ exit: { code: 8 }, recorded: false });
   }, 20_000);

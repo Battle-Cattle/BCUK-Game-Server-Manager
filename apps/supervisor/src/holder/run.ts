@@ -149,13 +149,13 @@ export async function runGame(launch: OpenedLaunch, record: RunLog, onLine: (tex
   const ended = ending(child);
   // Read from the start, so a game that writes much is never left waiting on a full pipe.
   const read = Promise.all([readLines(child.stdout, onLine), readLines(child.stderr, onLine)]);
+  // Its time starts when the game ends, however long a write to the record takes.
+  const drained = ended.then(() => drain(child, read));
   // A game that exits closes its input; that is not the holder's failure.
   inputOf(child)?.on('error', () => undefined);
   // Its first try runs now, without yielding: once the child is reaped there is nothing to read.
   await recordGame(child, ended, record, log);
   const exit = await ended;
-  // Its time starts when the game ends, however long the exit takes to record.
-  const drained = drain(child, read);
   const recorded = exit !== undefined && (await recordExit(record, exit, log));
   await drained;
   return exit === undefined ? undefined : { exit, recorded };
