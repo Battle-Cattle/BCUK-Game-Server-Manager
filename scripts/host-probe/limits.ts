@@ -1,5 +1,5 @@
 // G4 and G7: the limits on a game, and what the supervisor can read about it.
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { SLICE, SLICE_MEMORY_MB, SLICE_TASKS, SUP_USER, unitOf, SOCKET_DIR } from './names.ts';
 import { need, type Note } from './report.ts';
 import { asSup, destroy, eventOf, events, override, show, start, waitFor } from './system.ts';
@@ -26,6 +26,18 @@ async function oomKills(): Promise<number> {
 }
 
 /**
+ * How often the slice's own task limit has refused a task.
+ * @returns The count.
+ */
+async function taskRefusals(): Promise<number> {
+  const slice = await show(SLICE, 'ControlGroup');
+  const dir = `/sys/fs/cgroup${slice['ControlGroup'] ?? ''}`;
+  // `.local` (kernel 6.11 on) counts this cgroup's limit alone.
+  const file = existsSync(`${dir}/pids.events.local`) ? 'pids.events.local' : 'pids.events';
+  return Number(/^max (\d+)/m.exec(readFileSync(`${dir}/${file}`, 'utf8'))?.[1] ?? 0);
+}
+
+/**
  * G4: the game raises its own memory limit and is still held by the slice's.
  * @param note - The evidence.
  */
@@ -45,11 +57,13 @@ async function sliceMemory(note: Note): Promise<void> {
  */
 async function sliceTasks(note: Note): Promise<void> {
   await start('g4', { subcgroup: true });
+  const before = await taskRefusals();
   await tell('hog-tasks');
   const ended = (): boolean => story('g4').some((event) => ['tasks-refused', 'tasks-unbounded', 'game-exit'].includes(event));
   await waitFor('the game to be refused another task', ended, 90);
   const refused = events('g4').find((entry) => entry.event === 'tasks-refused');
   need(refused !== undefined, `the slice did not refuse a task: ${story('g4').join(', ')}`);
+  need((await taskRefusals()) > before, `a task was refused (${String(refused['code'])}), but not by the slice's limit`);
   note(`tasks: the game raised its own limit and was refused after ${String(refused['started'])} processes, under the slice's ${String(SLICE_TASKS)} tasks`);
 }
 

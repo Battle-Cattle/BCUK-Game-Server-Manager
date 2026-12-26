@@ -1,6 +1,6 @@
 // G5, G8 and the directory handles: what survives a supervisor restart, a stop and a launch.
 import { statSync } from 'node:fs';
-import { SUPERVISOR_UNIT, unitOf } from './names.ts';
+import { BASE_DIR, SUPERVISOR_UNIT, unitOf } from './names.ts';
 import { need, type Note } from './report.ts';
 import { alive, eventOf, events, must, run, show, start, waitFor } from './system.ts';
 import { using, story, timedOutStop } from './common.ts';
@@ -90,11 +90,10 @@ function verified(path: string): { path: string; device: string; inode: string }
 
 /**
  * The check added to #170 from PR #191.
- * @param base - Where the server directories are.
  * @param note - The evidence.
  */
-export async function directories(base: string, note: Note): Promise<void> {
-  const install = `${base}/servers/s1`;
+export async function directories(note: Note): Promise<void> {
+  const install = `${BASE_DIR}/servers/s1`;
   await using(['fd'], async () => {
     await start('fd', { directories: { install: verified(install), data: verified(`${install}/data`), working: verified(`${install}/work`) } });
     const { cwd } = await eventOf('fd', 'game-start');

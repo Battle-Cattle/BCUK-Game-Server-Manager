@@ -229,7 +229,7 @@ On 2026-12-08 the repo owner accepted all four of these choices as written, with
 
 ## 16. Host check results (2026-12-26, #170)
 
-Checked against `main` @ `cf6551c`. The owner ran a probe on the real host as root: systemd 259 (`259.9-0ubuntu0.1`), kernel `7.0.0-56-generic`, Node v24.24.0. It created its own `gsmprobe-*` users, units, slice and polkit rule, ran dummy holder and game processes in a unit with the game unit's sandbox settings of section 4, and removed everything afterwards. The shutdown parts of G3 and G8 used a real reboot. The probe is kept in [`scripts/host-probe`](../../scripts/host-probe/README.md).
+Checked against `main` @ `cf6551c`. The owner ran a probe on the real host as root: systemd 259 (`259.9-0ubuntu0.1`), kernel `7.0.0-56-generic`, Node v24.24.0. It created its own `gsmprobe-*` users, units, slice and polkit rule, ran dummy holder and game processes in a unit with the game unit's sandbox settings of section 4, and removed everything afterwards. The shutdown parts of G3 and G8 used a real reboot. The host results below come from the version the owner downloaded and ran. It is kept, since hardened in review, in [`scripts/host-probe`](../../scripts/host-probe/README.md); that committed version has been run in an Ubuntu 26.04 VM, not on the host.
 
 | Check | Result | Seen on the host |
 |---|---|---|

@@ -7,6 +7,12 @@ export const LIB_DIR = `${ROOT_DIR}/lib`;
 export const CFG_DIR = `${ROOT_DIR}/cfg`;
 export const EVENT_DIR = `${ROOT_DIR}/events`;
 export const RUN_DIR = '/run/gsmprobe';
+/**
+ * Where the data-directory check builds its tree. Fixed: root creates, changes and later deletes it,
+ * so it must sit where only root can put or replace anything.
+ */
+export const BASE_DIR = '/srv/gsmprobe';
+export const LOCK_FILE = '/run/gsmprobe.lock';
 export const SOCKET_DIR = `${RUN_DIR}/console`;
 export const UNIT_DIR = '/etc/systemd/system';
 export const TEMPLATE = 'gsmprobe-server@.service';
@@ -42,10 +48,9 @@ export function unitOf(id: string): string {
 /**
  * The unit template, with the sandbox settings ADR 0002 section 4 gives the game units.
  * @param node - The Node executable.
- * @param base - The directory holding the probe's server directories.
  * @returns The file's text.
  */
-export function templateText(node: string, base: string): string {
+export function templateText(node: string): string {
   return `[Unit]
 Description=gsmprobe server %i (host probe, safe to remove)
 
@@ -64,7 +69,7 @@ ProtectSystem=strict
 PrivateTmp=yes
 Delegate=yes
 Slice=${SLICE}
-ReadWritePaths=${EVENT_DIR} ${SOCKET_DIR} ${base}
+ReadWritePaths=${EVENT_DIR} ${SOCKET_DIR} ${BASE_DIR}
 `;
 }
 

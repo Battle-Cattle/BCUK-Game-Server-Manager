@@ -7,7 +7,9 @@
 import { release } from 'node:os';
 import { parseArgs } from 'node:util';
 import { hostChecks } from './checks.ts';
-import { DEFAULT_BASE, probeHost, removeAll } from './host.ts';
+import { probeHost, removeAll } from './host.ts';
+import { takeLock } from './lock.ts';
+import { LOCK_FILE } from './names.ts';
 import { notRebooted, prepareReboot, rebootChecks } from './reboot.ts';
 import { cleanedUp, messageOf, runAll, type Host } from './report.ts';
 import { halt, run } from './system.ts';
@@ -93,20 +95,28 @@ function cleanUpOnSignal(host: Host): void {
 async function main(): Promise<boolean> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { base: { type: 'string', default: DEFAULT_BASE }, 'rebooted-by-itself': { type: 'boolean', default: false } },
+    options: { 'rebooted-by-itself': { type: 'boolean', default: false } },
   });
   const [mode = 'run'] = positionals;
   const systemd = (await run('systemctl', ['--version'])).out.split('\n')[0] ?? '';
   print(`gsm host probe, ${new Date().toISOString()}: ${systemd}, kernel ${release()}, Node ${process.version}`);
+  if (process.getuid?.() !== 0) {
+    print('run it as root');
+    return false;
+  }
+  if (!takeLock(LOCK_FILE)) {
+    print(`another run of the probe holds ${LOCK_FILE}`);
+    return false;
+  }
   if (mode === 'after-reboot') return afterReboot(values['rebooted-by-itself']);
   if (mode === 'cleanup') return cleanUp();
   if (mode !== 'run' && mode !== 'prepare-reboot') {
     print(`unknown mode ${mode}: run, prepare-reboot, after-reboot or cleanup`);
     return false;
   }
-  const host = probeHost(values.base);
+  const host = probeHost();
   cleanUpOnSignal(host);
-  return mode === 'run' ? runAll(hostChecks(values.base), host, print) : prepare(host);
+  return mode === 'run' ? runAll(hostChecks(), host, print) : prepare(host);
 }
 
 process.exitCode = (await main()) ? 0 : 1;

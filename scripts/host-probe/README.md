@@ -43,6 +43,8 @@ the journal cannot show the last part of a shutdown. Without it G3 is NOT RUN, a
 
 Between `prepare-reboot` and `after-reboot`, three small test servers stay installed.
 
+One run at a time: a second one stops at `/run/gsmprobe.lock`.
+
 ## If something goes wrong
 
     sudo node scripts/host-probe/probe.ts cleanup

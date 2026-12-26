@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { normalisedBase, probeHost } from '../scripts/host-probe/host.ts';
+import { probeHost } from '../scripts/host-probe/host.ts';
 import { gracefulStory } from '../scripts/host-probe/lifecycle.ts';
+import { takeLock } from '../scripts/host-probe/lock.ts';
 import { RULE_TEXT } from '../scripts/host-probe/names.ts';
 import { reachedShutdown } from '../scripts/host-probe/reboot.ts';
 import { need, NotRun, runAll, type Check, type Host } from '../scripts/host-probe/report.ts';
@@ -59,14 +63,23 @@ describe('host probe runner', () => {
 });
 
 describe('host probe safety', () => {
-  it('takes only a normalised absolute path as the base', () => {
-    expect(normalisedBase('/srv/gsmprobe')).toBe(true);
-    for (const base of ['/', 'srv/x', '/srv/new/../etc', '/srv/x/', '//srv/x']) expect(normalisedBase(base)).toBe(false);
+  it('lets one run at a time hold the lock, and takes over one left by a run that has gone', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsmprobe-'));
+    const lock = join(dir, 'lock');
+    try {
+      expect(takeLock(lock)).toBe(true);
+      expect(takeLock(lock)).toBe(false);
+      // Above the kernel's highest process ID.
+      writeFileSync(lock, '999999999');
+      expect(takeLock(lock)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('removes nothing when its own set-up was refused', async () => {
     const out: string[] = [];
-    const refused: Host = { setUp: () => Promise.reject(new Error('already exists')), tearDown: probeHost('/srv/gsmprobe').tearDown };
+    const refused: Host = { setUp: () => Promise.reject(new Error('already exists')), tearDown: probeHost().tearDown };
     await expect(runAll([passes], refused, (text) => out.push(text))).resolves.toBe(false);
     expect(out.at(-1)).toContain('Nothing was removed');
   });

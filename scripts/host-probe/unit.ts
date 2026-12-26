@@ -173,8 +173,8 @@ function hogTasks(): void {
   let started = 0;
   const next = (): void => {
     const child = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
-    child.once('error', () => {
-      record('tasks-refused', { started });
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      record('tasks-refused', { started, code: error.code });
     });
     child.once('spawn', () => {
       started += 1;

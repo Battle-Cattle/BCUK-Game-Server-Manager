@@ -7,10 +7,9 @@ import { g5, g8, directories } from './lifecycle.ts';
 
 /**
  * Every check, in the order they run. G1 is first: G3 uses its rule to force a termination.
- * @param base - Where the server directories are.
  * @returns Them.
  */
-export function hostChecks(base: string): Check[] {
+export function hostChecks(): Check[] {
   const revise = 'design revision with the owner before #24';
   return [
     { id: 'G1', title: 'polkit limits the supervisor to start, stop and kill of server units', fallback: 'a root-owned gsm-ctl wrapper through one sudoers rule', run: g1 },
@@ -21,6 +20,6 @@ export function hostChecks(base: string): Check[] {
     { id: 'G6', title: 'sibling hiding accepts %i', fallback: 'skip sibling hiding', run: () => Promise.reject(new NotRun('sibling hiding is not wanted (ADR 0002 section 13, choice 2)')) },
     { id: 'G7', title: "the supervisor's user can read what identity needs", fallback: 'see section 12: stat, status or cgroup membership unreadable is a stop point', run: g7 },
     { id: 'G8', title: 'ExecStop finishes before systemd signals; strategy none gets SIGTERM only', fallback: `KillMode=mixed, else ${revise}`, run: g8 },
-    { id: 'FD', title: 'the game user can use /proc/self/fd directory handles under the unit sandbox', fallback: revise, run: (note) => directories(base, note) },
+    { id: 'FD', title: 'the game user can use /proc/self/fd directory handles under the unit sandbox', fallback: revise, run: directories },
   ];
 }
