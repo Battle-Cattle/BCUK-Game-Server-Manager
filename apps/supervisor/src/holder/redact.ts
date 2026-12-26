@@ -4,18 +4,22 @@ import { MAX_LINE } from './lines.ts';
 /** What takes the place of redacted output. */
 export const REDACTED = '[redacted]';
 
-/** Control characters that only move or ring: removed first, as a terminal acts on them even inside a sequence. */
-const BARE_CONTROL = new RegExp(String.raw`(?![\t\u0007\u001B\u0080-\u009F])\p{Cc}`, 'gu');
+/**
+ * Control characters that a terminal acts on even inside a sequence, without ending it: removed first. Kept are
+ * those that start a sequence or end one (BEL, ESC, CAN, SUB and the 8-bit introducers).
+ */
+const BARE_CONTROL = new RegExp(String.raw`(?![\t\u0007\u0018\u001A\u001B\u0090\u0098\u009B-\u009F])\p{Cc}`, 'gu');
 
 /**
- * Whole terminal sequences, in their 7-bit and 8-bit forms: CSI; the string ones (OSC, DCS, SOS, PM, APC), to
- * their terminator or the end of the line; and any other escape with its intermediates, such as `ESC ( B`.
+ * Terminal sequences, in their 7-bit and 8-bit forms: CSI; the string ones (OSC, DCS, SOS, PM, APC), to their
+ * terminator or the end of the line; and any other escape with its intermediates, such as `ESC ( B`. BEL rings
+ * without ending any but a string one. An unfinished sequence is removed too, as the next ESC drops it.
  */
 const SEQUENCE = new RegExp(
   [
-    String.raw`(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]`,
-    String.raw`(?:\u001B[\]PX^_]|[\u0090\u0098\u009D-\u009F])[^\u0007\u001B\u009C]*(?:\u0007|\u009C|\u001B\\)?`,
-    String.raw`\u001B[ -/]*[0-~]`,
+    String.raw`(?:\u001B\u0007*\[|\u009B)[ -?\u0007]*[@-~]?`,
+    String.raw`(?:\u001B\u0007*[\]PX^_]|[\u0090\u0098\u009D-\u009F])[^\u0007\u0018\u001A\u001B\u009C]*(?:\u0007|\u009C|\u001B\\)?`,
+    String.raw`\u001B[ -/\u0007]*[0-~]?`,
   ].join('|'),
   'gu',
 );

@@ -145,8 +145,11 @@ describe('gsm-holder', () => {
     await hold();
     const first = readFileSync(recordPath(), 'utf8');
     rmSync(join(install, 'ran.json'));
+    // A file beyond the count, which opening the log would remove.
+    writeFileSync(join(dir, 'game/logs/alpha/console.9.log'), 'keep');
     vi.mocked(spawn).mockClear();
     expect(await hold()).toBe(74);
+    expect(existsSync(join(dir, 'game/logs/alpha/console.9.log'))).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
     expect(readFileSync(recordPath(), 'utf8')).toBe(first);

@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { parseHolderLine } from '@gsm/contract/launch';
 
 /** Reading and writing one console log file. */
@@ -94,10 +94,16 @@ export function replace(path: string, data: Buffer): void {
   const temporary = `${path}.tmp`;
   const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | SAFE, FILE_MODE);
   try {
-    fchmodSync(fd, FILE_MODE);
-    writeAll({ fd, size: 0 }, data);
-  } finally {
-    closeSync(fd);
+    try {
+      fchmodSync(fd, FILE_MODE);
+      writeAll({ fd, size: 0 }, data);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    // Left there it would be a file beyond the count.
+    rmSync(temporary, { force: true });
+    throw error;
   }
-  renameSync(temporary, path);
 }

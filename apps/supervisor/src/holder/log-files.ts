@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Caps } from '@gsm/contract/launch';
-import { replace, SAFE, tail } from './log-file.ts';
+import { lastSeq, replace, SAFE, tail } from './log-file.ts';
 
 /** Keeping a server's set of console log files within the policy's caps. */
 
@@ -30,11 +30,23 @@ function trim(path: string, limit: number): void {
 }
 
 /**
+ * With only one file allowed, keeps the previous one in place of a current one that has no entry, as after an
+ * interrupted rotation: otherwise the sequence numbers would start again.
+ * @param directory - The server's log directory.
+ */
+function keepLastEntry(directory: string): void {
+  const current = join(directory, 'console.log');
+  const previous = join(directory, 'console.1.log');
+  if (lastSeq(current) === undefined && lastSeq(previous) !== undefined) renameSync(previous, current);
+}
+
+/**
  * Brings what an earlier run left within the current caps.
  * @param directory - The server's log directory.
  * @param caps - The policy's caps.
  */
 export function fit(directory: string, caps: Pick<Caps, 'logFileBytes' | 'logFiles'>): void {
+  if (caps.logFiles === 1) keepLastEntry(directory);
   const kept: string[] = [];
   // Removed first: cutting a file uses the name a leftover may have.
   for (const name of readdirSync(directory)) {

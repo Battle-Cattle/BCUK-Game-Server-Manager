@@ -56,6 +56,11 @@ describe('output redaction', () => {
     ['to\u001B7ken\u001BP1$r\u001B\\=SECRET', `token=${REDACTED}`],
     ['to\u009B1mken\u001B[3\r1m=SECRET', `token=${REDACTED}`],
     ['before \u001B]unterminated token=SECRET', 'before '],
+    ['to\u001B[3\u00071mken=SECRET', `token=${REDACTED}`],
+    ['to\u001B\u0007[1mken\u001B(\u0007B=SECRET', `token=${REDACTED}`],
+    ['to\u001B[3\u001B[1mken\u009B2\u009B1m=SECRET', `token=${REDACTED}`],
+    ['to\u001B[3\u0018ken\u001B[\u001A=SECRET', `token=${REDACTED}`],
+    ['to\u001B[3\u00851mken=SECRET', `token=${REDACTED}`],
   ])('turns %j into %j', (line, expected) => {
     expect(redactLine(line, rules)).toBe(expected);
   });
@@ -196,6 +201,32 @@ describe('the console log', () => {
     expect(readdirSync(directory)).toEqual(['console.log']);
     expect(entries().map((entry) => entry.seq)).toEqual([1]);
     expect(statSync(join(directory, 'console.log')).mode & 0o777).toBe(0o640);
+  });
+
+  it.each(['', 'half a line'])('keeps the numbers when one file is left and the current one holds %j', async (current) => {
+    const first = await open();
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.1.log'), readFileSync(join(directory, 'console.log')));
+    writeFileSync(join(directory, 'console.log'), current);
+    (await open(300, 1)).close();
+    expect(readdirSync(directory)).toEqual(['console.log']);
+    const second = await open(300, 1);
+    second.append('two');
+    second.close();
+    expect(entries().at(-1)).toMatchObject({ seq: 1, text: 'two' });
+  });
+
+  it('leaves no temporary file when it cannot replace the only one', async () => {
+    const log = await open(120, 1);
+    log.append('one');
+    vi.mocked(writeSync).mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
+    log.append('x'.repeat(60));
+    log.close();
+    expect(readdirSync(directory)).toEqual(['console.log']);
+    expect(entries().map((entry) => entry.text)).toEqual(['one']);
   });
 
   it('cuts files over a lowered cap down to their last whole lines', async () => {

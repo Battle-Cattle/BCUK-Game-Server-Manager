@@ -6,7 +6,7 @@ import { openConsoleLog } from './console-log.ts';
 import { holdDirectories } from './directories.ts';
 import { checkLaunch } from './launch.ts';
 import { redactLine } from './redact.ts';
-import { openRunLog } from './record.ts';
+import { hasRunRecord, openRunLog } from './record.ts';
 import { LaunchRefused } from './refused.ts';
 import { runGame } from './run.ts';
 
@@ -35,6 +35,8 @@ const holderSpec = {
 async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, env: NodeJS.ProcessEnv, policyOwner: number, log: Logger): Promise<number> {
   const policy = loadPolicy(config.policyPath, policyOwner);
   const launch = await checkLaunch(config.stateDir, serverId, policy);
+  // Opening the log drops what is over the caps, which a start that runs nothing must not do.
+  if (hasRunRecord(config.gameStateDir, launch.start)) throw new Error('this start already has a run record');
   // Before the record, so a refused directory leaves none; held until the game has ended.
   const directories = await holdDirectories(launch.start.directories);
   let result: Awaited<ReturnType<typeof runGame>>;
