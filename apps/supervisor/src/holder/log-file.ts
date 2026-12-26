@@ -7,7 +7,7 @@ import { parseHolderLine } from '@gsm/contract/launch';
 const FILE_MODE = 0o640;
 /** A link is not followed and a FIFO does not block; the game runs as this user and could leave either. */
 export const SAFE = constants.O_NOFOLLOW | constants.O_NONBLOCK;
-/** Read first: enough to hold the last whole line, which is under 25 KiB even when every character is escaped. */
+/** Read at a time: enough to hold any whole line, which is under 25 KiB even when every character is escaped. */
 const TAIL_BYTES = 64 * 1024;
 
 /** The open `console.log`. */
@@ -30,6 +30,27 @@ export function tail(fd: number, size: number, most = TAIL_BYTES): Buffer {
 }
 
 /**
+ * Reads an open file backwards, a piece at a time, so a large one is never held whole.
+ * @param fd - The file.
+ * @param size - Its size.
+ * @returns The number of its last whole entry, or undefined when it has none.
+ */
+function lastSeqBefore(fd: number, size: number): number | undefined {
+  let carried = Buffer.alloc(0);
+  for (let end = size; end > 0; end -= TAIL_BYTES) {
+    const data = Buffer.concat([tail(fd, end), carried]);
+    // Up to its first line break a piece may hold the end of a line that begins in the one before.
+    const begins = end > TAIL_BYTES ? data.indexOf(0x0a) + 1 : 0;
+    const lines = data.subarray(begins).toString('utf8').split('\n');
+    const last = lines.map(parseHolderLine).findLast((line) => line !== undefined);
+    if (last !== undefined) return last.seq;
+    // More than a piece without a break is no entry, and is not kept.
+    carried = data.subarray(0, begins > TAIL_BYTES ? 0 : begins);
+  }
+  return undefined;
+}
+
+/**
  * The sequence number of a file's last whole entry, looking further back while the end holds none.
  * @param path - A log file.
  * @returns The number, or undefined when there is no file or no entry in it.
@@ -46,11 +67,7 @@ export function lastSeq(path: string): number | undefined {
   try {
     const stats = fstatSync(fd);
     if (!stats.isFile()) return undefined;
-    for (let most = TAIL_BYTES; ; most *= 2) {
-      const lines = tail(fd, stats.size, most).toString('utf8').split('\n');
-      const last = lines.map(parseHolderLine).findLast((line) => line !== undefined);
-      if (last !== undefined || most >= stats.size) return last?.seq;
-    }
+    return lastSeqBefore(fd, stats.size);
   } finally {
     closeSync(fd);
   }

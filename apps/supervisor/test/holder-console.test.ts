@@ -219,6 +219,20 @@ describe('the console log', () => {
     expect(entries().map((entry) => entry.seq)).toEqual([0, 1]);
   });
 
+  it.each([
+    ['an entry across two pieces', 64 * 1024 - 20],
+    ['a line longer than two pieces', 200_000],
+  ])('reads back past %s', async (_, length) => {
+    const first = await open(1_000_000);
+    first.append('one');
+    first.close();
+    writeFileSync(join(directory, 'console.log'), `${'x'.repeat(length - 1)}\n`, { flag: 'a' });
+    const second = await open(1_000_000);
+    second.append('two');
+    second.close();
+    expect(entries().map((entry) => entry.seq)).toEqual([0, 1]);
+  });
+
   it('does not rotate a file with no whole line over the one that has the numbers', async () => {
     const first = await open();
     first.append('one');
