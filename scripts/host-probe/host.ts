@@ -55,6 +55,9 @@ export function rootOnly(path: string): boolean {
   return found !== undefined && found.isDirectory() && found.uid === 0 && (found.mode & 0o022) === 0;
 }
 
+/** The probe's own units, as systemd patterns: nothing else that starts with `gsmprobe` is touched. */
+const OWN_UNITS = ['gsmprobe-server@*', names.SUPERVISOR_UNIT, names.OTHER_UNIT, names.SLICE, 'gsmprobe.slice'];
+
 /**
  * Fails, changing nothing, unless this machine can run the probe and nothing of it is there.
  */
@@ -65,6 +68,7 @@ async function preflight(): Promise<void> {
   need(['/', '/srv'].every(rootOnly), '/ and /srv must be directories that only root can change');
   for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `${user} already exists: run \`cleanup\` first`);
   for (const path of [names.ROOT_DIR, names.BASE_DIR]) need(!existsSync(path), `${path} already exists: run \`cleanup\` first`);
+  need(unitFiles().length === 0 && (await loaded())?.length === 0, 'units with the probe\'s names exist, or cannot be listed: see `cleanup`');
 }
 
 /**
@@ -100,7 +104,7 @@ async function setUp(claimed: () => void): Promise<void> {
  * @returns Their names, or undefined when systemd could not say.
  */
 async function loaded(): Promise<string[] | undefined> {
-  const listed = await run('systemctl', ['list-units', '--all', '--plain', '--no-legend', 'gsmprobe*']);
+  const listed = await run('systemctl', ['list-units', '--all', '--plain', '--no-legend', ...OWN_UNITS]);
   if (listed.code !== 0) return undefined;
   return listed.out.split('\n').map((line) => line.trim().split(' ')[0] ?? '').filter(Boolean);
 }
@@ -137,7 +141,7 @@ async function removeUnits(): Promise<string[]> {
   await run('systemctl', ['stop', names.SLICE, 'gsmprobe.slice']);
   for (const path of unitFiles()) rmSync(path, { recursive: true, force: true });
   const reloaded = (await run('systemctl', ['daemon-reload'])).code === 0;
-  await run('systemctl', ['reset-failed', 'gsmprobe*']);
+  await run('systemctl', ['reset-failed', ...OWN_UNITS]);
   return reloaded ? [] : ['systemd was not reloaded: run `systemctl daemon-reload`'];
 }
 

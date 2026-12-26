@@ -49,6 +49,11 @@ One run at a time: a second one stops at `/run/gsmprobe.lock`.
 
     sudo node scripts/host-probe/probe.ts cleanup
 
+`cleanup` stops and removes anything with the probe's unit names (`gsmprobe-server@*`,
+`gsmprobe-supervisor.service`, `gsmprobe-other.service`, its slice). If a run was killed with
+`kill -9`, first check that none of its commands is still running
+(`pgrep -af 'systemctl|useradd|userdel|pkill'`): a late one could act on the next run's units.
+
 Exit code 0 means every check that ran passed and everything was removed.
 
 The set-up copies `directories.ts`, `refused.ts` and `proc.ts` from `apps/supervisor/src` next to the
