@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { definitionHash, parseHolderRecord, type HolderRecord } from '@gsm/contract/launch';
+import { definitionHash, parseHolderLine, parseHolderRecord, type HolderRecord } from '@gsm/contract/launch';
 import type { Registration } from '@gsm/contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { holdDirectories } from '../src/holder/directories.ts';
@@ -145,8 +145,11 @@ describe('gsm-holder', () => {
     await hold();
     const first = readFileSync(recordPath(), 'utf8');
     rmSync(join(install, 'ran.json'));
+    // A file beyond the count, which opening the log would remove.
+    writeFileSync(join(dir, 'game/logs/alpha/console.9.log'), 'keep');
     vi.mocked(spawn).mockClear();
     expect(await hold()).toBe(74);
+    expect(existsSync(join(dir, 'game/logs/alpha/console.9.log'))).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
     expect(readFileSync(recordPath(), 'utf8')).toBe(first);
@@ -154,8 +157,12 @@ describe('gsm-holder', () => {
 
   it('runs nothing when the record cannot be written', async () => {
     writeFileSync(join(dir, 'game/runs'), '');
+    // A file beyond the count, which only a start with a record may remove.
+    mkdirSync(join(dir, 'game/logs/alpha'), { recursive: true });
+    writeFileSync(join(dir, 'game/logs/alpha/console.9.log'), 'keep');
     handOver(registration());
     expect(await hold()).toBe(74);
+    expect(existsSync(join(dir, 'game/logs/alpha/console.9.log'))).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
     expect(existsSync(join(install, 'ran.json'))).toBe(false);
   });
@@ -354,6 +361,43 @@ describe('gsm-holder', () => {
   it('exits 78 without a policy', async () => {
     rmSync(join(dir, 'policy.json'));
     expect(await hold()).toBe(78);
+  });
+
+  const lines = (): string[] =>
+    readFileSync(join(dir, 'game/logs/alpha/console.log'), 'utf8')
+      .split('\n')
+      .flatMap((line) => parseHolderLine(line)?.text ?? []);
+
+  it('logs both outputs of the game, redacted', async () => {
+    const speak = `process.stdout.write('Enter code: SECRET-1\\nready'); process.stderr.write('oops SECRET-2 code: x\\nEnter code: SECRET-3')`;
+    const stored: Registration = { ...registration({ arguments: ['-e', speak] }), consoleFilter: { refuseInput: [], redactOutput: [{ afterPrefix: 'Enter code: ' }] } };
+    handOver(stored);
+    expect(await hold()).toBe(0);
+    expect(lines().sort()).toEqual(['Enter code: [redacted]', 'Enter code: [redacted]', 'oops SECRET-2 code: x', 'ready']);
+    expect(output.join('')).not.toMatch(/SECRET-[13]/u);
+    expect(readFileSync(join(dir, 'game/logs/alpha/console.log'), 'utf8')).not.toMatch(/SECRET-[13]/u);
+  });
+
+  it('records the exit and stops reading when something the game started keeps its output open', async () => {
+    // What it leaves behind ends when released (or gives up after twenty seconds), so no test signals a PID.
+    const stay = `setInterval(() => { if (require('node:fs').existsSync('release')) process.exit(0); }, 20); setTimeout(() => process.exit(1), 20000)`;
+    const leave = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stay)}], { stdio: 'inherit', detached: true }).unref(); process.stdout.write('bye')`;
+    handOver(registration({ arguments: ['-e', leave] }));
+    try {
+      expect(await hold()).toBe(0);
+      expect(record().exit).toMatchObject({ code: 0 });
+      expect(lines()).toEqual(['bye']);
+    } finally {
+      writeFileSync(join(install, 'release'), '');
+    }
+  }, 20_000);
+
+  it('runs and records nothing when the console log cannot be opened', async () => {
+    writeFileSync(join(dir, 'game/logs'), '');
+    handOver(registration());
+    expect(await hold()).toBe(74);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, 'game/runs'))).toBe(false);
   });
 
   it('keeps its own NODE_V8_COVERAGE from the game, as a real process', () => {

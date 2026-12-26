@@ -1,4 +1,5 @@
 import Type, { type Static } from 'typebox';
+import Value from 'typebox/value';
 import { ActorSchema, ProtocolVersionSchema, ServerIdSchema } from '../protocol/common.ts';
 import { directory, parseRecord, ProcessSchema, RECORD_VERSION, type ParsedRecord } from './records.ts';
 
@@ -100,8 +101,23 @@ export const HOLDER_OPERATIONS = {
   },
 } as const;
 
-/** One line of output, redacted, as the holder streams it. */
+/** One line of output, redacted, as the holder stores and streams it. */
 export const HolderLineSchema = Type.Object({ seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);
+export type HolderLine = Static<typeof HolderLineSchema>;
+
+/**
+ * Reads one line of a console log.
+ * @param text - The line, without its newline.
+ * @returns The entry, or undefined when it is not one.
+ */
+export function parseHolderLine(text: string): HolderLine | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Value.Check(HolderLineSchema, parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Reads the text of a `start/<id>.json` file.

@@ -40,7 +40,7 @@ describe('recording a run', () => {
       },
     };
   };
-  const run = (ms: number, record: Parameters<typeof runGame>[1], log = createLogger('test', 'info')): ReturnType<typeof runGame> => runGame(launch(ms), record, log);
+  const run = (ms: number, record: Parameters<typeof runGame>[1], log = createLogger('test', 'info')): ReturnType<typeof runGame> => runGame(launch(ms), record, () => undefined, log);
 
   it.each(['game', 'exit'] as const)('tries again when the %s cannot be written', async (field) => {
     expect(await run(1000, flaky(field, 1))).toMatchObject({ exit: { code: 8 }, recorded: true });
@@ -62,6 +62,25 @@ describe('recording a run', () => {
     expect(written.map((change) => Object.keys(change))).toEqual([['exit']]);
     vi.mocked(proc.identifyOwnProcess).mockReset();
   });
+
+  it('stops reading in time even while the identity is still being written', async () => {
+    // Something the game leaves behind writes to its output well after the drain has given up.
+    const late = `setTimeout(() => process.stdout.write('late'), 3500)`;
+    const game = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(late)}], { stdio: 'inherit', detached: true }).unref(); process.stdout.write('bye\\n')`;
+    const lines: string[] = [];
+    let identified = false;
+    const slow: Parameters<typeof runGame>[1] = {
+      add: (change) => {
+        if (!('game' in change)) return Promise.resolve();
+        identified = true;
+        return new Promise((done) => setTimeout(done, 5000));
+      },
+    };
+    const started = launch(0);
+    await runGame({ ...started, spec: { ...started.spec, args: ['-e', game] } }, slow, (line) => lines.push(line), createLogger('test', 'info'));
+    expect(identified).toBe(true);
+    expect(lines).toEqual(['bye']);
+  }, 20_000);
 
   it('gives up on the exit after a few tries', async () => {
     expect(await run(100, flaky('exit', Number.POSITIVE_INFINITY))).toMatchObject({ exit: { code: 8 }, recorded: false });
