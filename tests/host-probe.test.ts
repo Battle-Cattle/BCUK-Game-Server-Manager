@@ -1,9 +1,9 @@
-import { closeSync, mkdtempSync, rmSync } from 'node:fs';
+import { closeSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { probeHost, rootOnly } from '../scripts/host-probe/host.ts';
+import { present, probeHost, rootOnly } from '../scripts/host-probe/host.ts';
 import { gracefulStory } from '../scripts/host-probe/lifecycle.ts';
 import { takeLock } from '../scripts/host-probe/lock.ts';
 import { RULE_TEXT } from '../scripts/host-probe/names.ts';
@@ -66,6 +66,18 @@ describe('host probe safety', () => {
   it('takes a parent directory only where only root can change it', () => {
     expect(rootOnly('/usr')).toBe(true);
     for (const path of ['/tmp', '/dev/null', '/no-such-directory']) expect(rootOnly(path)).toBe(false);
+  });
+
+  it('counts a symbolic link that leads nowhere as something there', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsmprobe-'));
+    const link = join(dir, 'link');
+    try {
+      expect(present(link)).toBe(false);
+      symlinkSync(join(dir, 'nowhere'), link);
+      expect(present(link)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('lets one holder at a time take the lock, and frees it when the holder lets go', () => {

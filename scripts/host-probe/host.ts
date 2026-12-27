@@ -55,6 +55,15 @@ export function rootOnly(path: string): boolean {
   return found !== undefined && found.isDirectory() && found.uid === 0 && (found.mode & 0o022) === 0;
 }
 
+/**
+ * Whether anything is at a path, a symbolic link that leads nowhere included.
+ * @param path - It.
+ * @returns False only when there is nothing.
+ */
+export function present(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
 /** The probe's own units, as systemd patterns: nothing else that starts with `gsmprobe` is touched. */
 const OWN_UNITS = ['gsmprobe-server@*', names.SUPERVISOR_UNIT, names.OTHER_UNIT, names.SLICE];
 
@@ -66,11 +75,10 @@ async function preflight(): Promise<void> {
   need(existsSync('/sys/fs/cgroup/cgroup.controllers'), 'cgroup v2 is not mounted');
   // The data directory goes under /srv: nobody else may be able to put something in its place.
   need(['/', '/srv'].every(rootOnly), '/ and /srv must be directories that only root can change');
-  need(!existsSync(names.ROOT_DIR), `${names.ROOT_DIR} already exists: run \`cleanup\` first`);
+  need(!present(names.ROOT_DIR), `${names.ROOT_DIR} already exists: run \`cleanup\` first`);
   // Without that directory, whatever has one of the probe's names is not the probe's: `cleanup` leaves it.
   for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `the user ${user} already exists`);
-  // `lstat`, so a symbolic link that leads nowhere counts as something there.
-  for (const path of [names.RUN_DIR, names.BASE_DIR, names.RULE_FILE]) need(!lstatSync(path, { throwIfNoEntry: false }), `${path} already exists`);
+  for (const path of [names.RUN_DIR, names.BASE_DIR, names.RULE_FILE]) need(!present(path), `${path} already exists`);
   need(unitFiles().length === 0 && (await loaded())?.length === 0, 'units with the probe\'s names exist, or cannot be listed');
 }
 
@@ -132,7 +140,7 @@ async function stopAll(): Promise<void> {
  */
 function unitFiles(): string[] {
   const dropIns = readdirSync(names.UNIT_DIR).filter((name) => /^gsmprobe-server@.*\.service\.d$/.test(name));
-  return [...UNITS, ...dropIns].map((name) => join(names.UNIT_DIR, name)).filter((path) => existsSync(path));
+  return [...UNITS, ...dropIns].map((name) => join(names.UNIT_DIR, name)).filter((path) => present(path));
 }
 
 /**
@@ -153,7 +161,7 @@ async function removeUnits(): Promise<string[]> {
  * @returns Each thing found, or that could not be checked.
  */
 async function remaining(paths: readonly string[]): Promise<string[]> {
-  const left = [...paths.filter((path) => existsSync(path)), ...unitFiles()];
+  const left = [...paths.filter((path) => present(path)), ...unitFiles()];
   for (const user of [names.SUP_USER, names.GAME_USER]) if (await userExists(user)) left.push(`user ${user}`);
   const units = await loaded();
   if (units === undefined) return [...left, 'the loaded units could not be listed'];
@@ -167,7 +175,7 @@ async function remaining(paths: readonly string[]): Promise<string[]> {
  */
 export async function removeAll(): Promise<string[]> {
   const made = [names.RUN_DIR, names.RULE_FILE, names.BASE_DIR];
-  if (!existsSync(names.ROOT_DIR)) return remaining(made);
+  if (!existsSync(names.ROOT_DIR)) return remaining([names.ROOT_DIR, ...made]);
   await stopAll();
   const failed = await removeUnits();
   for (const user of [names.SUP_USER, names.GAME_USER]) if (await userExists(user)) await run('userdel', [user]);
