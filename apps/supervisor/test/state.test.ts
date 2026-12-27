@@ -225,7 +225,7 @@ describe('getState', () => {
     expect(await get()).toMatchObject({ state: 'stale' });
   });
 
-  it.each(['2026-12-27T99:00:00.000Z', '2026-02-30T00:00:00.000Z'])('does not read a record dated %s', async (stateSince) => {
+  it.each(['2026-12-27T99:00:00.000Z', '2026-02-30T00:00:00.000Z', '2026-12-31T23:59:60.000Z'])('does not read a record dated %s', async (stateSince) => {
     const file = join(dir, 'servers', 'alpha.json');
     writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), stateSince }));
     expect(await get()).toMatchObject({ state: 'unknown', detail: "the server's record cannot be used" });
