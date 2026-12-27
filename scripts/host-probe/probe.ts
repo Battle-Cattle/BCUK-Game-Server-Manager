@@ -89,6 +89,17 @@ function cleanUpOnSignal(host: Host): void {
 }
 
 /**
+ * Lets a clean-up finish when interrupted: stopping here would free the lock while its commands run.
+ */
+function finishOnSignal(): void {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.on(signal, () => {
+      print('Still cleaning up: wait for it to finish.');
+    });
+  }
+}
+
+/**
  * Why this invocation may not touch the host, if it may not.
  * @returns The reason, or undefined once it holds the lock.
  */
@@ -105,7 +116,10 @@ function refusal(): string | undefined {
  */
 function dispatch(mode: string, byItself: boolean): Promise<boolean> {
   if (mode === 'after-reboot') return afterReboot(byItself);
-  if (mode === 'cleanup') return cleanUp();
+  if (mode === 'cleanup') {
+    finishOnSignal();
+    return cleanUp();
+  }
   const host = probeHost();
   cleanUpOnSignal(host);
   return mode === 'run' ? runAll(hostChecks(), host, print) : prepare(host);

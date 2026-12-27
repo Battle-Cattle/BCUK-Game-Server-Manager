@@ -68,6 +68,17 @@ export function present(path: string): boolean {
 const OWN_UNITS = ['gsmprobe-server@*', names.SUPERVISOR_UNIT, names.OTHER_UNIT, names.SLICE];
 
 /**
+ * The unit files with the probe's names that systemd finds in any of its directories, instances of
+ * the template included, loaded or not.
+ * @returns Their names.
+ */
+async function installed(): Promise<string[]> {
+  const listed = await must('systemctl', 'list-unit-files', '--no-legend', '--plain');
+  const found = listed.split('\n').map((line) => line.trim().split(' ')[0] ?? '');
+  return found.filter((name) => name.startsWith('gsmprobe-server@') || UNITS.includes(name));
+}
+
+/**
  * Fails, changing nothing, unless this machine can run the probe and nothing of it is there.
  */
 async function preflight(): Promise<void> {
@@ -80,6 +91,8 @@ async function preflight(): Promise<void> {
   for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `the user ${user} already exists`);
   for (const path of [names.RUN_DIR, names.BASE_DIR, names.RULE_FILE]) need(!present(path), `${path} already exists`);
   need(unitFiles().length === 0 && (await loaded())?.length === 0, 'units with the probe\'s names exist, or cannot be listed');
+  const files = await installed();
+  need(files.length === 0, `unit files with the probe's names exist: ${files.join(', ')}`);
 }
 
 /**

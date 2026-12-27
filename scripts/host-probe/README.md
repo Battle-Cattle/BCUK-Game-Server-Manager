@@ -29,12 +29,14 @@ Then, with `node` below being that one (`/opt/node-v24.24.0-linux-x64/bin/node`)
 is needed:
 
     cd /opt/gsmprobe-src
+    set -o pipefail     # so that `| tee` keeps the probe's exit code
     sudo node scripts/host-probe/probe.ts 2>&1 | tee ~/probe-run.txt      # about 5 minutes
 
 ## Shutdown checks (G3 and G8) - these reboot the host, so the bot goes down too
 
     sudo node scripts/host-probe/probe.ts prepare-reboot
     sudo systemctl reboot
+    set -o pipefail     # again: the reboot ended that shell
     sudo node scripts/host-probe/probe.ts after-reboot --rebooted-by-itself 2>&1 | tee ~/probe-reboot.txt
 
 Give `--rebooted-by-itself` only if the machine came back without a forced reset or power cycle:
