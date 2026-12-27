@@ -271,6 +271,22 @@ describe('listStates', () => {
     expect(listed.servers.map((server) => server.serverId)).toEqual(['alpha', ...Array.from({ length: 9 }, (_, index) => `broken-${String(index)}`)]);
     expect(listed.servers.map((server) => server.state)).toEqual(['stopped', ...Array.from({ length: 9 }, () => 'unknown')]);
   });
+
+  it('answers within its own time when systemctl hangs, the servers not read as unknown', async () => {
+    for (let index = 0; index < 9; index += 1) writeFileSync(join(dir, 'servers', `broken-${String(index)}.json`), '{');
+    const hung = stateHandlers({
+      store,
+      systemctl: { show: () => new Promise<never>(() => {}), start: () => Promise.resolve('failed'), kill: () => Promise.resolve('failed') },
+      gameStateDir: dir,
+      log: log as never,
+      serverLock: createKeyedLock(),
+      listMs: 200,
+    });
+    const listed = (await hung.listStates?.({})) as { servers: { serverId: string; state: string; detail: string }[] };
+    expect(listed.servers).toHaveLength(10);
+    expect(listed.servers[0]).toMatchObject({ serverId: 'alpha', state: 'unknown', detail: "the server's state was not read in time" });
+    expect(listed.servers.at(-1)).toMatchObject({ serverId: 'broken-8', detail: "the server's state was not read in time" });
+  });
 });
 
 describe('liveness', () => {

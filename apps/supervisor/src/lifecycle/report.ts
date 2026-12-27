@@ -153,11 +153,12 @@ export function reportOf(record: StateRecord, evidence: Evidence): ServerStateRe
 }
 
 /**
- * The report of a server whose record cannot be used. Nothing is known of it, and `desired` is the value
- * that starts nothing.
+ * The report of a server whose record cannot be used or was not read. Nothing is known of it, and
+ * `desired` is the value that starts nothing.
  * @param serverId - The server.
+ * @param detail - Why nothing is known.
  * @returns The report.
  */
-export function unreadableReport(serverId: string): ServerStateReport {
-  return { serverId, state: 'unknown', desired: 'stopped', since: new Date().toISOString(), stopTimedOut: false, detail: "the server's record cannot be used" };
+export function unreadableReport(serverId: string, detail = "the server's record cannot be used"): ServerStateReport {
+  return { serverId, state: 'unknown', desired: 'stopped', since: new Date().toISOString(), stopTimedOut: false, detail };
 }

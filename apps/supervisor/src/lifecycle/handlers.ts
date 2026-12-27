@@ -14,6 +14,9 @@ import { reportOf, unreadableReport, type Evidence } from './report.ts';
 /** How many servers `listStates` looks at at once, so it does not run `systemctl` for all of them together. */
 const AT_ONCE = 8;
 
+/** How long `listStates` looks at most, however many servers there are, so it answers before the API stops waiting. */
+const LIST_MS = 7000;
+
 /** What state reporting works with. */
 export interface StateDeps {
   readonly store: DefinitionStore;
@@ -24,6 +27,8 @@ export interface StateDeps {
   /** The per-server lock that every writer of a server's record takes. */
   readonly serverLock: KeyedLock;
   readonly roots?: KernelRoots;
+  /** Only tests shorten it. */
+  readonly listMs?: number;
 }
 
 /**
@@ -74,6 +79,20 @@ async function stateOf(deps: StateDeps, serverId: string): Promise<ServerStateRe
 }
 
 /**
+ * The report of one server, or `unknown` when the listing's time runs out first. A read already
+ * begun finishes on its own; none begins after the time is up.
+ * @param deps - What reporting works with.
+ * @param serverId - The server.
+ * @param deadline - Aborts when the time is up.
+ * @param late - Resolves at the same moment.
+ * @returns The report, or undefined when the server is not registered.
+ */
+async function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, late: Promise<void>): Promise<ServerStateReport | undefined> {
+  const tooLate = (): ServerStateReport => unreadableReport(serverId, "the server's state was not read in time");
+  return deadline.aborted ? tooLate() : Promise.race([stateOf(deps, serverId), late.then(tooLate)]);
+}
+
+/**
  * `getState`.
  * @param deps - What reporting works with.
  * @param serverId - The server.
@@ -92,11 +111,15 @@ async function getState(deps: StateDeps, serverId: string): Promise<ServerStateR
  * @returns The reports, by server ID.
  */
 async function listStates(deps: StateDeps): Promise<{ servers: ServerStateReport[] }> {
+  const deadline = AbortSignal.timeout(deps.listMs ?? LIST_MS);
+  const late = new Promise<void>((resolve) => {
+    deadline.addEventListener('abort', () => { resolve(); }, { once: true });
+  });
   const { records, unreadable } = await deps.store.list();
   const ids = [...records.map((record) => record.serverId), ...unreadable].sort((a, b) => a.localeCompare(b));
   const servers: ServerStateReport[] = [];
   for (let next = 0; next < ids.length; next += AT_ONCE) {
-    const found = await Promise.all(ids.slice(next, next + AT_ONCE).map((serverId) => stateOf(deps, serverId)));
+    const found = await Promise.all(ids.slice(next, next + AT_ONCE).map((serverId) => stateWithin(deps, serverId, deadline, late)));
     // One removed since the listing is simply gone.
     servers.push(...found.filter((report) => report !== undefined));
   }
