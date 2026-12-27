@@ -5,7 +5,7 @@ import { isHolderResponse } from '@gsm/contract/launch';
 import { ConfigError, createLogger, EXIT_CONFIG, loadConfig, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
 import { mayBeRunning, readProcess } from '../identity/proc.ts';
-import { askHolder, nobodyListens } from './client.ts';
+import { askHolder, nobodyListens, type HolderAnswer } from './client.ts';
 import { consoleSpec, holderSocketPath } from './socket-path.ts';
 
 const EXIT_USAGE = 64;
@@ -43,6 +43,16 @@ interface Child {
 type Sight = { readonly kind: 'absent' } | { readonly kind: 'unknown' } | { readonly kind: 'seen'; readonly child?: Child };
 
 /**
+ * The game process a holder named.
+ * @param pid - Its PID.
+ * @param startTicks - Its start time, if the holder said.
+ * @returns It, with the start time read here when the holder did not say.
+ */
+async function named(pid: number, startTicks?: string): Promise<Sight> {
+  return { kind: 'seen', child: { pid, startTicks: startTicks ?? (await readProcess(pid))?.startTicks } };
+}
+
+/**
  * Asks the holder which game process it runs.
  * @param path - The holder's socket.
  * @returns What it said.
@@ -51,21 +61,25 @@ async function look(path: string): Promise<Sight> {
   const answer = await askHolder(path, 'attest', {}, ANSWER_MS);
   if (answer.kind === 'gone') return { kind: 'absent' };
   if (answer.kind !== 'ok' || !isHolderResponse('attest', answer.body)) return { kind: 'unknown' };
-  const { childPid: pid, game } = answer.body;
-  if (pid === undefined) return { kind: 'seen' };
-  return { kind: 'seen', child: { pid, startTicks: game?.startTicks ?? (await readProcess(pid))?.startTicks } };
+  const { childPid, game } = answer.body;
+  return childPid === undefined ? { kind: 'seen' } : named(childPid, game?.startTicks);
 }
 
 /**
- * What is known after the stop was asked for. A game may have been spawned since the first look.
- * @param path - The holder's socket.
+ * What is known once the stop was asked for. Only the answer to the stop says that there is no game: one
+ * may have been spawned since the first look.
+ * @param answer - The holder's answer to `shutdown`.
  * @param before - What the first look found.
- * @returns The first look when it named a game or nothing answers any more, or else a new one.
+ * @returns The game to wait for, none, or unknown.
  */
-async function lookAgain(path: string, before: Sight): Promise<Sight> {
-  if (before.kind === 'seen' && before.child !== undefined) return before;
-  const after = await look(path);
-  return after.kind === 'absent' ? before : after;
+async function afterStop(answer: HolderAnswer, before: Sight): Promise<Sight> {
+  const known = before.kind === 'seen' ? before.child : undefined;
+  if (answer.kind !== 'ok' || !isHolderResponse('shutdown', answer.body)) {
+    return known === undefined ? { kind: 'unknown' } : before;
+  }
+  const { childPid } = answer.body;
+  if (childPid === undefined) return { kind: 'seen' };
+  return named(childPid, known?.pid === childPid ? known.startTicks : undefined);
 }
 
 /**
@@ -116,7 +130,7 @@ async function stopAndWait(path: string, log: Logger, abort: AbortSignal | undef
     log.error({ code: answer.code }, 'the holder refused the stop');
     return EXIT_UNAVAILABLE;
   }
-  const sight = await lookAgain(path, before);
+  const sight = await afterStop(answer, before);
   if (sight.kind === 'unknown') log.warn('the holder did not say which game it runs, so the wait lasts until systemd ends it');
   await waitForEnd(path, sight, abort);
   return 0;

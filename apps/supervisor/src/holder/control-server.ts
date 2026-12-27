@@ -78,9 +78,11 @@ async function answer(request: IncomingMessage, control: RunControl): Promise<un
   if (!isHolderRequest(operation, body)) throw new RefusedError('bad-request');
   if (operation === 'attest') return control.attest();
   // The guard cannot narrow by the operation's name, but `stop` is checked against its own schema.
-  if (operation === 'stop') await control.stop(body as HolderRequest<'stop'>);
-  else await control.shutdown();
-  return { accepted: true };
+  if (operation === 'stop') {
+    await control.stop(body as HolderRequest<'stop'>);
+    return { accepted: true };
+  }
+  return { accepted: true, ...(await control.shutdown()) };
 }
 
 /**

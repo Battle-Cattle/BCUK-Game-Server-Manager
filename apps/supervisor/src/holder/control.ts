@@ -35,9 +35,10 @@ export interface RunControl {
   /**
    * The stop systemd asks for, through `ExecStop` or `SIGTERM`. It is delivered once, even when it cannot
    * be recorded, and a game not yet spawned is then not started.
+   * @returns `childPid` when a game process still runs.
    * @throws {RefusedError} When the strategy is `none`, for which nothing is done.
    */
-  shutdown(): Promise<void>;
+  shutdown(): Promise<{ childPid?: number }>;
   /** @returns True once systemd has asked for a stop. */
   stopRequested(): boolean;
 }
@@ -106,6 +107,8 @@ export function createRunControl(subject: RunSubject): RunControl {
       systemAsked = true;
       if (strategy.kind === 'none') throw new RefusedError('refused');
       await stops.fromSystem();
+      const child = game?.child;
+      return running(child) ? { childPid: child.pid } : {};
     },
     stopRequested: () => systemAsked,
   };

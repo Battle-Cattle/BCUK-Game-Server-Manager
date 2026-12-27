@@ -344,7 +344,7 @@ describe('the holder socket', () => {
     holder.kill('SIGTERM');
     holder.kill('SIGTERM');
     await vi.waitFor(() => { expect(got()).toEqual(['SIGINT']); });
-    expect(await askHolder(socket, 'shutdown', {}, 5000)).toEqual({ kind: 'ok', body: { accepted: true } });
+    expect(await askHolder(socket, 'shutdown', {}, 5000)).toEqual({ kind: 'ok', body: { accepted: true, childPid: games[0] } });
     await sleep(300);
     expect(got()).toEqual(['SIGINT']);
     expect(holder.exitCode).toBeNull();
@@ -419,13 +419,12 @@ describe('the holder socket', () => {
     const holder = { pid: process.pid, startTicks: '1', executable: { device: '1', inode: '1' } };
     return [200, { protocol: PROTOCOL, startId: START, holder, ...child }];
   };
-  const accepted: [number, object] = [200, { accepted: true }];
 
   it.each([
     ['described, and dies before it answers the stop', (pid: number) => [holderSays({ childPid: pid, game: identifyOwnProcess(pid) })]],
-    ['it cannot describe', (pid: number) => [holderSays({ childPid: pid }), accepted]],
-    ['spawned after the first look', (pid: number) => [holderSays({}), accepted, holderSays({ childPid: pid })]],
-  ])('for `ExecStop`, waits for a game %s', async (_name, answers) => {
+    ['it cannot describe', (pid: number) => [holderSays({ childPid: pid }), [200, { accepted: true, childPid: pid }]]],
+    ['spawned after the first look', (pid: number) => [holderSays({}), [200, { accepted: true, childPid: pid }]]],
+  ] as [string, (pid: number) => [number, object][]][])('for `ExecStop`, waits for a game %s', async (_name, answers) => {
     const game = await sleeper();
     await dyingHolder(answers(game.pid ?? 0));
     let returned: number | undefined;
@@ -436,8 +435,11 @@ describe('the holder socket', () => {
     expect(await helper).toBe(0);
   });
 
-  it('for `ExecStop`, goes on waiting when the holder never says which game it runs', async () => {
-    await dyingHolder([[500, { error: { code: 'internal', message: 'no' } }], accepted]);
+  it.each([
+    ['never says which game it runs', [[500, { error: { code: 'internal', message: 'no' } }], [500, {}]]],
+    ['had no game and dies before it answers the stop', [holderSays({})]],
+  ] as [string, [number, object][]][])('for `ExecStop`, goes on waiting when the holder %s', async (_name, answers) => {
+    await dyingHolder(answers);
     const abort = new AbortController();
     let returned: number | undefined;
     const helper = runStopHelper(['alpha'], env, abort.signal).then((code) => (returned = code));

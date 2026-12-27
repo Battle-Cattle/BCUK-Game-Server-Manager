@@ -106,10 +106,13 @@ export const HOLDER_OPERATIONS = {
     request: Type.Object({ ...request, startId: Uuid, attemptId: Uuid, actor: ActorSchema }, strict),
     response: Type.Object({ accepted: Type.Literal(true) }, strict),
   },
-  /** `gsm-holder-stop`: systemd is stopping the unit, so whatever runs is stopped. */
+  /**
+   * `gsm-holder-stop`: systemd is stopping the unit, so whatever runs is stopped. No game is started after
+   * it, so an answer without `childPid` means there is none to wait for.
+   */
   shutdown: {
     request: Type.Object(request, strict),
-    response: Type.Object({ accepted: Type.Literal(true) }, strict),
+    response: Type.Object({ accepted: Type.Literal(true), childPid: Type.Optional(Type.Integer({ minimum: 1 })) }, strict),
   },
 } as const;
 
