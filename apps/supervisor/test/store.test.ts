@@ -387,6 +387,14 @@ describe('definition store', () => {
     }
   });
 
+  it('keeps the registration when its start request cannot be removed', async () => {
+    await store.save('alpha', { registrationId, registration, directories });
+    // A directory where the request would be cannot be removed as a file.
+    mkdirSync(join(dir, 'start', 'alpha.json'), { recursive: true });
+    await expect(store.remove('alpha')).rejects.toThrow();
+    expect(await store.read('alpha')).toBeDefined();
+  });
+
   it('keeps the mode the installation gave an existing directory', async () => {
     mkdirSync(join(dir, 'launch'));
     chmodSync(join(dir, 'launch'), 0o2750);

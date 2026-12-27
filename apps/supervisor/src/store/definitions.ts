@@ -353,11 +353,12 @@ async function saveStartRequest(dirs: Directories, request: StartRequest): Promi
 async function removeDefinition(dirs: Directories, serverId: string, removed?: () => void): Promise<boolean> {
   const existing = await readChangeable(dirs, serverId);
   await ensureDirectories(dirs);
+  // The start request goes first: failing on it then leaves the registration, and its secrets, to be removed again.
+  await ensureDirectory(dirs.start, 0o750);
+  await removeFile(fileIn(dirs.start, serverId));
   await removeFile(fileIn(dirs.servers, serverId), removed);
   // Also clears a launch file that a stopped registration or removal left behind.
   await removeFile(fileIn(dirs.launch, serverId));
-  await ensureDirectory(dirs.start, 0o750);
-  await removeFile(fileIn(dirs.start, serverId));
   return existing !== undefined;
 }
 
