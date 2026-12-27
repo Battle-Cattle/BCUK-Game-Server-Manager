@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { parseHolderRecord, RECORD_VERSION, type HolderRecord, type StartRequest } from '@gsm/contract/launch';
 import { identifyOwnProcess, readBootId } from '../identity/proc.ts';
 import { createFileAtomically, ensureDirectory, MAX_FILE_BYTES, writeFileAtomically } from '../store/files.ts';
+import { inTurns } from './turns.ts';
 
 /** Readable by the supervisor's group, which the installation gives the directory (ADR 0002 section 4). */
 const RECORD_MODE = 0o640;
@@ -86,12 +87,7 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   const path = join(runs, serverId, `${startId}.json`);
   await createFileAtomically(path, storedText(record), RECORD_MODE);
   // One write at a time: each replaces the whole file, and clears other temporary files of it.
-  let last: Promise<unknown> = Promise.resolve();
-  const inTurn = (write: () => Promise<void>): Promise<void> => {
-    const done = last.then(write);
-    last = done.catch(() => undefined);
-    return done;
-  };
+  const inTurn = inTurns();
   return {
     add: (change) =>
       inTurn(async () => {

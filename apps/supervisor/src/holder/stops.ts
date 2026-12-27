@@ -1,0 +1,154 @@
+import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import type { StopStrategy } from '@gsm/contract';
+import type { HolderRecord, HolderRequest } from '@gsm/contract/launch';
+import type { Logger } from '@gsm/contract/runtime';
+import { RefusedError } from '../ipc/refusal.ts';
+import type { RunLog } from './record.ts';
+import { inTurns } from './turns.ts';
+
+type Accepted = NonNullable<HolderRecord['stopAccepted']>;
+
+/** The spawned game and the record of its start. */
+export interface SpawnedGame {
+  readonly child: ChildProcess;
+  readonly record: RunLog;
+}
+
+/** What the stops of a run work on. */
+export interface StopSubject {
+  readonly strategy: StopStrategy;
+  /** The game, once it is spawned. */
+  readonly game: () => SpawnedGame | undefined;
+  readonly log: Logger;
+}
+
+/** The stops of one run, carried out one at a time. */
+export interface Stops {
+  /** The supervisor's stop: see `RunControl.stop`. */
+  requested(request: HolderRequest<'stop'>): Promise<void>;
+  /** The stop systemd asks for, delivered once. */
+  fromSystem(): Promise<void>;
+}
+
+/** What has been done so far. */
+interface Done {
+  /** The stop on record. */
+  accepted: Accepted | undefined;
+  /** Every attempt sent, so a late repeat of an earlier one is not sent again. */
+  readonly sent: Set<string>;
+  systemDelivered: boolean;
+}
+
+/**
+ * Whether a process has not been reaped, so its PID is still its own.
+ * @param child - The process.
+ * @returns True while it has one and has not ended.
+ */
+export function running(child: ChildProcess | undefined): child is ChildProcess & { pid: number } {
+  return child?.pid !== undefined && child.exitCode === null && child.signalCode === null;
+}
+
+/**
+ * Whether the stop strategy can still reach the game.
+ * @param child - The game.
+ * @param strategy - The strategy.
+ * @returns True when there is a game to signal, or one that still has its input open.
+ */
+function reachable(child: ChildProcess | undefined, strategy: StopStrategy): child is ChildProcess {
+  if (!running(child)) return false;
+  return strategy.kind !== 'stdin-command' || child.stdin?.writable === true;
+}
+
+/**
+ * Runs the stop strategy once. The command is the registered one, so the console input filter, which is
+ * for what people type, does not apply.
+ * @param subject - The run's stops.
+ * @returns False when nothing could be sent.
+ */
+function deliver(subject: StopSubject): boolean {
+  const { strategy, game, log } = subject;
+  const child = game()?.child;
+  if (strategy.kind === 'none' || !reachable(child, strategy)) {
+    log.warn('the stop cannot reach the game');
+    return false;
+  }
+  log.info({ strategy: strategy.kind }, 'stopping the game');
+  if (strategy.kind === 'signal') child.kill(strategy.signal);
+  else child.stdin?.write(`${strategy.command}\n`);
+  return true;
+}
+
+/**
+ * Puts a stop on record, or with `undefined` takes it off again.
+ * @param subject - The run's stops.
+ * @param done - What has been done.
+ * @param stopAccepted - The stop.
+ * @throws {Error} When the record cannot be written; nothing has changed then.
+ */
+async function record(subject: StopSubject, done: Done, stopAccepted: Accepted | undefined): Promise<void> {
+  await subject.game()?.record.confirm({ stopAccepted });
+  done.accepted = stopAccepted;
+}
+
+/**
+ * The supervisor's stop: on record first, then sent.
+ * @param subject - The run's stops.
+ * @param done - What has been done.
+ * @param request - The request.
+ * @throws {RefusedError} When nothing can take it or it cannot be recorded.
+ */
+async function requestedStop(subject: StopSubject, done: Done, request: HolderRequest<'stop'>): Promise<void> {
+  const { game, strategy, log } = subject;
+  const { attemptId, actor } = request;
+  if (done.sent.has(attemptId)) return;
+  if (!reachable(game()?.child, strategy)) throw new RefusedError('conflict');
+  const previous = done.accepted;
+  try {
+    await record(subject, done, { at: new Date().toISOString(), attemptId, actor });
+  } catch (error) {
+    log.error({ err: error }, 'the stop cannot be recorded, so it is refused');
+    throw new RefusedError('internal');
+  }
+  if (deliver(subject)) {
+    done.sent.add(attemptId);
+    return;
+  }
+  // The game closed its input or ended during the write: the record must not say the stop reached it.
+  await record(subject, done, previous).catch((error: unknown) => {
+    log.error({ err: error }, 'the unsent stop stays on record');
+  });
+  throw new RefusedError('conflict');
+}
+
+/**
+ * The stop systemd asks for. It is sent even when it cannot be recorded.
+ * @param subject - The run's stops.
+ * @param done - What has been done.
+ */
+async function systemStop(subject: StopSubject, done: Done): Promise<void> {
+  if (done.systemDelivered || !running(subject.game()?.child)) return;
+  done.systemDelivered = true;
+  // An earlier stop stays on record: its `attemptId` is what the supervisor looks for.
+  if (done.accepted === undefined) {
+    await record(subject, done, { at: new Date().toISOString(), attemptId: randomUUID() }).catch((error: unknown) => {
+      // The game is stopped all the same: saving it matters more than the record.
+      subject.log.error({ err: error }, 'the stop cannot be recorded');
+    });
+  }
+  deliver(subject);
+}
+
+/**
+ * The stops of one run.
+ * @param subject - What they work on.
+ * @returns Them, carried out in turn, so a repeated attempt is seen as one and records are written in order.
+ */
+export function createStops(subject: StopSubject): Stops {
+  const done: Done = { accepted: undefined, sent: new Set(), systemDelivered: false };
+  const inTurn = inTurns();
+  return {
+    requested: (request) => inTurn(() => requestedStop(subject, done, request)),
+    fromSystem: () => inTurn(() => systemStop(subject, done)),
+  };
+}
