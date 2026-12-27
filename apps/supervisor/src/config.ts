@@ -26,6 +26,8 @@ export const sharedSpec = {
   /** The root-owned policy file: runtimes, allowed environment names and caps (#137). */
   policyPath: { env: 'GSM_POLICY_PATH', schema: AbsolutePath, default: '/etc/gsm/policy.json' },
   logLevel: { env: 'GSM_LOG_LEVEL', schema: LogLevel, default: 'info' },
+  /** Where the holders keep their records; the supervisor reads them (ADR 0002 section 4). */
+  gameStateDir: { env: 'GSM_GAME_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-game' },
 } as const;
 
 /** The supervisor's settings (ADR 0002 sections 6 and 7); non-secret values come from the unit. */

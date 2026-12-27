@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
-import { RegistrationIdSchema, SERVER_STATES, ServerIdSchema } from '../protocol/common.ts';
+import { ActorSchema, RegistrationIdSchema, SERVER_STATES, ServerIdSchema } from '../protocol/common.ts';
 import { RegistrationSchema } from '../protocol/registration.ts';
 
 /** The version of both stored files. A higher one is refused and never overwritten. */
@@ -36,11 +36,46 @@ export const ProcessSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const Uuid = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
+/** A time as `toISOString` writes it. */
+const Instant = Type.String({ maxLength: 40, pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` });
+const Desired = Type.Union([Type.Literal('running'), Type.Literal('stopped')]);
+/** The identity systemd or the holder gives one run of a unit. */
+const RunId = Type.String({ minLength: 1, maxLength: 64 });
+
+/**
+ * The one operation that can be interrupted (ADR 0002 section 6): written before its first side effect
+ * and cleared when it completes.
+ */
+const OperationRecordSchema = Type.Object(
+  {
+    kind: Type.Enum(['start', 'stop', 'restart', 'forceKill', 'updateRestart']),
+    /** New for every attempt; a stop attempt's is sent to the holder. */
+    attemptId: Uuid,
+    /** The run it acts on; a start has none until the run is recorded. */
+    runId: Type.Optional(RunId),
+    /** The start it creates or applies to, which names the holder's record. */
+    startId: Type.Optional(Uuid),
+    actor: ActorSchema,
+    requestedAt: Instant,
+    /** For stops and starts. */
+    deadline: Type.Optional(Instant),
+    /** How far it got, in the words of the operation that wrote it. */
+    phase: Type.String({ minLength: 1, maxLength: 32 }),
+    prevDesired: Desired,
+    applyUpdate: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export type OperationRecord = Static<typeof OperationRecordSchema>;
+
 /** The identity of one run of a server's unit, written when the unit starts (ADR 0002 section 5). */
 const RunRecordSchema = Type.Object(
   {
     unit: Type.String({ minLength: 1, maxLength: 128 }),
-    runId: Type.String({ minLength: 1, maxLength: 64 }),
+    runId: RunId,
+    /** The start that made the run; the holder's record is kept under it. */
+    startId: Uuid,
     bootId: Type.String({ minLength: 1, maxLength: 64 }),
     holder: ProcessSchema,
     game: ProcessSchema,
@@ -60,11 +95,17 @@ const StateRecordSchema = Type.Object(
     ...stored,
     registrationId: RegistrationIdSchema,
     lifecycle: Type.Enum(SERVER_STATES),
-    desired: Type.Union([Type.Literal('running'), Type.Literal('stopped')]),
+    desired: Desired,
+    /** When `lifecycle` last changed. */
+    stateSince: Instant,
+    /** Why the state is what it is; fixed text, never a log line. */
+    detail: Type.Optional(Type.String({ maxLength: 200 })),
+    /** An operation that has not completed. */
+    op: Type.Optional(OperationRecordSchema),
     /** The run last started, for as long as it may still be alive. */
     run: Type.Optional(RunRecordSchema),
     /** Until when the inactivity countdown is held (`inactivity.hold`, ADR 0005 section 6); a past time holds nothing. */
-    holdUntil: Type.Optional(Type.String({ maxLength: 40, pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` })),
+    holdUntil: Type.Optional(Instant),
     directories: Type.Object({ install: directory, data: directory, working: directory }, { additionalProperties: false }),
   },
   { additionalProperties: false },

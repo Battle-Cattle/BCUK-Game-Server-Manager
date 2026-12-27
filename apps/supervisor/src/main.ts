@@ -7,11 +7,13 @@ import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
 import { holdHandlers } from './inactivity/hold.ts';
 import { jobHandlers } from './jobs/handlers.ts';
+import { stateHandlers } from './lifecycle/handlers.ts';
 import { createToolRegistry } from './jobs/registry.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createKeyedLock } from './registration/lock.ts';
 import { createDefinitionStore } from './store/definitions.ts';
 import { createSecretStore } from './store/secrets.ts';
+import { createSystemctlClient } from './systemd/client.ts';
 
 /** The exit code when the local interface cannot start (`EX_UNAVAILABLE`). */
 const EXIT_UNAVAILABLE = 69;
@@ -60,6 +62,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
+        ...stateHandlers({ store, systemctl: createSystemctlClient(), gameStateDir: config.gameStateDir, log, serverLock }),
       },
       secret: config.ipcSecret,
       log,

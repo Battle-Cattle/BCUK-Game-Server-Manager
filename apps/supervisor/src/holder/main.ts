@@ -1,6 +1,6 @@
 import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { loadPolicy, type Policy } from '@gsm/contract/launch';
-import { AbsolutePath, ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
+import { ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
 import { SocketError } from '../ipc/socket.ts';
 import { prepareConsoleLog } from './console-log.ts';
@@ -24,8 +24,6 @@ const EXIT_IO = 74;
 const holderSpec = {
   ...sharedSpec,
   ...consoleSpec,
-  /** Where the holder keeps its run records; the unit can write here (ADR 0002 section 4). */
-  gameStateDir: { env: 'GSM_GAME_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-game' },
 } as const;
 
 /**
