@@ -78,7 +78,16 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   'server.imported': Created,
   'server.deleted': Type.Object({ filesDeleted: Type.Boolean() }, { additionalProperties: false }),
   // `applyUpdate` is the explicit intent to apply staged files at this start, which ADR 0002 requires the audit to show.
-  'server.start': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
+  // `handoff` is what the service manager answered, so a start that was only asked for is not read as one that ran.
+  'server.start': Type.Object(
+    {
+      reason: Type.Optional(LifecycleReason),
+      applyUpdate: Type.Optional(Type.Boolean()),
+      handoff: Type.Optional(Type.Enum(['done', 'failed', 'unknown'])),
+      role: Type.Optional(Role),
+    },
+    { additionalProperties: false },
+  ),
   'server.stop': Type.Object({ reason: Type.Optional(LifecycleReason), graceful: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   'server.crash': Type.Object(

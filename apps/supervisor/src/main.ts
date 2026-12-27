@@ -8,6 +8,7 @@ import { SocketError } from './ipc/socket.ts';
 import { holdHandlers } from './inactivity/hold.ts';
 import { jobHandlers } from './jobs/handlers.ts';
 import { stateHandlers } from './lifecycle/handlers.ts';
+import { startHandlers } from './lifecycle/start.ts';
 import { createToolRegistry } from './jobs/registry.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createKeyedLock } from './registration/lock.ts';
@@ -15,8 +16,8 @@ import { createDefinitionStore } from './store/definitions.ts';
 import { createSecretStore } from './store/secrets.ts';
 import { createSystemctlClient } from './systemd/client.ts';
 
-/** How long a state report waits for `systemctl`, under the server's lock: less than the API waits for the report. */
-const REPORT_SYSTEMCTL_MS = 5000;
+/** How long one call of `systemctl` may take: less than the API waits for the answer it is part of. */
+const SYSTEMCTL_MS = 5000;
 
 /** The exit code when the local interface cannot start (`EX_UNAVAILABLE`). */
 const EXIT_UNAVAILABLE = 69;
@@ -54,6 +55,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const secrets = createSecretStore(config.stateDir);
     const serverLock = createKeyedLock();
     const tools = createToolRegistry(policy.tools);
+    const systemctl = createSystemctlClient({ timeoutMs: SYSTEMCTL_MS });
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
@@ -65,7 +67,8 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
-        ...stateHandlers({ store, systemctl: createSystemctlClient({ timeoutMs: REPORT_SYSTEMCTL_MS }), gameStateDir: config.gameStateDir, log, serverLock }),
+        ...stateHandlers({ store, systemctl, gameStateDir: config.gameStateDir, log, serverLock }),
+        ...startHandlers({ store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock }),
       },
       secret: config.ipcSecret,
       log,

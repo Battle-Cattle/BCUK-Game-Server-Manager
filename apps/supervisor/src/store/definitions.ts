@@ -13,6 +13,7 @@ import {
   type Policy,
   type Refusal,
   type RunRecord,
+  type StartRequest,
   type StateRecord,
 } from '@gsm/contract/launch';
 import { sameDirectories, type DirectorySet } from '../directories/identity.ts';
@@ -103,6 +104,12 @@ export interface DefinitionStore {
    */
   setProcessState(serverId: string, registrationId: string, state: ProcessState): Promise<boolean>;
   /**
+   * Writes `start/<id>.json`, what the holder is handed for one start (ADR 0002 section 4).
+   * @param request - The start request.
+   * @throws {Error} When it cannot be written.
+   */
+  writeStartRequest(request: StartRequest): Promise<void>;
+  /**
    * @returns Every state record that can be read, and the servers whose record cannot.
    * @throws {Error} When the directory cannot be listed.
    */
@@ -179,6 +186,7 @@ function checkForStart(state: StateRecord, launchHash: string, launch: Registrat
 interface Directories {
   readonly servers: string;
   readonly launch: string;
+  readonly start: string;
 }
 
 /**
@@ -324,6 +332,18 @@ async function saveProcessState(dirs: Directories, serverId: string, registratio
 }
 
 /**
+ * {@link DefinitionStore.writeStartRequest}.
+ * @param dirs - The store's directories.
+ * @param request - The start request.
+ */
+async function saveStartRequest(dirs: Directories, request: StartRequest): Promise<void> {
+  const path = fileIn(dirs.start, request.serverId);
+  // Read by the game user's group, as `launch/` is.
+  await ensureDirectory(dirs.start, 0o750);
+  await writeFileAtomically(path, JSON.stringify(request), 0o640);
+}
+
+/**
  * {@link DefinitionStore.remove}.
  * @param dirs - The store's directories.
  * @param serverId - The server.
@@ -333,6 +353,9 @@ async function saveProcessState(dirs: Directories, serverId: string, registratio
 async function removeDefinition(dirs: Directories, serverId: string, removed?: () => void): Promise<boolean> {
   const existing = await readChangeable(dirs, serverId);
   await ensureDirectories(dirs);
+  // The start request goes first: failing on it then leaves the registration, and its secrets, to be removed again.
+  await ensureDirectory(dirs.start, 0o750);
+  await removeFile(fileIn(dirs.start, serverId));
   await removeFile(fileIn(dirs.servers, serverId), removed);
   // Also clears a launch file that a stopped registration or removal left behind.
   await removeFile(fileIn(dirs.launch, serverId));
@@ -404,17 +427,18 @@ function countServers(dirs: Directories): number | undefined {
 }
 
 /**
- * Creates the store under the supervisor's state directory: `servers/` (the supervisor only) and
- * `launch/` (also read by the game user's group, which the installation gives the directory).
+ * Creates the store under the supervisor's state directory: `servers/` (the supervisor only), and
+ * `launch/` and `start/` (also read by the game user's group, which the installation gives them).
  * @param stateDir - The state directory, which must exist.
  * @param policy - The policy from the root-owned file.
  * @returns The store.
  */
 export function createDefinitionStore(stateDir: string, policy: Policy): DefinitionStore {
-  const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch') };
+  const dirs: Directories = { servers: join(stateDir, 'servers'), launch: join(stateDir, 'launch'), start: join(stateDir, 'start') };
   return {
     save: (serverId, entry, hooks) => saveDefinition(dirs, serverId, entry, hooks),
     setProcessState: (serverId, registrationId, state) => saveProcessState(dirs, serverId, registrationId, state),
+    writeStartRequest: (request) => saveStartRequest(dirs, request),
     list: () => listDefinitions(dirs),
     setHold: (record, holdUntil, written) =>
       writeFileAtomically(fileIn(dirs.servers, record.serverId), JSON.stringify({ ...record, holdUntil }), 0o600, written),
