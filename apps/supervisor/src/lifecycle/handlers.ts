@@ -61,13 +61,25 @@ async function evidenceOf(deps: StateDeps, record: StateRecord): Promise<Evidenc
 }
 
 /**
+ * The report of a server that a listing ran out of time for.
+ * @param serverId - The server.
+ * @returns The report.
+ */
+function lateReport(serverId: string): ServerStateReport {
+  return unreadableReport(serverId, "the server's state was not read in time");
+}
+
+/**
  * The report of one server, read under its lock so it is not taken between the steps of an operation.
  * @param deps - What reporting works with.
  * @param serverId - The server.
+ * @param deadline - A listing's, after which nothing is read.
  * @returns The report, or undefined when the server is not registered.
  */
-async function stateOf(deps: StateDeps, serverId: string): Promise<ServerStateReport | undefined> {
+async function stateOf(deps: StateDeps, serverId: string, deadline?: AbortSignal): Promise<ServerStateReport | undefined> {
   return deps.serverLock(serverId, async () => {
+    // The lock may have come only after the listing had already answered.
+    if (deadline?.aborted === true) return lateReport(serverId);
     try {
       const record = await deps.store.read(serverId);
       return record === undefined ? undefined : reportOf(record, await evidenceOf(deps, record));
@@ -88,8 +100,7 @@ async function stateOf(deps: StateDeps, serverId: string): Promise<ServerStateRe
  * @returns The report, or undefined when the server is not registered.
  */
 function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, late: Promise<void>): Promise<ServerStateReport | undefined> {
-  const tooLate = (): ServerStateReport => unreadableReport(serverId, "the server's state was not read in time");
-  return deadline.aborted ? Promise.resolve(tooLate()) : Promise.race([stateOf(deps, serverId), late.then(tooLate)]);
+  return deadline.aborted ? Promise.resolve(lateReport(serverId)) : Promise.race([stateOf(deps, serverId, deadline), late.then(() => lateReport(serverId))]);
 }
 
 /**

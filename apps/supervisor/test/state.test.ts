@@ -287,6 +287,20 @@ describe('listStates', () => {
     expect(listed.servers[0]).toMatchObject({ serverId: 'alpha', state: 'unknown', detail: "the server's state was not read in time" });
     expect(listed.servers.at(-1)).toMatchObject({ serverId: 'broken-8', detail: "the server's state was not read in time" });
   });
+
+  it('reads nothing for a listing whose time ran out while it waited for the lock', async () => {
+    const serverLock = createKeyedLock();
+    const show = vi.fn(() => Promise.resolve(shown));
+    const waiting = stateHandlers({ store, systemctl: { show, start: () => Promise.resolve('failed'), kill: () => Promise.resolve('failed') }, gameStateDir: dir, log: log as never, serverLock, listMs: 20 });
+    let release = (): void => {};
+    const held = serverLock('alpha', () => new Promise<void>((resolve) => { release = resolve; }));
+    const listed = (await waiting.listStates?.({})) as { servers: { state: string }[] };
+    expect(listed.servers).toMatchObject([{ state: 'unknown' }]);
+    release();
+    await held;
+    await serverLock('alpha', () => Promise.resolve());
+    expect(show).not.toHaveBeenCalled();
+  });
 });
 
 describe('liveness', () => {
