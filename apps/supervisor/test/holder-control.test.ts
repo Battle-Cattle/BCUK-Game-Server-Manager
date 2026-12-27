@@ -397,25 +397,54 @@ describe('the holder socket', () => {
     expect((await attest())?.holder.pid).toBe(process.pid);
   }, 20_000);
 
-  it('for `ExecStop`, waits for the named game when the holder dies before it answers', async () => {
+  // A holder that gives one answer per request and then stops listening, so it dies with its game alive.
+  const dyingHolder = async (answers: readonly [number, object][]): Promise<void> => {
+    let asked = 0;
+    const dying = createServer((connection) => {
+      const [status, body] = answers[asked] ?? [500, {}];
+      asked += 1;
+      // Before the last answer, so whoever asks next finds nobody.
+      if (asked === answers.length) dying.close();
+      connection.resume().end(`HTTP/1.1 ${String(status)} Answer\r\nconnection: close\r\n\r\n${JSON.stringify(body)}`);
+    });
+    await new Promise<void>((resolve) => dying.listen(socket, resolve));
+  };
+  const sleeper = async (): Promise<ChildProcess> => {
     const game = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
     processes.push(game);
     await once(game, 'spawn');
-    const named = identifyOwnProcess(game.pid ?? 0);
+    return game;
+  };
+  const holderSays = (child: object): [number, object] => {
     const holder = { pid: process.pid, startTicks: '1', executable: { device: '1', inode: '1' } };
-    const body = JSON.stringify({ protocol: PROTOCOL, startId: START, holder, game: named });
-    const dying = createServer((connection) => {
-      // Stops listening before the answer, so the stop finds nobody.
-      dying.close();
-      connection.resume().end(`HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n${body}`);
-    });
-    await new Promise<void>((resolve) => dying.listen(socket, resolve));
+    return [200, { protocol: PROTOCOL, startId: START, holder, ...child }];
+  };
+  const accepted: [number, object] = [200, { accepted: true }];
+
+  it.each([
+    ['described, and dies before it answers the stop', (pid: number) => [holderSays({ childPid: pid, game: identifyOwnProcess(pid) })]],
+    ['it cannot describe', (pid: number) => [holderSays({ childPid: pid }), accepted]],
+    ['spawned after the first look', (pid: number) => [holderSays({}), accepted, holderSays({ childPid: pid })]],
+  ])('for `ExecStop`, waits for a game %s', async (_name, answers) => {
+    const game = await sleeper();
+    await dyingHolder(answers(game.pid ?? 0));
     let returned: number | undefined;
     const helper = runStopHelper(['alpha'], env).then((code) => (returned = code));
     await sleep(1000);
     expect(returned).toBeUndefined();
     game.kill('SIGKILL');
     expect(await helper).toBe(0);
+  });
+
+  it('for `ExecStop`, goes on waiting when the holder never says which game it runs', async () => {
+    await dyingHolder([[500, { error: { code: 'internal', message: 'no' } }], accepted]);
+    const abort = new AbortController();
+    let returned: number | undefined;
+    const helper = runStopHelper(['alpha'], env, abort.signal).then((code) => (returned = code));
+    await sleep(1000);
+    expect(returned).toBeUndefined();
+    abort.abort();
+    expect(await helper).toBe(69);
   });
 
   describe('with something already at the socket', () => {
@@ -519,6 +548,7 @@ describe('a control with no game to reach', () => {
     run.attach(child, unused);
     const answer = run.attest();
     expect(answer).not.toHaveProperty('game');
+    expect(answer.childPid).toBe(child.pid);
     expect(answer.holder.pid).toBe(process.pid);
   });
 

@@ -93,7 +93,7 @@ async function record(subject: StopSubject, done: Done, stopAccepted: Accepted):
 
 /**
  * Takes a stop that could not be sent off the record. It is gone from what the holder writes next even
- * when this write fails, so the record's next change, the exit at the latest, removes it from the file.
+ * when this write fails, so the record's next successful write removes it from the file.
  * @param subject - The run's stops.
  * @param done - What has been done.
  * @param previous - The stop on record before it, if any.

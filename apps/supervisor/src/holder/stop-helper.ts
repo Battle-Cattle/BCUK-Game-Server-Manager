@@ -1,10 +1,10 @@
 import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
-import { isHolderResponse, type HolderResponse } from '@gsm/contract/launch';
+import { isHolderResponse } from '@gsm/contract/launch';
 import { ConfigError, createLogger, EXIT_CONFIG, loadConfig, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
-import { readProcess } from '../identity/proc.ts';
+import { mayBeRunning, readProcess } from '../identity/proc.ts';
 import { askHolder, nobodyListens } from './client.ts';
 import { consoleSpec, holderSocketPath } from './socket-path.ts';
 
@@ -32,24 +32,61 @@ function listening(path: string): Promise<boolean> {
   });
 }
 
+/** A game process to wait for. */
+interface Child {
+  readonly pid: number;
+  /** Absent when neither the holder nor the helper could read it. */
+  readonly startTicks: string | undefined;
+}
+
+/** What the holder has said of its game: `unknown` when something listens but did not say. */
+type Sight = { readonly kind: 'absent' } | { readonly kind: 'unknown' } | { readonly kind: 'seen'; readonly child?: Child };
+
 /**
- * The game the holder says it runs.
+ * Asks the holder which game process it runs.
  * @param path - The holder's socket.
- * @returns It, or undefined when the holder does not say.
+ * @returns What it said.
  */
-async function attestedGame(path: string): Promise<HolderResponse<'attest'>['game']> {
+async function look(path: string): Promise<Sight> {
   const answer = await askHolder(path, 'attest', {}, ANSWER_MS);
-  return answer.kind === 'ok' && isHolderResponse('attest', answer.body) ? answer.body.game : undefined;
+  if (answer.kind === 'gone') return { kind: 'absent' };
+  if (answer.kind !== 'ok' || !isHolderResponse('attest', answer.body)) return { kind: 'unknown' };
+  const { childPid: pid, game } = answer.body;
+  if (pid === undefined) return { kind: 'seen' };
+  return { kind: 'seen', child: { pid, startTicks: game?.startTicks ?? (await readProcess(pid))?.startTicks } };
+}
+
+/**
+ * What is known after the stop was asked for. A game may have been spawned since the first look.
+ * @param path - The holder's socket.
+ * @param before - What the first look found.
+ * @returns The first look when it named a game or nothing answers any more, or else a new one.
+ */
+async function lookAgain(path: string, before: Sight): Promise<Sight> {
+  if (before.kind === 'seen' && before.child !== undefined) return before;
+  const after = await look(path);
+  return after.kind === 'absent' ? before : after;
+}
+
+/**
+ * Whether there may still be a game to wait for once the holder has gone.
+ * @param sight - What the holder said.
+ * @returns True while there may be. A game the holder never described cannot be seen to end.
+ */
+async function gameMayRun(sight: Sight): Promise<boolean> {
+  if (sight.kind === 'unknown') return true;
+  if (sight.kind === 'absent' || sight.child === undefined) return false;
+  return mayBeRunning(sight.child.pid, sight.child.startTicks);
 }
 
 /**
  * Waits until the holder has gone, and the game with it: a holder that dies can leave its game running.
  * @param path - The holder's socket.
- * @param game - The game, when the holder named it.
+ * @param sight - What the holder said of its game.
+ * @param abort - Ends the wait.
  */
-async function waitForEnd(path: string, game: HolderResponse<'attest'>['game']): Promise<void> {
-  while (await listening(path)) await sleep(POLL_MS);
-  while (game !== undefined && (await readProcess(game.pid))?.startTicks === game.startTicks) await sleep(POLL_MS);
+async function waitForEnd(path: string, sight: Sight, abort: AbortSignal | undefined): Promise<void> {
+  while ((await listening(path)) || (await gameMayRun(sight))) await sleep(POLL_MS, undefined, { signal: abort });
 }
 
 /**
@@ -57,19 +94,19 @@ async function waitForEnd(path: string, game: HolderResponse<'attest'>['game']):
  * unit's `TimeoutStopSec` bounds it, and returning early would let systemd signal a game that is saving.
  * @param path - The holder's socket.
  * @param log - The helper's logger.
+ * @param abort - Ends the wait.
  * @returns The exit code.
  */
-async function stopAndWait(path: string, log: Logger): Promise<number> {
-  // Named before the stop, so it is known even if the holder dies on the way.
-  const game = await attestedGame(path);
+async function stopAndWait(path: string, log: Logger, abort: AbortSignal | undefined): Promise<number> {
+  // Looked at before the stop, so the game is known even if the holder dies on the way.
+  const before = await look(path);
   let answer = await askHolder(path, 'shutdown', {}, ANSWER_MS);
   // A repeat does nothing more, so ask until the holder has answered.
   while (answer.kind === 'no-answer') {
-    await sleep(POLL_MS);
+    await sleep(POLL_MS, undefined, { signal: abort });
     answer = await askHolder(path, 'shutdown', {}, ANSWER_MS);
   }
-  // A holder that dies before it answers can leave the game it named running.
-  if (answer.kind === 'gone' && game === undefined) {
+  if (answer.kind === 'gone' && before.kind === 'absent') {
     log.info('no holder is listening, so there is nothing to stop');
     return 0;
   }
@@ -79,8 +116,9 @@ async function stopAndWait(path: string, log: Logger): Promise<number> {
     log.error({ code: answer.code }, 'the holder refused the stop');
     return EXIT_UNAVAILABLE;
   }
-  // Asked again for a game that was spawned after the first request.
-  await waitForEnd(path, game ?? (await attestedGame(path)));
+  const sight = await lookAgain(path, before);
+  if (sight.kind === 'unknown') log.warn('the holder did not say which game it runs, so the wait lasts until systemd ends it');
+  await waitForEnd(path, sight, abort);
   return 0;
 }
 
@@ -88,9 +126,10 @@ async function stopAndWait(path: string, log: Logger): Promise<number> {
  * `gsm-holder-stop <id>`, the unit's `ExecStop` (ADR 0002 section 4).
  * @param args - The command-line arguments: the server ID.
  * @param env - The process environment.
+ * @param abort - Ends the wait; only tests use it.
  * @returns The exit code.
  */
-export async function runStopHelper(args: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+export async function runStopHelper(args: readonly string[], env: NodeJS.ProcessEnv, abort?: AbortSignal): Promise<number> {
   let log = createLogger('gsm-holder-stop', 'info');
   const [serverId, ...rest] = args;
   if (serverId === undefined || rest.length > 0 || !new RegExp(SERVER_ID_PATTERN, 'u').test(serverId)) {
@@ -100,7 +139,7 @@ export async function runStopHelper(args: readonly string[], env: NodeJS.Process
   try {
     const config = loadConfig(helperSpec, env);
     log = createLogger('gsm-holder-stop', config.logLevel);
-    return await stopAndWait(holderSocketPath(config.consoleDir, serverId), log);
+    return await stopAndWait(holderSocketPath(config.consoleDir, serverId), log, abort);
   } catch (error) {
     if (error instanceof ConfigError) {
       log.fatal({ problems: error.problems }, 'invalid configuration');

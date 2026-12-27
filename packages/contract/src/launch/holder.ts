@@ -82,11 +82,22 @@ const request = { protocol: ProtocolVersionSchema };
  * version: the holder refuses a request of another major before acting on it.
  */
 export const HOLDER_OPERATIONS = {
-  /** The holder's attestation of the run (ADR 0002 section 5, rule 5) and whether it is ready. */
+  /**
+   * The holder's attestation of the run (ADR 0002 section 5, rule 5) and whether it is ready. `childPid` is
+   * there while a game process runs, even one that `game` cannot describe: it is for waiting on the game,
+   * never for signalling it.
+   */
   attest: {
     request: Type.Object(request, strict),
     response: Type.Object(
-      { protocol: ProtocolVersionSchema, startId: Uuid, holder: ProcessSchema, game: Type.Optional(GameSchema), readyAt: Type.Optional(Timestamp) },
+      {
+        protocol: ProtocolVersionSchema,
+        startId: Uuid,
+        holder: ProcessSchema,
+        childPid: Type.Optional(Type.Integer({ minimum: 1 })),
+        game: Type.Optional(GameSchema),
+        readyAt: Type.Optional(Timestamp),
+      },
       strict,
     ),
   },

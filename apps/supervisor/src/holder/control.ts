@@ -20,7 +20,8 @@ export interface RunControl {
   attach(child: ChildProcess, record: RunLog): void;
   /**
    * What the holder says of itself and the game now, read again for every call (ADR 0002 section 5, rule 5).
-   * @returns The attestation; without `game` when there is none that can be identified.
+   * @returns The attestation; without `game` when there is none that can be identified, and without
+   *   `childPid` only when no game process runs.
    * @throws {RefusedError} When the holder cannot identify itself.
    */
   attest(): Attestation;
@@ -70,7 +71,12 @@ function attestation(startId: string, child: ChildProcess | undefined): Attestat
   const own = identifyOwnProcess(process.pid);
   if (own === undefined) throw new RefusedError('internal');
   const { pid, startTicks, executable } = own;
-  const answer: Attestation = { protocol: { ...PROTOCOL_VERSION }, startId, holder: { pid, startTicks, executable } };
+  const answer: Attestation = {
+    protocol: { ...PROTOCOL_VERSION },
+    startId,
+    holder: { pid, startTicks, executable },
+    ...(running(child) ? { childPid: child.pid } : {}),
+  };
   const game = identifyGame(child);
   const whole = { ...answer, ...(game === undefined ? {} : { game }) };
   return isHolderResponse('attest', whole) ? whole : answer;
