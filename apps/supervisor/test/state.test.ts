@@ -205,6 +205,32 @@ describe('getState', () => {
     expect(await get()).toMatchObject({ state: 'unknown', detail: "the holder's record cannot be used" });
   });
 
+  it.each<[string, 'running' | 'stopped', boolean, string]>([
+    ['a running server with a live unit', 'running', true, 'unknown'],
+    ['a running server with an ended unit', 'running', false, 'unknown'],
+    ['a stopped server with an ended unit', 'stopped', false, 'stopped'],
+  ])('reports %s and a corrupt holder record as expected', async (_name, lifecycle, live, state) => {
+    await set(lifecycle, { run: run() });
+    holderRecord(FIRST);
+    writeFileSync(join(dir, 'runs', 'alpha', `${FIRST}.json`), '{');
+    if (live) shown = active();
+    expect(await get()).toMatchObject({ state });
+  });
+
+  it('keeps an unaccounted live unit stale when the holder record is corrupt', async () => {
+    await set('running', { run: run() });
+    holderRecord(FIRST);
+    writeFileSync(join(dir, 'runs', 'alpha', `${FIRST}.json`), '{');
+    shown = active('b'.repeat(32));
+    expect(await get()).toMatchObject({ state: 'stale' });
+  });
+
+  it.each(['2026-12-27T99:00:00.000Z', '2026-02-30T00:00:00.000Z'])('does not read a record dated %s', async (stateSince) => {
+    const file = join(dir, 'servers', 'alpha.json');
+    writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), stateSince }));
+    expect(await get()).toMatchObject({ state: 'unknown', detail: "the server's record cannot be used" });
+  });
+
   it('reports processes left in the cgroup of an ended unit as stale', async () => {
     await set('running', { run: run() });
     mkdirSync(join(dir, 'cgroup', 'unit'), { recursive: true });
@@ -255,6 +281,15 @@ describe('liveness', () => {
     writeFileSync(join(root, 'empty', 'cgroup.events'), 'populated 0\nfrozen 0\n');
     const found = await Promise.all(['', '/empty', '/missing', '/odd', '/empty/../empty'].map((group) => cgroupPopulated(group, root)));
     expect(found).toEqual([false, false, false, true, true]);
+  });
+
+  it('counts a game as alive when its stat line is not one', async () => {
+    const proc = join(dir, 'proc');
+    mkdirSync(join(proc, '4242'), { recursive: true });
+    mkdirSync(join(proc, 'sys', 'kernel', 'random'), { recursive: true });
+    writeFileSync(join(proc, 'sys', 'kernel', 'random', 'boot_id'), 'x\n');
+    writeFileSync(join(proc, '4242', 'stat'), '4242 (game) S 1');
+    expect(await recordedGameAlive({ bootId: 'x', pid: 4242, startTicks: '1' }, proc)).toBe(true);
   });
 
   it('counts a game as alive when the boot cannot be read', async () => {

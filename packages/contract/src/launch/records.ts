@@ -38,7 +38,7 @@ export const ProcessSchema = Type.Object(
 
 const Uuid = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
 /** A time as `toISOString` writes it. */
-const Instant = Type.String({ maxLength: 40, pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` });
+const Instant = Type.String({ format: 'date-time', maxLength: 40, pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` });
 const Desired = Type.Union([Type.Literal('running'), Type.Literal('stopped')]);
 /** The identity systemd or the holder gives one run of a unit. */
 const RunId = Type.String({ minLength: 1, maxLength: 64 });

@@ -47,6 +47,8 @@ function exited(holder: HolderRecord, requested: ServerState): Finding {
   return holder.stopAccepted === undefined ? { state: 'failed', detail: 'the game has exited', at } : { state: requested, at };
 }
 
+const UNUSABLE_HOLDER: Finding = { state: 'unknown', detail: "the holder's record cannot be used" };
+
 /**
  * Why a live unit is not one the record accounts for.
  * @param record - The stored record.
@@ -83,6 +85,7 @@ function underWay(record: StateRecord, unit: UnitShow): Finding {
 function liveUnit(record: StateRecord, unit: UnitShow, holder: HolderRead): Finding {
   const detail = unaccounted(record, unit, holder);
   if (detail !== undefined) return { state: 'stale', detail };
+  if (holder === 'unusable') return UNUSABLE_HOLDER;
   return typeof holder !== 'string' && holder.exit !== undefined ? exited(holder, 'stopping') : underWay(record, unit);
 }
 
@@ -104,10 +107,11 @@ function ended(holder: HolderRead): Finding {
  * @returns The finding.
  */
 function endedUnit(record: StateRecord, holder: HolderRead): Finding {
-  if (record.op === undefined) return UNDER_WAY.has(record.lifecycle) ? ended(holder) : { state: record.lifecycle };
-  if (holder === 'unusable') return { state: 'unknown', detail: "the holder's record cannot be used" };
+  // With no operation and no run claimed, the holder's record decides nothing.
+  if (record.op === undefined && !UNDER_WAY.has(record.lifecycle)) return { state: record.lifecycle };
+  if (holder === 'unusable') return UNUSABLE_HOLDER;
   // The unit may not have been started yet, or may never be: nothing here tells the two apart (#25).
-  if (holder === 'absent' && record.op.kind === 'start') return { state: 'unknown', detail: 'the start has no record yet' };
+  if (holder === 'absent' && record.op?.kind === 'start') return { state: 'unknown', detail: 'the start has no record yet' };
   return ended(holder);
 }
 

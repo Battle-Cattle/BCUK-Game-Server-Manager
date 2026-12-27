@@ -15,6 +15,9 @@ import { createDefinitionStore } from './store/definitions.ts';
 import { createSecretStore } from './store/secrets.ts';
 import { createSystemctlClient } from './systemd/client.ts';
 
+/** How long a state report waits for `systemctl`, under the server's lock: less than the API waits for the report. */
+const REPORT_SYSTEMCTL_MS = 5000;
+
 /** The exit code when the local interface cannot start (`EX_UNAVAILABLE`). */
 const EXIT_UNAVAILABLE = 69;
 
@@ -62,7 +65,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
-        ...stateHandlers({ store, systemctl: createSystemctlClient(), gameStateDir: config.gameStateDir, log, serverLock }),
+        ...stateHandlers({ store, systemctl: createSystemctlClient({ timeoutMs: REPORT_SYSTEMCTL_MS }), gameStateDir: config.gameStateDir, log, serverLock }),
       },
       secret: config.ipcSecret,
       log,
