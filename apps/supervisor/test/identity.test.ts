@@ -40,6 +40,7 @@ beforeEach(async () => {
   run = {
     unit: unitName('alpha'),
     runId: 'invocation-1',
+    startId: '33333333-3333-4333-8333-333333333333',
     bootId: await readBootId(),
     // The child stands for both processes of the unit.
     holder: recorded,
@@ -56,6 +57,7 @@ beforeEach(async () => {
     definitionHash: hash,
     registration: {} as StateRecord['registration'],
     lifecycle: 'running',
+    stateSince: '2026-12-23T00:00:00.000Z',
     desired: 'running',
     directories: { install: identity, data: identity, working: identity },
     run,

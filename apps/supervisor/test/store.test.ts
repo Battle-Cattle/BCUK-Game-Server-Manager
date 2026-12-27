@@ -105,7 +105,7 @@ describe('definition store', () => {
     }
     expect([statSync(join(dir, 'servers')).mode & 0o777, statSync(join(dir, 'launch')).mode & 0o777]).toEqual([0o700, 0o750]);
     const hash = definitionHash(registration);
-    expect(json(stateFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration, registrationId, lifecycle: 'stopped', desired: 'stopped', directories });
+    expect(json(stateFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', stateSince: expect.any(String) as string, definitionHash: hash, registration, registrationId, lifecycle: 'stopped', desired: 'stopped', directories });
     expect(json(launchFile())).toEqual({ schemaVersion: 1, serverId: 'alpha', definitionHash: hash, registration });
     expect(statSync(stateFile()).mode & 0o777).toBe(0o600);
     // The holder's group reads the launch file, whatever the umask is.
@@ -135,6 +135,7 @@ describe('definition store', () => {
     run: {
       unit: 'gsm-server@alpha.service',
       runId: 'r1',
+      startId: '33333333-3333-4333-8333-333333333333',
       bootId: 'b1',
       holder: { pid: 10, startTicks: '100', executable: { device: '1', inode: '2' } },
       game: { pid: 11, startTicks: '101', executable: { device: '1', inode: '3' } },
@@ -152,6 +153,30 @@ describe('definition store', () => {
     expect(await store.read('alpha')).toMatchObject(running);
     expect(await store.setProcessState('alpha', registrationId, { lifecycle: 'stopped', desired: 'stopped' })).toBe(true);
     expect(await store.read('alpha')).not.toHaveProperty('run');
+  });
+
+  it('keeps the operation and detail only while a writer gives them, and dates each change of state', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-27T10:00:00.000Z') });
+    await store.save('alpha', { registrationId, registration, directories });
+    const op = {
+      kind: 'start',
+      attemptId: registrationId,
+      actor: { userId: 'u1', role: 'admin', requestId: 'req-1' },
+      requestedAt: '2026-12-27T10:00:00.000Z',
+      phase: 'requested',
+      prevDesired: 'stopped',
+      applyUpdate: false,
+    } as const;
+    vi.setSystemTime(new Date('2026-12-27T11:00:00.000Z'));
+    await store.setProcessState('alpha', registrationId, { lifecycle: 'starting', desired: 'running', op, detail: 'waiting' });
+    vi.setSystemTime(new Date('2026-12-27T12:00:00.000Z'));
+    await store.setProcessState('alpha', registrationId, { lifecycle: 'starting', desired: 'running', op });
+    expect(await store.read('alpha')).toMatchObject({ op, stateSince: '2026-12-27T11:00:00.000Z' });
+    expect(await store.read('alpha')).not.toHaveProperty('detail');
+    await store.setProcessState('alpha', registrationId, { lifecycle: 'running', desired: 'running' });
+    expect(await store.read('alpha')).toMatchObject({ stateSince: '2026-12-27T12:00:00.000Z' });
+    expect(await store.read('alpha')).not.toHaveProperty('op');
+    vi.useRealTimers();
   });
 
   it('never applies the state of one registration to another under the same ID', async () => {

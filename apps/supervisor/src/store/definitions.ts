@@ -7,6 +7,7 @@ import {
   parseStateRecord,
   RECORD_VERSION,
   type LaunchRecord,
+  type OperationRecord,
   validateRegistration,
   type ParsedRecord,
   type Policy,
@@ -55,6 +56,9 @@ interface ProcessState {
   readonly desired: StateRecord['desired'];
   /** Omitted once no process of the run can be alive. */
   readonly run?: RunRecord;
+  /** Omitted once no operation is in flight. */
+  readonly op?: OperationRecord;
+  readonly detail?: string;
 }
 
 /** What a caller of a save is told. */
@@ -248,7 +252,8 @@ function sameRegistration(found: StateRecord | undefined, registrationId: string
  */
 function stateOf(existing: StateRecord | undefined, record: LaunchRecord, entry: DefinitionEntry): StateRecord {
   const { registrationId, directories } = entry;
-  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', directories };
+  const stateSince = existing?.stateSince ?? new Date().toISOString();
+  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', stateSince, directories };
 }
 
 /**
@@ -285,6 +290,21 @@ async function saveDefinition(
 }
 
 /**
+ * A record with its process state replaced as a whole.
+ * @param existing - The stored record.
+ * @param state - The new process state.
+ * @returns The record to store; `stateSince` moves only when the lifecycle does.
+ */
+function withProcessState(existing: StateRecord, state: ProcessState): StateRecord {
+  const kept = { ...existing };
+  delete kept.run;
+  delete kept.op;
+  delete kept.detail;
+  const stateSince = state.lifecycle === existing.lifecycle ? existing.stateSince : new Date().toISOString();
+  return { ...kept, ...state, stateSince };
+}
+
+/**
  * {@link DefinitionStore.setProcessState}.
  * @param dirs - The store's directories.
  * @param serverId - The server.
@@ -295,9 +315,7 @@ async function saveDefinition(
 async function saveProcessState(dirs: Directories, serverId: string, registrationId: string, state: ProcessState): Promise<boolean> {
   const existing = await readState(dirs, serverId);
   if (existing?.registrationId !== registrationId) return false;
-  const next: StateRecord = { ...existing, lifecycle: state.lifecycle, desired: state.desired };
-  if (state.run === undefined) delete next.run;
-  else next.run = state.run;
+  const next = withProcessState(existing, state);
   const text = JSON.stringify(next);
   // A record that could not be read back would lose the run it is meant to keep.
   if (parseStateRecord(serverId, text).kind !== 'ok' || Buffer.byteLength(text) > MAX_FILE_BYTES) throw new RangeError('the process state cannot be stored');

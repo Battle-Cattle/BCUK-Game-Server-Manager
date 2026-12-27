@@ -18,4 +18,4 @@ export {
   type HolderResponse,
   type StartRequest,
 } from './holder.ts';
-export { parseLaunchRecord, parseStateRecord, RECORD_VERSION, type LaunchRecord, type ParsedRecord, type RunRecord, type StateRecord } from './records.ts';
+export { parseLaunchRecord, parseStateRecord, RECORD_VERSION, type LaunchRecord, type OperationRecord, type ParsedRecord, type RunRecord, type StateRecord } from './records.ts';

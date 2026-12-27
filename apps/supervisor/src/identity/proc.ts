@@ -31,10 +31,13 @@ function statFields(stat: string): string[] {
  * The start time of a process that can still run.
  * @param stat - The text of its `/proc` stat file.
  * @returns The ticks, or undefined for one that has exited and only waits to be reaped.
+ * @throws {Error} For a text too short to be a stat line, which says nothing about the process.
  */
 function startTicksOf(stat: string): string | undefined {
   const fields = statFields(stat);
-  return fields[0] === 'Z' || fields[0] === 'X' ? undefined : fields[19];
+  if (fields[0] === 'Z' || fields[0] === 'X') return undefined;
+  if (fields[19] === undefined) throw new Error('not a stat line');
+  return fields[19];
 }
 
 /**

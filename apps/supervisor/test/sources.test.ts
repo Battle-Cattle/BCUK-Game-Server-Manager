@@ -75,6 +75,7 @@ describe('the identity sources', () => {
       registration: registered,
       lifecycle: 'running',
       desired: 'running',
+      stateSince: '2026-12-23T00:00:00.000Z',
       directories: { install: directory, data: directory, working: directory },
     };
     expected = { argv: [process.execPath, '-e', GAME], gameUid: uid, supervisorUid: uid, stopTimedOut: false };
@@ -100,6 +101,7 @@ describe('the identity sources', () => {
     return {
       unit: UNIT,
       runId: unit?.runId ?? '',
+      startId: START,
       bootId: await sources.bootId(),
       holder: { pid: holder.pid, executable: holder.executable, startTicks: await startTicks(holder.pid) },
       game: { pid: game.pid, executable: game.executable, startTicks: await startTicks(game.pid) },
