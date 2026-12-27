@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { StopStrategy } from '@gsm/contract';
 import type { HolderRecord, HolderRequest } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
@@ -32,6 +33,13 @@ export interface Stops {
   fromSystem(): Promise<void>;
 }
 
+/** A stop acknowledged while its write was unfinished. */
+interface Unfinished {
+  /** Whether the write succeeded in the end. */
+  readonly later: Promise<boolean>;
+  readonly undo: () => Promise<void>;
+}
+
 /** What has been done so far. */
 interface Done {
   /** The stop on record. */
@@ -61,45 +69,53 @@ function reachable(child: ChildProcess | undefined, strategy: StopStrategy): chi
   return strategy.kind !== 'stdin-command' || child.stdin?.writable === true;
 }
 
-/** How long a write may stay unfinished and still count as sent: a game slow to read gets it later. */
+/** How long a stop waits to hear of its write: a game slow to read gets the command later. */
 const WRITE_MS = 1000;
+
+/**
+ * What came of sending the stop. A write still unfinished is taken as sent for now: `later` says whether it
+ * failed after all.
+ */
+type Delivery = 'sent' | 'unsent' | { readonly later: Promise<boolean> };
 
 /**
  * Writes to the game's input and waits to hear whether the write failed. A game that has closed its end
  * still looks writable until a write fails.
  * @param input - The game's input.
  * @param text - What to write.
- * @returns False when it cannot reach the game.
+ * @returns What came of it.
  */
-function write(input: Writable, text: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const queued = setTimeout(resolve, WRITE_MS, true);
-    input.write(text, (error) => {
-      clearTimeout(queued);
-      resolve(!error);
-    });
+function write(input: Writable, text: string): Promise<Delivery> {
+  const written = new Promise<boolean>((resolve) => {
+    input.write(text, (error) => { resolve(!error); });
   });
+  return Promise.race([
+    written.then((ok): Delivery => (ok ? 'sent' : 'unsent')),
+    sleep<Delivery>(WRITE_MS, { later: written }, { ref: false }),
+  ]);
 }
 
 /**
  * Runs the stop strategy once. The command is the registered one, so the console input filter, which is
  * for what people type, does not apply.
  * @param subject - The run's stops.
- * @returns False when nothing could be sent.
+ * @returns What came of it.
  */
-async function deliver(subject: StopSubject): Promise<boolean> {
+async function deliver(subject: StopSubject): Promise<Delivery> {
   const { strategy, game, log } = subject;
   const child = game()?.child;
+  let delivery: Delivery = 'unsent';
   if (strategy.kind !== 'none' && reachable(child, strategy)) {
     log.info({ strategy: strategy.kind }, 'stopping the game');
     if (strategy.kind === 'signal') {
       child.kill(strategy.signal);
-      return true;
+      delivery = 'sent';
+    } else if (child.stdin !== null) {
+      delivery = await write(child.stdin, `${strategy.command}\n`);
     }
-    if (child.stdin !== null && (await write(child.stdin, `${strategy.command}\n`))) return true;
   }
-  log.warn('the stop cannot reach the game');
-  return false;
+  if (delivery === 'unsent') log.warn('the stop cannot reach the game');
+  return delivery;
 }
 
 /**
@@ -132,16 +148,31 @@ async function retract(subject: StopSubject, done: Done, previous: Accepted | un
 }
 
 /**
+ * Takes back a stop whose write failed after it was acknowledged, so the record does not say it reached
+ * the game and the attempt can be sent again.
+ * @param subject - The run's stops.
+ * @param done - What has been done.
+ * @param attemptId - The attempt.
+ * @param previous - The stop on record before it, if any.
+ */
+async function withdraw(subject: StopSubject, done: Done, attemptId: string, previous: Accepted | undefined): Promise<void> {
+  subject.log.warn('the stop did not reach the game');
+  done.sent.delete(attemptId);
+  if (done.accepted?.attemptId === attemptId) await retract(subject, done, previous);
+}
+
+/**
  * The supervisor's stop: on record first, then sent.
  * @param subject - The run's stops.
  * @param done - What has been done.
  * @param request - The request.
+ * @returns The write still unfinished, if any, and how to take the stop back should it fail.
  * @throws {RefusedError} When nothing can take it or it cannot be recorded.
  */
-async function requestedStop(subject: StopSubject, done: Done, request: HolderRequest<'stop'>): Promise<void> {
+async function requestedStop(subject: StopSubject, done: Done, request: HolderRequest<'stop'>): Promise<Unfinished | undefined> {
   const { game, strategy, log } = subject;
   const { attemptId, actor } = request;
-  if (done.sent.has(attemptId)) return;
+  if (done.sent.has(attemptId)) return undefined;
   if (!reachable(game()?.child, strategy)) throw new RefusedError('conflict');
   const previous = done.accepted;
   try {
@@ -150,9 +181,10 @@ async function requestedStop(subject: StopSubject, done: Done, request: HolderRe
     log.error({ err: error }, 'the stop cannot be recorded, so it is refused');
     throw new RefusedError('internal');
   }
-  if (await deliver(subject)) {
+  const delivery = await deliver(subject);
+  if (delivery !== 'unsent') {
     done.sent.add(attemptId);
-    return;
+    return delivery === 'sent' ? undefined : { later: delivery.later, undo: () => withdraw(subject, done, attemptId, previous) };
   }
   // The game closed its input or ended: the record must not say the stop reached it.
   await retract(subject, done, previous);
@@ -186,7 +218,15 @@ export function createStops(subject: StopSubject): Stops {
   const done: Done = { accepted: undefined, sent: new Set(), systemDelivered: false };
   const inTurn = inTurns();
   return {
-    requested: (request) => inTurn(() => requestedStop(subject, done, request)),
+    requested: async (request) => {
+      const unfinished = await inTurn(() => requestedStop(subject, done, request));
+      // Not awaited: the answer is due now, and the other stops must not wait for the game to read.
+      unfinished?.later
+        .then((ok) => (ok ? undefined : inTurn(unfinished.undo)))
+        .catch((error: unknown) => {
+          subject.log.error({ err: error }, 'the unsent stop cannot be taken back');
+        });
+    },
     fromSystem: () => inTurn(() => systemStop(subject, done)),
   };
 }

@@ -552,14 +552,17 @@ describe('a control with no game to reach', () => {
     expect(add).toHaveBeenCalledWith({ stopAccepted: undefined });
   });
 
-  it('takes a command a game is slow to read as sent', async () => {
+  it('acknowledges a command a game is slow to read, and takes it back when the write fails', async () => {
     const run = control();
     const child = game('setTimeout(() => {}, 30000)');
     child.stdin?.on('error', () => undefined);
     child.stdin?.write('x'.repeat(4 * 1024 * 1024));
-    run.attach(child, unused);
+    const add = vi.fn(() => Promise.resolve());
+    run.attach(child, { add, confirm });
     await run.stop(stop);
-    expect(confirm).toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+    child.kill('SIGKILL');
+    await vi.waitFor(() => { expect(add).toHaveBeenCalledWith({ stopAccepted: undefined }); });
   });
 
   it('leaves out a game whose command line the contract cannot carry', () => {
