@@ -48,6 +48,32 @@ function exited(holder: HolderRecord, requested: ServerState): Finding {
 }
 
 /**
+ * Why a live unit is not one the record accounts for.
+ * @param record - The stored record.
+ * @param unit - What systemd says.
+ * @param holder - The holder's record.
+ * @returns The reason, or undefined when the unit is the recorded one.
+ */
+function unaccounted(record: StateRecord, unit: UnitShow, holder: HolderRead): string | undefined {
+  if (record.op === undefined && record.run === undefined) return 'the unit is running with no record of a start';
+  const run = runOf(record, holder);
+  return run === undefined || run === unit.invocationId ? undefined : 'the unit is on another run';
+}
+
+/**
+ * The state of a live unit on the recorded run, whose game has not been seen to exit.
+ * @param record - The stored record.
+ * @param unit - What systemd says.
+ * @returns The finding.
+ */
+function underWay(record: StateRecord, unit: UnitShow): Finding {
+  if (unit.activeState === 'deactivating') return { state: 'stopping' };
+  // `failed` stays: a start that timed out leaves its game running.
+  if (UNDER_WAY.has(record.lifecycle) || record.lifecycle === 'failed') return { state: record.lifecycle };
+  return record.op?.kind === 'start' ? { state: 'starting' } : { state: 'stale', detail: 'the unit is running although the server is recorded as not running' };
+}
+
+/**
  * A server whose unit is live.
  * @param record - The stored record.
  * @param unit - What systemd says.
@@ -55,14 +81,9 @@ function exited(holder: HolderRecord, requested: ServerState): Finding {
  * @returns The finding.
  */
 function liveUnit(record: StateRecord, unit: UnitShow, holder: HolderRead): Finding {
-  if (record.op === undefined && record.run === undefined) return { state: 'stale', detail: 'the unit is running with no record of a start' };
-  const run = runOf(record, holder);
-  if (run !== undefined && run !== unit.invocationId) return { state: 'stale', detail: 'the unit is on another run' };
-  if (typeof holder !== 'string' && holder.exit !== undefined) return exited(holder, 'stopping');
-  if (unit.activeState === 'deactivating') return { state: 'stopping' };
-  // `failed` stays: a start that timed out leaves its game running.
-  if (UNDER_WAY.has(record.lifecycle) || record.lifecycle === 'failed') return { state: record.lifecycle };
-  return record.op?.kind === 'start' ? { state: 'starting' } : { state: 'stale', detail: 'the unit is running although the server is recorded as not running' };
+  const detail = unaccounted(record, unit, holder);
+  if (detail !== undefined) return { state: 'stale', detail };
+  return typeof holder !== 'string' && holder.exit !== undefined ? exited(holder, 'stopping') : underWay(record, unit);
 }
 
 /**
