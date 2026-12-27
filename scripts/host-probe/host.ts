@@ -69,7 +69,8 @@ async function preflight(): Promise<void> {
   need(!existsSync(names.ROOT_DIR), `${names.ROOT_DIR} already exists: run \`cleanup\` first`);
   // Without that directory, whatever has one of the probe's names is not the probe's: `cleanup` leaves it.
   for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `the user ${user} already exists`);
-  for (const path of [names.BASE_DIR, names.RULE_FILE]) need(!existsSync(path), `${path} already exists`);
+  // `lstat`, so a symbolic link that leads nowhere counts as something there.
+  for (const path of [names.RUN_DIR, names.BASE_DIR, names.RULE_FILE]) need(!lstatSync(path, { throwIfNoEntry: false }), `${path} already exists`);
   need(unitFiles().length === 0 && (await loaded())?.length === 0, 'units with the probe\'s names exist, or cannot be listed');
 }
 
