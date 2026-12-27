@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunRecord, StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readBootId, readProcess } from '../src/identity/proc.ts';
+import { mayBeRunning, readBootId, readProcess } from '../src/identity/proc.ts';
 import { unitName, verifyRun, type Attestation, type Expected, type IdentitySources, type UnitStatus } from '../src/identity/verify.ts';
 
 /**
@@ -199,5 +199,38 @@ describe('readProcess', () => {
     writeFileSync(join(proc, '7', 'cgroup'), '1:cpu:/x\n');
     expect(await readProcess(7, proc)).toBeUndefined();
     expect(await readProcess(8, proc)).toBeUndefined();
+  });
+});
+
+describe('mayBeRunning', () => {
+  let proc: string;
+  beforeEach(() => {
+    proc = mkdtempSync(join(tmpdir(), 'gsm-proc-'));
+    mkdirSync(join(proc, '7'));
+  });
+  afterEach(() => {
+    rmSync(proc, { recursive: true, force: true });
+  });
+  const write = (state_: string): void => {
+    writeFileSync(join(proc, '7', 'stat'), `7 (a) ${state_} ${Array.from({ length: 18 }, () => '0').join(' ')} 4242 0`);
+  };
+
+  it('is true for the process, known by its start time or not', async () => {
+    write('S');
+    expect(await mayBeRunning(7, '4242', proc)).toBe(true);
+    expect(await mayBeRunning(7, undefined, proc)).toBe(true);
+  });
+
+  it('is false once the process has ended or the PID is another one', async () => {
+    write('S');
+    expect(await mayBeRunning(7, '1', proc)).toBe(false);
+    write('Z');
+    expect(await mayBeRunning(7, '4242', proc)).toBe(false);
+    expect(await mayBeRunning(8, '4242', proc)).toBe(false);
+  });
+
+  it('is true when the read fails for another reason, which proves nothing', async () => {
+    mkdirSync(join(proc, '7', 'stat'));
+    expect(await mayBeRunning(7, '4242', proc)).toBe(true);
   });
 });

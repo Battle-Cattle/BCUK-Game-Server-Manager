@@ -132,7 +132,7 @@ describe('socket', () => {
   it('replaces a stale socket but refuses a live one and a non-socket', async () => {
     await leaveStaleSocket(join(dir, 's.sock'));
     await start();
-    await expect(startIpcServer({ socketPath: join(dir, 's.sock'), socketGroup: String(gid), stateDir: dir, auditDir: join(dir, 'a'), secret: new Secret('x'), log: log as never })).rejects.toThrow(/another supervisor/);
+    await expect(startIpcServer({ socketPath: join(dir, 's.sock'), socketGroup: String(gid), stateDir: dir, auditDir: join(dir, 'a'), secret: new Secret('x'), log: log as never })).rejects.toThrow(/another process is listening/);
     await ipc?.close();
     ipc = undefined;
     writeFileSync(join(dir, 's.sock'), 'x');

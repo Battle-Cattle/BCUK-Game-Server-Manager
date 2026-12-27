@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { ActorSchema, ProtocolVersionSchema, ServerIdSchema } from '../protocol/common.ts';
+import { ErrorResponseSchema, type ErrorCode } from '../protocol/errors.ts';
 import { directory, parseRecord, ProcessSchema, RECORD_VERSION, type ParsedRecord } from './records.ts';
 
 /**
@@ -81,11 +82,22 @@ const request = { protocol: ProtocolVersionSchema };
  * version: the holder refuses a request of another major before acting on it.
  */
 export const HOLDER_OPERATIONS = {
-  /** The holder's attestation of the run (ADR 0002 section 5, rule 5) and whether it is ready. */
+  /**
+   * The holder's attestation of the run (ADR 0002 section 5, rule 5) and whether it is ready. `childPid` is
+   * there while a game process runs, even one that `game` cannot describe: it is for waiting on the game,
+   * never for signalling it.
+   */
   attest: {
     request: Type.Object(request, strict),
     response: Type.Object(
-      { protocol: ProtocolVersionSchema, startId: Uuid, holder: ProcessSchema, game: Type.Optional(GameSchema), readyAt: Type.Optional(Timestamp) },
+      {
+        protocol: ProtocolVersionSchema,
+        startId: Uuid,
+        holder: ProcessSchema,
+        childPid: Type.Optional(Type.Integer({ minimum: 1 })),
+        game: Type.Optional(GameSchema),
+        readyAt: Type.Optional(Timestamp),
+      },
       strict,
     ),
   },
@@ -94,12 +106,48 @@ export const HOLDER_OPERATIONS = {
     request: Type.Object({ ...request, startId: Uuid, attemptId: Uuid, actor: ActorSchema }, strict),
     response: Type.Object({ accepted: Type.Literal(true) }, strict),
   },
-  /** `gsm-holder-stop`: systemd is stopping the unit, so whatever runs is stopped. */
+  /**
+   * `gsm-holder-stop`: systemd is stopping the unit, so whatever runs is stopped. No game is started after
+   * it, so an answer without `childPid` means there is none to wait for.
+   */
   shutdown: {
     request: Type.Object(request, strict),
-    response: Type.Object({ accepted: Type.Literal(true) }, strict),
+    response: Type.Object({ accepted: Type.Literal(true), childPid: Type.Optional(Type.Integer({ minimum: 1 })) }, strict),
   },
 } as const;
+
+export type HolderOperation = keyof typeof HOLDER_OPERATIONS;
+export type HolderRequest<N extends HolderOperation> = Static<(typeof HOLDER_OPERATIONS)[N]['request']>;
+export type HolderResponse<N extends HolderOperation> = Static<(typeof HOLDER_OPERATIONS)[N]['response']>;
+
+/**
+ * Whether a body is the request of an operation of the holder's socket.
+ * @param operation - The operation.
+ * @param body - The parsed body.
+ * @returns True when it matches the schema.
+ */
+export function isHolderRequest<N extends HolderOperation>(operation: N, body: unknown): body is HolderRequest<N> {
+  return Value.Check(HOLDER_OPERATIONS[operation].request, body);
+}
+
+/**
+ * Whether a body is the response of an operation of the holder's socket.
+ * @param operation - The operation.
+ * @param body - The parsed body.
+ * @returns True when it matches the schema.
+ */
+export function isHolderResponse<N extends HolderOperation>(operation: N, body: unknown): body is HolderResponse<N> {
+  return Value.Check(HOLDER_OPERATIONS[operation].response, body);
+}
+
+/**
+ * The code of a holder's refusal.
+ * @param body - The parsed body.
+ * @returns The code, or undefined when the body is not an error.
+ */
+export function holderRefusal(body: unknown): ErrorCode | undefined {
+  return Value.Check(ErrorResponseSchema, body) ? body.error.code : undefined;
+}
 
 /** One line of output, redacted, as the holder stores and streams it. */
 export const HolderLineSchema = Type.Object({ seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);

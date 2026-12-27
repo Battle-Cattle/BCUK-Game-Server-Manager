@@ -92,6 +92,24 @@ export async function readProcess(pid: number, procRoot = '/proc'): Promise<Proc
 }
 
 /**
+ * Whether a process may still run. Only a process known to have ended, or whose PID is now another's, is
+ * not: a read that fails for any other reason proves nothing. It decides how long to wait, never whom to signal.
+ * @param pid - The process.
+ * @param startTicks - Its start time, when known.
+ * @param procRoot - Where `/proc` is; only tests change it.
+ * @returns False once it is known to be gone.
+ */
+export async function mayBeRunning(pid: number, startTicks: string | undefined, procRoot = '/proc'): Promise<boolean> {
+  try {
+    const now = await liveStartTicks(`${procRoot}/${String(pid)}`);
+    return now !== undefined && (startTicks === undefined || now === startTicks);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    return code !== 'ENOENT' && code !== 'ESRCH';
+  }
+}
+
+/**
  * The identity of the current boot.
  * @param procRoot - Where `/proc` is; only tests change it.
  * @returns The boot ID.

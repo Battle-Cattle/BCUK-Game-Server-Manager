@@ -2,12 +2,16 @@ import { join } from 'node:path';
 import { parseHolderRecord, RECORD_VERSION, type HolderRecord, type StartRequest } from '@gsm/contract/launch';
 import { identifyOwnProcess, readBootId } from '../identity/proc.ts';
 import { createFileAtomically, ensureDirectory, MAX_FILE_BYTES, writeFileAtomically } from '../store/files.ts';
+import { inTurns } from './turns.ts';
 
 /** Readable by the supervisor's group, which the installation gives the directory (ADR 0002 section 4). */
 const RECORD_MODE = 0o640;
 const DIRECTORY_MODE = 0o750;
 /** Room a game's identity must leave in the file for what is added after it, the exit above all. */
 const LATER_FIELDS_ROOM = 4096;
+
+/** Fields to set; `stopAccepted` may be `undefined`, which takes it off the record again. */
+type Changes = Partial<Omit<HolderRecord, 'stopAccepted'>> & { readonly stopAccepted?: HolderRecord['stopAccepted'] | undefined };
 
 /** The holder's record of its one start, kept on disk as it changes. */
 export interface RunLog {
@@ -17,7 +21,14 @@ export interface RunLog {
    * @throws {Error} When it cannot be written, or would leave a record that cannot be read back; such a
    *   change is dropped, so it does not take what is added later with it.
    */
-  add(change: Partial<HolderRecord>): Promise<void>;
+  add(change: Changes): Promise<void>;
+  /**
+   * Adds these fields only if they reach the file: a failed write leaves nothing for a later one to carry,
+   * for what must not appear once it has been refused (a stop).
+   * @param change - What is to be recorded.
+   * @throws {Error} When the file was not replaced.
+   */
+  confirm(change: Changes): Promise<void>;
 }
 
 /**
@@ -75,13 +86,31 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   await ensureDirectory(join(runs, serverId), DIRECTORY_MODE);
   const path = join(runs, serverId, `${startId}.json`);
   await createFileAtomically(path, storedText(record), RECORD_MODE);
+  // One write at a time: each replaces the whole file, and clears other temporary files of it.
+  const inTurn = inTurns();
   return {
-    add: async (change) => {
-      const next = { ...record, ...change };
-      const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
-      // Kept even if the write fails, so the next write carries it.
-      record = next;
-      await writeFileAtomically(path, text, RECORD_MODE);
-    },
+    add: (change) =>
+      inTurn(async () => {
+        const next = { ...record, ...change } as HolderRecord;
+        const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
+        // Kept even if the write fails, so the next write carries it.
+        record = next;
+        await writeFileAtomically(path, text, RECORD_MODE);
+      }),
+    confirm: (change) =>
+      inTurn(async () => {
+        // An `undefined` field is left out of the JSON.
+        const next = { ...record, ...change } as HolderRecord;
+        const file = { replaced: false };
+        try {
+          await writeFileAtomically(path, storedText(next), RECORD_MODE, () => {
+            file.replaced = true;
+          });
+        } catch (error) {
+          // In place, where the supervisor reads it, even when the directory sync then fails.
+          if (!file.replaced) throw error;
+        }
+        record = next;
+      }),
   };
 }

@@ -9,7 +9,7 @@ import {
   type SpawnSpec,
   type StartRequest,
 } from '@gsm/contract/launch';
-import type { ConsoleFilter } from '@gsm/contract';
+import type { ConsoleFilter, StopStrategy } from '@gsm/contract';
 import { readStoredFile } from '../store/files.ts';
 import { LaunchRefused } from './refused.ts';
 
@@ -20,6 +20,8 @@ export interface CheckedLaunch {
   readonly spec: SpawnSpec;
   /** What to refuse from the game's input and to redact from its output. */
   readonly consoleFilter: ConsoleFilter;
+  /** How the game is stopped gracefully, if it can be. */
+  readonly stop: StopStrategy;
 }
 
 /**
@@ -68,5 +70,5 @@ export async function checkLaunch(stateDir: string, serverId: string, policy: Po
   if (named.install.path !== install || named.data.path !== data || named.working.path !== working) {
     throw new LaunchRefused('the start does not name the registered directories');
   }
-  return { start, spec: result.spec, consoleFilter: registration.consoleFilter };
+  return { start, spec: result.spec, consoleFilter: registration.consoleFilter, stop: registration.definition.stop };
 }
