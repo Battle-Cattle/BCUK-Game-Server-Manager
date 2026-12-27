@@ -80,15 +80,32 @@ function deliver(subject: StopSubject): boolean {
 }
 
 /**
- * Puts a stop on record, or with `undefined` takes it off again.
+ * Puts a stop on record.
  * @param subject - The run's stops.
  * @param done - What has been done.
  * @param stopAccepted - The stop.
  * @throws {Error} When the record cannot be written; nothing has changed then.
  */
-async function record(subject: StopSubject, done: Done, stopAccepted: Accepted | undefined): Promise<void> {
+async function record(subject: StopSubject, done: Done, stopAccepted: Accepted): Promise<void> {
   await subject.game()?.record.confirm({ stopAccepted });
   done.accepted = stopAccepted;
+}
+
+/**
+ * Takes a stop that could not be sent off the record. It is gone from what the holder writes next even
+ * when this write fails, so the record's next change, the exit at the latest, removes it from the file.
+ * @param subject - The run's stops.
+ * @param done - What has been done.
+ * @param previous - The stop on record before it, if any.
+ */
+async function retract(subject: StopSubject, done: Done, previous: Accepted | undefined): Promise<void> {
+  done.accepted = previous;
+  await subject
+    .game()
+    ?.record.add({ stopAccepted: previous })
+    .catch((error: unknown) => {
+      subject.log.error({ err: error }, 'the unsent stop stays on record until the next write');
+    });
 }
 
 /**
@@ -115,9 +132,7 @@ async function requestedStop(subject: StopSubject, done: Done, request: HolderRe
     return;
   }
   // The game closed its input or ended during the write: the record must not say the stop reached it.
-  await record(subject, done, previous).catch((error: unknown) => {
-    log.error({ err: error }, 'the unsent stop stays on record');
-  });
+  await retract(subject, done, previous);
   throw new RefusedError('conflict');
 }
 

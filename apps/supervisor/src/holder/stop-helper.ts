@@ -68,7 +68,8 @@ async function stopAndWait(path: string, log: Logger): Promise<number> {
     await sleep(POLL_MS);
     answer = await askHolder(path, 'shutdown', {}, ANSWER_MS);
   }
-  if (answer.kind === 'gone') {
+  // A holder that dies before it answers can leave the game it named running.
+  if (answer.kind === 'gone' && game === undefined) {
     log.info('no holder is listening, so there is nothing to stop');
     return 0;
   }
@@ -78,7 +79,7 @@ async function stopAndWait(path: string, log: Logger): Promise<number> {
     log.error({ code: answer.code }, 'the holder refused the stop');
     return EXIT_UNAVAILABLE;
   }
-  // Asked again for a game that was spawned between the two requests.
+  // Asked again for a game that was spawned after the first request.
   await waitForEnd(path, game ?? (await attestedGame(path)));
   return 0;
 }

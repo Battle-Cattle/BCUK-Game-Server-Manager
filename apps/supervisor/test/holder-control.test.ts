@@ -18,6 +18,7 @@ import { run } from '../src/holder/main.ts';
 import { openRunLog, type RunLog } from '../src/holder/record.ts';
 import { holderSocketPath } from '../src/holder/socket-path.ts';
 import { runStopHelper } from '../src/holder/stop-helper.ts';
+import { identifyOwnProcess } from '../src/identity/proc.ts';
 import * as files from '../src/store/files.ts';
 
 vi.mock('../src/store/files.ts', async (original) => {
@@ -239,6 +240,24 @@ describe('the holder socket', () => {
     expect(got()).toEqual([]);
   });
 
+  it('leaves an unsent stop out of later writes when taking it off the record fails', async () => {
+    await start(byCommand, 'ignore');
+    await vi.waitFor(() => { expect(record().game).toBeDefined(); });
+    const real = (await vi.importActual<typeof files>('../src/store/files.ts')).writeFileAtomically;
+    const game = vi.mocked(spawn).mock.results[0]?.value as ChildProcess;
+    vi.mocked(files.writeFileAtomically)
+      .mockImplementationOnce(async (...args) => {
+        await real(...args);
+        game.stdin?.destroy();
+      })
+      .mockRejectedValueOnce(new Error('disk full'));
+    expect(await stopRun()).toEqual({ kind: 'refused', code: 'conflict' });
+    process.kill(games[0] ?? 0, 'SIGKILL');
+    await holding;
+    expect(record().exit).toBeDefined();
+    expect(record().stopAccepted).toBeUndefined();
+  });
+
   it('refuses another major, another start and a malformed request before doing anything', async () => {
     await start(byCommand);
     const post = (path: string, body: string): Promise<{ status: number | undefined; text: string }> =>
@@ -377,6 +396,27 @@ describe('the holder socket', () => {
     await ready();
     expect((await attest())?.holder.pid).toBe(process.pid);
   }, 20_000);
+
+  it('for `ExecStop`, waits for the named game when the holder dies before it answers', async () => {
+    const game = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    processes.push(game);
+    await once(game, 'spawn');
+    const named = identifyOwnProcess(game.pid ?? 0);
+    const holder = { pid: process.pid, startTicks: '1', executable: { device: '1', inode: '1' } };
+    const body = JSON.stringify({ protocol: PROTOCOL, startId: START, holder, game: named });
+    const dying = createServer((connection) => {
+      // Stops listening before the answer, so the stop finds nobody.
+      dying.close();
+      connection.resume().end(`HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => dying.listen(socket, resolve));
+    let returned: number | undefined;
+    const helper = runStopHelper(['alpha'], env).then((code) => (returned = code));
+    await sleep(1000);
+    expect(returned).toBeUndefined();
+    game.kill('SIGKILL');
+    expect(await helper).toBe(0);
+  });
 
   describe('with something already at the socket', () => {
     let other: Server;

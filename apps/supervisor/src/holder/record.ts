@@ -21,7 +21,7 @@ export interface RunLog {
    * @throws {Error} When it cannot be written, or would leave a record that cannot be read back; such a
    *   change is dropped, so it does not take what is added later with it.
    */
-  add(change: Partial<HolderRecord>): Promise<void>;
+  add(change: Changes): Promise<void>;
   /**
    * Adds these fields only if they reach the file: a failed write leaves nothing for a later one to carry,
    * for what must not appear once it has been refused (a stop).
@@ -91,7 +91,7 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   return {
     add: (change) =>
       inTurn(async () => {
-        const next = { ...record, ...change };
+        const next = { ...record, ...change } as HolderRecord;
         const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
         // Kept even if the write fails, so the next write carries it.
         record = next;
