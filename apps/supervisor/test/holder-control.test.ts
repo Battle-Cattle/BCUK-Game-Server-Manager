@@ -85,7 +85,12 @@ describe('the holder socket', () => {
   afterEach(async () => {
     // Only the same process: the PID of a game that has ended may be another's by now.
     for (const { pid, startTicks } of games) {
-      if (identifyOwnProcess(pid)?.startTicks === startTicks) process.kill(pid, 'SIGKILL');
+      if (identifyOwnProcess(pid)?.startTicks !== startTicks) continue;
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Ended since the check.
+      }
     }
     for (const child of processes) child.kill('SIGKILL');
     await holding;
