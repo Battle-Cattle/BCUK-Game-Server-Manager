@@ -49,8 +49,11 @@ One run at a time: a second one stops at `/run/gsmprobe.lock`.
 
     sudo node scripts/host-probe/probe.ts cleanup
 
-`cleanup` stops and removes anything with the probe's unit names (`gsmprobe-server@*`,
-`gsmprobe-supervisor.service`, `gsmprobe-other.service`, its slice). If a run was killed with
+Where the probe's state directory `/var/lib/gsmprobe` exists, `cleanup` stops and removes what the
+probe's names cover: the units (`gsmprobe-server@*`, `gsmprobe-supervisor.service`,
+`gsmprobe-other.service`, its slice), the users `gsmprobe-sup` and `gsmprobe-game` with their
+processes, `/srv/gsmprobe` and its polkit rule. Without that directory it changes nothing and only
+lists what has those names. If a run was killed with
 `kill -9`, first check that none of its commands is still running
 (`pgrep -af 'systemctl|useradd|userdel|pkill'`): a late one could act on the next run's units.
 

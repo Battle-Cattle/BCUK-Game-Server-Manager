@@ -66,11 +66,11 @@ async function preflight(): Promise<void> {
   need(existsSync('/sys/fs/cgroup/cgroup.controllers'), 'cgroup v2 is not mounted');
   // The data directory goes under /srv: nobody else may be able to put something in its place.
   need(['/', '/srv'].every(rootOnly), '/ and /srv must be directories that only root can change');
-  for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `${user} already exists: run \`cleanup\` first`);
-  for (const path of [names.ROOT_DIR, names.BASE_DIR]) need(!existsSync(path), `${path} already exists: run \`cleanup\` first`);
-  // With no state directory it is not this probe's, so `cleanup` leaves it too.
-  need(!existsSync(names.RULE_FILE), `${names.RULE_FILE} already exists and is not this run's: move it away first`);
-  need(unitFiles().length === 0 && (await loaded())?.length === 0, 'units with the probe\'s names exist, or cannot be listed: see `cleanup`');
+  need(!existsSync(names.ROOT_DIR), `${names.ROOT_DIR} already exists: run \`cleanup\` first`);
+  // Without that directory, whatever has one of the probe's names is not the probe's: `cleanup` leaves it.
+  for (const user of [names.SUP_USER, names.GAME_USER]) need(!(await userExists(user)), `the user ${user} already exists`);
+  for (const path of [names.BASE_DIR, names.RULE_FILE]) need(!existsSync(path), `${path} already exists`);
+  need(unitFiles().length === 0 && (await loaded())?.length === 0, 'units with the probe\'s names exist, or cannot be listed');
 }
 
 /**
@@ -160,18 +160,21 @@ async function remaining(paths: readonly string[]): Promise<string[]> {
 }
 
 /**
- * Removes everything the probe's names cover, whether or not the set-up finished.
+ * Removes what a run made, whether or not its set-up finished. The state directory is made first and
+ * removed only when nothing else is left: without it, nothing here is the probe's and nothing changes.
  * @returns What is still there.
  */
 export async function removeAll(): Promise<string[]> {
-  // The state directory is made first and removed last: without it the base and the rule are not the probe's.
-  const claimed = existsSync(names.ROOT_DIR);
+  const made = [names.RUN_DIR, names.RULE_FILE, names.BASE_DIR];
+  if (!existsSync(names.ROOT_DIR)) return remaining(made);
   await stopAll();
   const failed = await removeUnits();
   for (const user of [names.SUP_USER, names.GAME_USER]) if (await userExists(user)) await run('userdel', [user]);
-  const made = [names.RUN_DIR, ...(claimed ? [names.RULE_FILE, names.BASE_DIR] : []), names.ROOT_DIR];
   for (const path of made) rmSync(path, { recursive: true, force: true });
-  return [...failed, ...(await remaining(made))];
+  const left = [...failed, ...(await remaining(made))];
+  if (left.length > 0) return [...left, names.ROOT_DIR];
+  rmSync(names.ROOT_DIR, { recursive: true, force: true });
+  return remaining([names.ROOT_DIR]);
 }
 
 /**
