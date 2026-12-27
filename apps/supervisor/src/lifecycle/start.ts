@@ -8,6 +8,7 @@ import { DirectoryError, verifyDirectoryIdentity } from '../directories/verify.t
 import { unitName } from '../identity/verify.ts';
 import type { AuditSink, StartRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
+import { STATUS } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import { stored } from '../ipc/stored.ts';
 import type { KeyedLock } from '../registration/lock.ts';
@@ -414,6 +415,21 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
 }
 
 /**
+ * A start that failed after it was answered. The interface audits a refusal it answers with, so one
+ * that comes too late for that is audited here.
+ * @param deps - What starting works with.
+ * @param request - The request.
+ * @param error - What was thrown.
+ */
+function lateFailure(deps: StartDeps, request: StartBody, error: unknown): void {
+  const { serverId, actor } = request;
+  deps.log.warn({ serverId, err: error }, 'a start failed after it was answered');
+  // `refused` for an update was already audited as a start.
+  if (!(error instanceof RefusedError) || request.applyUpdate === true) return;
+  deps.audit.refused({ code: error.code, status: STATUS[error.code], operation: 'start', serverId, requestId: actor.requestId });
+}
+
+/**
  * `start`, answered before the API stops waiting. Preparing and starting can each wait for `systemctl`,
  * so the answer may have to be `unknown`: the start goes on, and settles the record as it would have.
  * @param deps - What starting works with.
@@ -425,7 +441,7 @@ async function startWithin(deps: StartDeps, request: StartBody): Promise<ServerS
   const timer = new AbortController();
   const work = start(deps, request);
   const late = sleep(deps.answerMs ?? ANSWER_MS, undefined, { signal: timer.signal }).then(() => {
-    work.catch((error: unknown) => { deps.log.warn({ serverId, err: error }, 'a start failed after it was answered'); });
+    work.catch((error: unknown) => { lateFailure(deps, request, error); });
     return unreadableReport(serverId, 'the start had not finished in time');
   });
   try {

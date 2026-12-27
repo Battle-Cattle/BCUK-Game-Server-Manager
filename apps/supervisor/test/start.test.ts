@@ -413,6 +413,20 @@ describe('start', () => {
     expect(shown.starts).toBe(1);
   });
 
+  it('audits a refusal that comes after it was answered', async () => {
+    const serverLock = createKeyedLock();
+    const held = Promise.withResolvers<undefined>();
+    const holding = serverLock('beta', () => held.promise);
+    const starting = startHandlers(depsOf({ serverLock, answerMs: 50 })).start?.({ serverId: 'beta', actor });
+    expect(await starting).toMatchObject({ state: 'unknown' });
+    held.resolve(undefined);
+    await holding;
+    await vi.waitFor(() => {
+      const lines = readdirSync(join(dir, 'audit')).map((file) => readFileSync(join(dir, 'audit', file), 'utf8')).join('');
+      expect(lines).toContain('"refusal":"unknown-server"');
+    });
+  });
+
   it('refuses an unknown server', async () => {
     await expect(startHandlers(depsOf()).start?.({ serverId: 'beta', actor })).rejects.toMatchObject(refused('unknown-server'));
   });

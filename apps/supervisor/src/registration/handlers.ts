@@ -264,9 +264,10 @@ async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRe
   return lock(serverId, async () => {
     const existing = await stored(deps.log, serverId, () => deps.store.read(serverId));
     if (existing === undefined) {
-      // Still clears a launch file an interrupted removal left behind.
-      await stored(deps.log, serverId, () => deps.store.remove(serverId));
+      // Still clears what an interrupted removal left behind: the secrets first, so that nothing
+      // wrong with the store's other files keeps them.
       await clearSecrets(deps, request);
+      await stored(deps.log, serverId, () => deps.store.remove(serverId));
       throw new RefusedError('unknown-server');
     }
     // A removal of an earlier registration must not take the one that replaced it.
