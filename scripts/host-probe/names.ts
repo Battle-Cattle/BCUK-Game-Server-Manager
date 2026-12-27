@@ -16,7 +16,8 @@ export const LOCK_FILE = '/run/gsmprobe.lock';
 export const SOCKET_DIR = `${RUN_DIR}/console`;
 export const UNIT_DIR = '/etc/systemd/system';
 export const TEMPLATE = 'gsmprobe-server@.service';
-export const SLICE = 'gsmprobe-games.slice';
+/** No dash: `a-b.slice` would sit under a shared `a.slice`, and stopping that stops all of its children. */
+export const SLICE = 'gsmprobegames.slice';
 export const SUPERVISOR_UNIT = 'gsmprobe-supervisor.service';
 export const OTHER_UNIT = 'gsmprobe-other.service';
 export const RULE_FILE = '/etc/polkit-1/rules.d/00-gsmprobe.rules';

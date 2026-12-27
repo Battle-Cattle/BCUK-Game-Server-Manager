@@ -56,7 +56,7 @@ export function rootOnly(path: string): boolean {
 }
 
 /** The probe's own units, as systemd patterns: nothing else that starts with `gsmprobe` is touched. */
-const OWN_UNITS = ['gsmprobe-server@*', names.SUPERVISOR_UNIT, names.OTHER_UNIT, names.SLICE, 'gsmprobe.slice'];
+const OWN_UNITS = ['gsmprobe-server@*', names.SUPERVISOR_UNIT, names.OTHER_UNIT, names.SLICE];
 
 /**
  * Fails, changing nothing, unless this machine can run the probe and nothing of it is there.
@@ -137,8 +137,7 @@ function unitFiles(): string[] {
  * @returns What could not be done.
  */
 async function removeUnits(): Promise<string[]> {
-  // systemd makes the slice's parent from its name, and keeps it until it is stopped.
-  await run('systemctl', ['stop', names.SLICE, 'gsmprobe.slice']);
+  await run('systemctl', ['stop', names.SLICE]);
   for (const path of unitFiles()) rmSync(path, { recursive: true, force: true });
   const reloaded = (await run('systemctl', ['daemon-reload'])).code === 0;
   await run('systemctl', ['reset-failed', ...OWN_UNITS]);
