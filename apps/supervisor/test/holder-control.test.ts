@@ -570,6 +570,21 @@ describe('a control with no game to reach', () => {
     await vi.waitFor(() => { expect(add).toHaveBeenCalledWith({ stopAccepted: undefined }); });
   });
 
+  it('puts no failed stop back on record when two unfinished writes both fail', async () => {
+    const run = control();
+    const child = game('setTimeout(() => {}, 30000)');
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.write('x'.repeat(4 * 1024 * 1024));
+    const add = vi.fn(() => Promise.resolve());
+    run.attach(child, { add, confirm });
+    await run.stop(stop);
+    await run.stop({ ...stop, attemptId: NEXT_ATTEMPT });
+    child.kill('SIGKILL');
+    await vi.waitFor(() => { expect(add).toHaveBeenCalledWith({ stopAccepted: undefined }); });
+    await sleep(100);
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves out a game whose command line the contract cannot carry', () => {
     const run = control();
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', 'x'.repeat(5000)]);

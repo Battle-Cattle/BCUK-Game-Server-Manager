@@ -42,8 +42,8 @@ interface Unfinished {
 
 /** What has been done so far. */
 interface Done {
-  /** The stop on record. */
-  accepted: Accepted | undefined;
+  /** The stops not taken back, oldest first; the last one is on record. */
+  readonly standing: Accepted[];
   /** Every attempt sent, so a late repeat of an earlier one is not sent again. */
   readonly sent: Set<string>;
   systemDelivered: boolean;
@@ -127,38 +127,30 @@ async function deliver(subject: StopSubject): Promise<Delivery> {
  */
 async function record(subject: StopSubject, done: Done, stopAccepted: Accepted): Promise<void> {
   await subject.game()?.record.confirm({ stopAccepted });
-  done.accepted = stopAccepted;
+  done.standing.push(stopAccepted);
 }
 
 /**
- * Takes a stop that could not be sent off the record. It is gone from what the holder writes next even
- * when this write fails, so the record's next successful write removes it from the file.
+ * Takes back a stop that could not be sent. The record then holds the latest stop still standing, so one
+ * that failed earlier never returns. A stop taken off the record is gone from what the holder writes next
+ * even when this write fails, so the record's next successful write removes it from the file.
  * @param subject - The run's stops.
  * @param done - What has been done.
- * @param previous - The stop on record before it, if any.
+ * @param attemptId - The attempt that did not reach the game.
  */
-async function retract(subject: StopSubject, done: Done, previous: Accepted | undefined): Promise<void> {
-  done.accepted = previous;
+async function retract(subject: StopSubject, done: Done, attemptId: string): Promise<void> {
+  done.sent.delete(attemptId);
+  const index = done.standing.findIndex((stop) => stop.attemptId === attemptId);
+  if (index < 0) return;
+  const onRecord = index === done.standing.length - 1;
+  done.standing.splice(index, 1);
+  if (!onRecord) return;
   await subject
     .game()
-    ?.record.add({ stopAccepted: previous })
+    ?.record.add({ stopAccepted: done.standing.at(-1) })
     .catch((error: unknown) => {
       subject.log.error({ err: error }, 'the unsent stop stays on record until the next write');
     });
-}
-
-/**
- * Takes back a stop whose write failed after it was acknowledged, so the record does not say it reached
- * the game and the attempt can be sent again.
- * @param subject - The run's stops.
- * @param done - What has been done.
- * @param attemptId - The attempt.
- * @param previous - The stop on record before it, if any.
- */
-async function withdraw(subject: StopSubject, done: Done, attemptId: string, previous: Accepted | undefined): Promise<void> {
-  subject.log.warn('the stop did not reach the game');
-  done.sent.delete(attemptId);
-  if (done.accepted?.attemptId === attemptId) await retract(subject, done, previous);
 }
 
 /**
@@ -174,7 +166,6 @@ async function requestedStop(subject: StopSubject, done: Done, request: HolderRe
   const { attemptId, actor } = request;
   if (done.sent.has(attemptId)) return undefined;
   if (!reachable(game()?.child, strategy)) throw new RefusedError('conflict');
-  const previous = done.accepted;
   try {
     await record(subject, done, { at: new Date().toISOString(), attemptId, actor });
   } catch (error) {
@@ -184,10 +175,10 @@ async function requestedStop(subject: StopSubject, done: Done, request: HolderRe
   const delivery = await deliver(subject);
   if (delivery !== 'unsent') {
     done.sent.add(attemptId);
-    return delivery === 'sent' ? undefined : { later: delivery.later, undo: () => withdraw(subject, done, attemptId, previous) };
+    return delivery === 'sent' ? undefined : { later: delivery.later, undo: () => retract(subject, done, attemptId) };
   }
   // The game closed its input or ended: the record must not say the stop reached it.
-  await retract(subject, done, previous);
+  await retract(subject, done, attemptId);
   throw new RefusedError('conflict');
 }
 
@@ -200,7 +191,7 @@ async function systemStop(subject: StopSubject, done: Done): Promise<void> {
   if (done.systemDelivered || !running(subject.game()?.child)) return;
   done.systemDelivered = true;
   // An earlier stop stays on record: its `attemptId` is what the supervisor looks for.
-  if (done.accepted === undefined) {
+  if (done.standing.length === 0) {
     await record(subject, done, { at: new Date().toISOString(), attemptId: randomUUID() }).catch((error: unknown) => {
       // The game is stopped all the same: saving it matters more than the record.
       subject.log.error({ err: error }, 'the stop cannot be recorded');
@@ -215,14 +206,18 @@ async function systemStop(subject: StopSubject, done: Done): Promise<void> {
  * @returns Them, carried out in turn, so a repeated attempt is seen as one and records are written in order.
  */
 export function createStops(subject: StopSubject): Stops {
-  const done: Done = { accepted: undefined, sent: new Set(), systemDelivered: false };
+  const done: Done = { standing: [], sent: new Set(), systemDelivered: false };
   const inTurn = inTurns();
   return {
     requested: async (request) => {
       const unfinished = await inTurn(() => requestedStop(subject, done, request));
       // Not awaited: the answer is due now, and the other stops must not wait for the game to read.
       unfinished?.later
-        .then((ok) => (ok ? undefined : inTurn(unfinished.undo)))
+        .then((ok) => {
+          if (ok) return undefined;
+          subject.log.warn('the stop did not reach the game');
+          return inTurn(unfinished.undo);
+        })
         .catch((error: unknown) => {
           subject.log.error({ err: error }, 'the unsent stop cannot be taken back');
         });
