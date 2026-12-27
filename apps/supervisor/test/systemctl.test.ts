@@ -74,6 +74,12 @@ describe('the systemctl client', () => {
     expect(await client("process.kill(process.pid, 'SIGTERM');").kill(UNIT)).toBe('unknown');
   });
 
+  it('does not know how a call that answered too much ended', async () => {
+    const flooding = client("process.stdout.write('x'.repeat(70000)); setTimeout(() => {}, 30000);");
+    expect(await flooding.start(UNIT)).toBe('unknown');
+    expect(await flooding.show(UNIT)).toBeUndefined();
+  });
+
   it('fails when systemctl cannot be run', async () => {
     const missing = createSystemctlClient({ command: [join(dir, 'none')] });
     expect(await missing.start(UNIT)).toBe('failed');
@@ -126,6 +132,13 @@ describe('the fake systemctl', () => {
     await waitFor(activeState);
     expect(await fake.show(UNIT)).toMatchObject({ result, controlGroup: '' });
     expect(await fake.kill(UNIT)).toBe('failed');
+  });
+
+  it('names no unit but a server\'s, as the real client does', async () => {
+    fake = runs('setTimeout(() => {}, 30000)');
+    const name = 'sshd.service';
+    expect([await fake.start(name), await fake.kill(name), await fake.show(name)]).toEqual(['failed', 'failed', undefined]);
+    expect(fake.launches(name)).toBe(0);
   });
 
   it('refuses to start over a process left in the unit', async () => {

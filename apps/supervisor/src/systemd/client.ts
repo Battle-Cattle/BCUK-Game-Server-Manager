@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
 
 /** The states `systemctl show` gives a unit (systemd's `ActiveState`). */
@@ -60,7 +60,7 @@ const PROPERTIES = {
  * @param unit - The name.
  * @returns True for `gsm-server@<id>.service` with a valid ID.
  */
-function isServerUnit(unit: string): boolean {
+export function isServerUnit(unit: string): boolean {
   const id = /^gsm-server@(.*)\.service$/u.exec(unit)?.[1];
   return id !== undefined && new RegExp(SERVER_ID_PATTERN, 'u').test(id);
 }
@@ -89,6 +89,18 @@ function parseShow(text: string): UnitShow | undefined {
   return Object.fromEntries(fields) as unknown as UnitShow;
 }
 
+/**
+ * How a call that did not succeed ended.
+ * @param error - What `execFile` reported.
+ * @returns `failed` for a non-zero exit (a number) or a program that could not be run (a system error
+ *   name); `unknown` when the call was cut short, for its time or its output, or ended by a signal.
+ */
+function outcomeOf(error: ExecFileException): SystemctlOutcome {
+  const { code, killed } = error;
+  const cutShort = killed === true || code === undefined || code === null || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+  return cutShort ? 'unknown' : 'failed';
+}
+
 /** How one call of `systemctl` went. */
 interface Ran {
   readonly outcome: SystemctlOutcome;
@@ -110,8 +122,7 @@ export function createSystemctlClient(options: SystemctlOptions = {}): Systemctl
     return new Promise((resolve) => {
       execFile(file, [...before, '--no-ask-password', ...args, '--', unit], settings, (error, output) => {
         if (error === null) resolve({ outcome: 'done', output });
-        // A number is an exit status and a string a failure to run it; otherwise it was cut short.
-        else resolve({ outcome: error.killed !== true && error.code !== null && error.code !== undefined ? 'failed' : 'unknown', output: '' });
+        else resolve({ outcome: outcomeOf(error), output: '' });
       });
     });
   };

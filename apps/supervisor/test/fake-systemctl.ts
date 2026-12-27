@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
-import type { SystemctlClient, SystemctlOutcome, UnitShow } from '../src/systemd/client.ts';
+import { isServerUnit, type SystemctlClient, type SystemctlOutcome, type UnitShow } from '../src/systemd/client.ts';
 
 /**
  * A `systemctl` for tests, on machines without systemd. A unit is a real process in a process group of its
@@ -123,10 +123,12 @@ export function createFakeSystemctl(program: (unit: string) => UnitProgram): Fak
 
   return {
     show: (name) => {
+      if (!isServerUnit(name)) return Promise.resolve(undefined);
       const unit = units.get(name);
       return Promise.resolve(unit === undefined ? NEVER_STARTED : shown(unit, refused.has(name)));
     },
     start: (name) => {
+      if (!isServerUnit(name)) return Promise.resolve('failed');
       const unit = units.get(name);
       // Starting an active unit does nothing, as with systemd.
       if (unit !== undefined && running(unit)) return Promise.resolve('done');
@@ -138,6 +140,7 @@ export function createFakeSystemctl(program: (unit: string) => UnitProgram): Fak
       return launch(name);
     },
     kill: (name) => {
+      // Only a server's unit is ever launched, so this refuses every other name too.
       const unit = units.get(name);
       return Promise.resolve(unit !== undefined && killGroup(unit) ? 'done' : 'failed');
     },
