@@ -87,9 +87,9 @@ async function stateOf(deps: StateDeps, serverId: string): Promise<ServerStateRe
  * @param late - Resolves at the same moment.
  * @returns The report, or undefined when the server is not registered.
  */
-async function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, late: Promise<void>): Promise<ServerStateReport | undefined> {
+function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, late: Promise<void>): Promise<ServerStateReport | undefined> {
   const tooLate = (): ServerStateReport => unreadableReport(serverId, "the server's state was not read in time");
-  return deadline.aborted ? tooLate() : Promise.race([stateOf(deps, serverId), late.then(tooLate)]);
+  return deadline.aborted ? Promise.resolve(tooLate()) : Promise.race([stateOf(deps, serverId), late.then(tooLate)]);
 }
 
 /**
