@@ -66,7 +66,7 @@ describe('the holder socket', () => {
   let install: string;
   let env: NodeJS.ProcessEnv;
   let socket: string;
-  let games: number[];
+  let games: { pid: number; startTicks: string }[];
   let processes: ChildProcess[];
   let holding: Promise<number> | undefined;
 
@@ -83,12 +83,9 @@ describe('the holder socket', () => {
     vi.spyOn(process.stdout, 'write').mockReturnValue(true);
   });
   afterEach(async () => {
-    for (const pid of games) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Already gone.
-      }
+    // Only the same process: the PID of a game that has ended may be another's by now.
+    for (const { pid, startTicks } of games) {
+      if (identifyOwnProcess(pid)?.startTicks === startTicks) process.kill(pid, 'SIGKILL');
     }
     for (const child of processes) child.kill('SIGKILL');
     await holding;
@@ -150,7 +147,7 @@ describe('the holder socket', () => {
       await sleep(50);
       answer = await attest();
     }
-    games.push(answer.game.pid);
+    games.push(answer.game);
     return answer;
   };
 
@@ -252,7 +249,7 @@ describe('the holder socket', () => {
       })
       .mockRejectedValueOnce(new Error('disk full'));
     expect(await stopRun()).toEqual({ kind: 'refused', code: 'conflict' });
-    process.kill(games[0] ?? 0, 'SIGKILL');
+    process.kill(games[0]?.pid ?? 0, 'SIGKILL');
     await holding;
     expect(record().exit).toBeDefined();
     expect(record().stopAccepted).toBeUndefined();
@@ -293,7 +290,7 @@ describe('the holder socket', () => {
     expect(await stopRun()).toEqual({ kind: 'refused', code: 'internal' });
     expect(got()).toEqual([]);
     // Ends the game some other way, so another write follows the refused one.
-    process.kill(games[0] ?? 0, 'SIGKILL');
+    process.kill(games[0]?.pid ?? 0, 'SIGKILL');
     await holding;
     expect(record().exit).toBeDefined();
     expect(record().stopAccepted).toBeUndefined();
@@ -327,7 +324,7 @@ describe('the holder socket', () => {
     await exitOf(holder);
     await sleep(1000);
     expect(helper.exitCode).toBeNull();
-    process.kill(games[0] ?? 0, 'SIGKILL');
+    process.kill(games[0]?.pid ?? 0, 'SIGKILL');
     expect(await exitOf(helper)).toBe(0);
   }, 20_000);
 
@@ -344,7 +341,7 @@ describe('the holder socket', () => {
     holder.kill('SIGTERM');
     holder.kill('SIGTERM');
     await vi.waitFor(() => { expect(got()).toEqual(['SIGINT']); });
-    expect(await askHolder(socket, 'shutdown', {}, 5000)).toEqual({ kind: 'ok', body: { accepted: true, childPid: games[0] } });
+    expect(await askHolder(socket, 'shutdown', {}, 5000)).toEqual({ kind: 'ok', body: { accepted: true, childPid: games[0]?.pid } });
     await sleep(300);
     expect(got()).toEqual(['SIGINT']);
     expect(holder.exitCode).toBeNull();
@@ -541,6 +538,28 @@ describe('a control with no game to reach', () => {
     expect(confirm).not.toHaveBeenCalled();
     await run.shutdown();
     expect(run.stopRequested()).toBe(true);
+  });
+
+  it('refuses a command whose write fails, as the game has closed its end of the input', async () => {
+    const run = control();
+    const child = game(`require('node:fs').closeSync(0); console.log('closed'); setTimeout(() => {}, 30000)`);
+    child.stdin?.on('error', () => undefined);
+    if (child.stdout !== null) await once(child.stdout, 'data');
+    expect(child.stdin?.writable).toBe(true);
+    const add = vi.fn(() => Promise.resolve());
+    run.attach(child, { add, confirm });
+    await expect(run.stop(stop)).rejects.toMatchObject({ code: 'conflict' });
+    expect(add).toHaveBeenCalledWith({ stopAccepted: undefined });
+  });
+
+  it('takes a command a game is slow to read as sent', async () => {
+    const run = control();
+    const child = game('setTimeout(() => {}, 30000)');
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.write('x'.repeat(4 * 1024 * 1024));
+    run.attach(child, unused);
+    await run.stop(stop);
+    expect(confirm).toHaveBeenCalled();
   });
 
   it('leaves out a game whose command line the contract cannot carry', () => {

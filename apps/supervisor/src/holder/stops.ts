@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { Writable } from 'node:stream';
 import type { StopStrategy } from '@gsm/contract';
 import type { HolderRecord, HolderRequest } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
@@ -60,23 +61,45 @@ function reachable(child: ChildProcess | undefined, strategy: StopStrategy): chi
   return strategy.kind !== 'stdin-command' || child.stdin?.writable === true;
 }
 
+/** How long a write may stay unfinished and still count as sent: a game slow to read gets it later. */
+const WRITE_MS = 1000;
+
+/**
+ * Writes to the game's input and waits to hear whether the write failed. A game that has closed its end
+ * still looks writable until a write fails.
+ * @param input - The game's input.
+ * @param text - What to write.
+ * @returns False when it cannot reach the game.
+ */
+function write(input: Writable, text: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const queued = setTimeout(resolve, WRITE_MS, true);
+    input.write(text, (error) => {
+      clearTimeout(queued);
+      resolve(!error);
+    });
+  });
+}
+
 /**
  * Runs the stop strategy once. The command is the registered one, so the console input filter, which is
  * for what people type, does not apply.
  * @param subject - The run's stops.
  * @returns False when nothing could be sent.
  */
-function deliver(subject: StopSubject): boolean {
+async function deliver(subject: StopSubject): Promise<boolean> {
   const { strategy, game, log } = subject;
   const child = game()?.child;
-  if (strategy.kind === 'none' || !reachable(child, strategy)) {
-    log.warn('the stop cannot reach the game');
-    return false;
+  if (strategy.kind !== 'none' && reachable(child, strategy)) {
+    log.info({ strategy: strategy.kind }, 'stopping the game');
+    if (strategy.kind === 'signal') {
+      child.kill(strategy.signal);
+      return true;
+    }
+    if (child.stdin !== null && (await write(child.stdin, `${strategy.command}\n`))) return true;
   }
-  log.info({ strategy: strategy.kind }, 'stopping the game');
-  if (strategy.kind === 'signal') child.kill(strategy.signal);
-  else child.stdin?.write(`${strategy.command}\n`);
-  return true;
+  log.warn('the stop cannot reach the game');
+  return false;
 }
 
 /**
@@ -127,11 +150,11 @@ async function requestedStop(subject: StopSubject, done: Done, request: HolderRe
     log.error({ err: error }, 'the stop cannot be recorded, so it is refused');
     throw new RefusedError('internal');
   }
-  if (deliver(subject)) {
+  if (await deliver(subject)) {
     done.sent.add(attemptId);
     return;
   }
-  // The game closed its input or ended during the write: the record must not say the stop reached it.
+  // The game closed its input or ended: the record must not say the stop reached it.
   await retract(subject, done, previous);
   throw new RefusedError('conflict');
 }
@@ -151,7 +174,7 @@ async function systemStop(subject: StopSubject, done: Done): Promise<void> {
       subject.log.error({ err: error }, 'the stop cannot be recorded');
     });
   }
-  deliver(subject);
+  await deliver(subject);
 }
 
 /**
