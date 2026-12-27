@@ -56,8 +56,10 @@ export interface StartRecord {
   readonly role: string;
   readonly requestId: string;
   readonly applyUpdate: boolean;
-  /** `failure` when systemd refused the start. */
+  /** `failure` when systemd refused the start; `success` says it was handed over, not that the game runs. */
   readonly outcome: 'success' | 'failure' | 'denied';
+  /** What `systemctl start` answered; absent when it was not asked. */
+  readonly handoff?: 'done' | 'failed' | 'unknown';
 }
 
 /** A registered job that was asked for and passed every check. */
@@ -210,7 +212,7 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
     started: (record) => {
       const { event, role } = requested(record);
       append(
-        { ...event, type: 'server.start', outcome: record.outcome, details: { reason: 'user', applyUpdate: record.applyUpdate, ...role } },
+        { ...event, type: 'server.start', outcome: record.outcome, details: { reason: 'user', applyUpdate: record.applyUpdate, ...(record.handoff === undefined ? {} : { handoff: record.handoff }), ...role } },
         { type: 'server.start', serverId: record.serverId },
       );
     },

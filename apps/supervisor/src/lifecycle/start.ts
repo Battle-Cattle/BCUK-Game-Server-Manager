@@ -15,12 +15,12 @@ import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { HolderRead } from './holder-record.ts';
-import { reportOf, type Evidence } from './report.ts';
+import { reportOf, unreadableReport, type Evidence } from './report.ts';
 
 /** How long a start is watched after systemd has answered, and how often. */
 const WATCH_MS = 2000;
 const POLL_MS = 100;
-/** The latest a start is still watched, from when it was asked for, so it is answered before the API stops waiting. */
+/** The latest a start is answered, from when it was asked for: before the API stops waiting. */
 const ANSWER_MS = 7000;
 
 /** A unit in one of these has ended. */
@@ -36,8 +36,9 @@ export interface StartDeps extends EvidenceDeps {
   readonly log: Logger;
   /** The per-server lock that every writer of a server's record takes. */
   readonly serverLock: KeyedLock;
-  /** Only tests shorten it. */
+  /** Only tests shorten these. */
   readonly watchMs?: number;
+  readonly answerMs?: number;
 }
 
 /** A `start` request that passed its schema. */
@@ -152,21 +153,22 @@ async function requireIdleUnit(deps: StartDeps, record: StateRecord): Promise<vo
 }
 
 /**
- * Whether a file begins `#!`, so that the kernel runs another command line than the one registered.
+ * Whether a file is a native (ELF) executable. Anything else runs another command line than the one
+ * registered: a `#!` script its interpreter, and a text file without one the shell.
  * @param path - The executable.
- * @returns True for a script, and for a file that cannot be read.
+ * @returns False for anything else, and for a file that cannot be read.
  */
-async function isScript(path: string): Promise<boolean> {
+async function isNative(path: string): Promise<boolean> {
   try {
     const handle = await open(path, 'r');
     try {
-      const { buffer, bytesRead } = await handle.read(Buffer.alloc(2), 0, 2, 0);
-      return bytesRead === 2 && buffer.toString('latin1') === '#!';
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(4), 0, 4, 0);
+      return bytesRead === 4 && buffer.toString('latin1') === '\u007fELF';
     } finally {
       await handle.close();
     }
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -175,11 +177,11 @@ async function isScript(path: string): Promise<boolean> {
  * @param deps - What starting works with.
  * @param registration - The registration, as loaded for this start.
  * @returns The command line.
- * @throws {RefusedError} `refused` for a script runtime, which the run could not be verified against.
+ * @throws {RefusedError} `refused` for a runtime that is not a native executable, which the run could not be verified against.
  */
 async function managedCommand(deps: StartDeps, registration: Registration): Promise<readonly string[]> {
   const result = spawnSpec(registration, deps.policy);
-  if (!result.ok || (await isScript(result.spec.executable))) throw new RefusedError('refused');
+  if (!result.ok || !(await isNative(result.spec.executable))) throw new RefusedError('refused');
   return [result.spec.executable, ...result.spec.args];
 }
 
@@ -207,13 +209,29 @@ async function requireDirectories(deps: StartDeps, record: StateRecord): Promise
  */
 async function writeIntent(deps: StartDeps, record: StateRecord, op: OperationRecord & { readonly startId: string }): Promise<void> {
   const { serverId, definitionHash, directories } = record;
-  await save(deps, record, { lifecycle: 'starting', desired: 'running', op });
   try {
+    await save(deps, record, { lifecycle: 'starting', desired: 'running', op });
     await deps.store.writeStartRequest({ schemaVersion: RECORD_VERSION, serverId, startId: op.startId, definitionHash, directories, applyUpdate: false });
   } catch (error) {
-    // Nothing was invoked, so the operation is over.
-    await save(deps, { ...record, lifecycle: 'starting' }, over('failed', record.desired, 'the start request could not be written'));
+    await abandon(deps, record, op.startId);
     throw error;
+  }
+}
+
+/**
+ * Ends an operation whose unit was never invoked. The `op` record may be in place although its write
+ * failed, so it is read again. A failure here is logged: the first one is the caller's.
+ * @param deps - What starting works with.
+ * @param before - The record as it was.
+ * @param startId - The start.
+ */
+async function abandon(deps: StartDeps, before: StateRecord, startId: string): Promise<void> {
+  const { serverId } = before;
+  try {
+    const record = await deps.store.read(serverId);
+    if (record?.op?.startId === startId) await save(deps, record, over('failed', before.desired, 'the start could not be written'));
+  } catch (error) {
+    deps.log.error({ serverId, err: error }, 'the operation of a start that was not made cannot be cleared');
   }
 }
 
@@ -385,15 +403,36 @@ async function watch(deps: StartDeps, attempt: Attempt, outcome: SystemctlOutcom
  * @throws {RefusedError} As {@link prepare}, and `refused` for `applyUpdate`, which the holder cannot do yet.
  */
 async function start(deps: StartDeps, request: StartBody): Promise<ServerStateReport> {
-  const asked = Date.now();
   if (request.applyUpdate === true) {
     deps.audit.started(auditOf(request, 'denied'));
     throw new RefusedError('refused');
   }
   const attempt = await deps.serverLock(request.serverId, () => prepare(deps, request));
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
-  deps.audit.started(auditOf(request, outcome === 'failed' ? 'failure' : 'success'));
-  return watch(deps, attempt, outcome, Math.min(Date.now() + (deps.watchMs ?? WATCH_MS), asked + ANSWER_MS));
+  deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
+  return watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
+}
+
+/**
+ * `start`, answered before the API stops waiting. Preparing and starting can each wait for `systemctl`,
+ * so the answer may have to be `unknown`: the start goes on, and settles the record as it would have.
+ * @param deps - What starting works with.
+ * @param request - The request.
+ * @returns As {@link start}, or `unknown` when it has not finished in time.
+ */
+async function startWithin(deps: StartDeps, request: StartBody): Promise<ServerStateReport> {
+  const { serverId } = request;
+  const timer = new AbortController();
+  const work = start(deps, request);
+  const late = sleep(deps.answerMs ?? ANSWER_MS, undefined, { signal: timer.signal }).then(() => {
+    work.catch((error: unknown) => { deps.log.warn({ serverId, err: error }, 'a start failed after it was answered'); });
+    return unreadableReport(serverId, 'the start had not finished in time');
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    timer.abort();
+  }
 }
 
 /**
@@ -403,5 +442,5 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
  */
 export function startHandlers(deps: StartDeps): Readonly<Partial<Record<OperationName, Handler>>> {
   // The router has checked the request against the operation's schema before a handler sees it.
-  return { start: (request) => start(deps, request as unknown as StartBody) };
+  return { start: (request) => startWithin(deps, request as unknown as StartBody) };
 }

@@ -68,7 +68,8 @@ beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-start-')));
   for (const name of ['roots/alpha', 'state', 'game']) mkdirSync(join(dir, name), { recursive: true });
   writeFileSync(join(dir, 'launcher'), '#!/bin/sh\n', { mode: 0o755 });
-  const runtimes = { node: process.execPath, script: join(dir, 'launcher'), gone: join(dir, 'gone') };
+  writeFileSync(join(dir, 'bare'), 'echo ran\n', { mode: 0o755 });
+  const runtimes = { node: process.execPath, script: join(dir, 'launcher'), bare: join(dir, 'bare'), gone: join(dir, 'gone') };
   writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes }), { mode: 0o600 });
   policy = loadPolicy(join(dir, 'policy.json'), uid);
   store = createDefinitionStore(join(dir, 'state'), policy);
@@ -186,7 +187,7 @@ describe('start', () => {
     expect(startFile()).toMatchObject({ startId: stored?.op?.startId, definitionHash: stored?.definitionHash, directories: stored?.directories, applyUpdate: false });
     expect(statSync(join(dir, 'state/start/alpha.json')).mode & 0o777).toBe(0o640);
     expect(fake.launches(UNIT)).toBe(1);
-    expect(audited()).toMatchObject([{ outcome: 'success', serverId: 'alpha', details: { applyUpdate: false, reason: 'user', role: 'admin' } }]);
+    expect(audited()).toMatchObject([{ outcome: 'success', serverId: 'alpha', details: { applyUpdate: false, handoff: 'done', reason: 'user', role: 'admin' } }]);
     expect(await state()).toMatchObject({ state: 'starting' });
   });
 
@@ -240,7 +241,7 @@ describe('start', () => {
     const deps = depsOf({ systemctl: scripted(shown), watchMs: 150 });
     expect(await start(deps)).toMatchObject({ state: 'unknown' });
     expect(await record()).toMatchObject({ lifecycle: 'starting', op: { phase: 'requested' } });
-    expect(audited()).toMatchObject([{ outcome: 'success' }]);
+    expect(audited()).toMatchObject([{ outcome: 'success', details: { handoff: 'unknown' } }]);
     await expect(start(deps)).rejects.toMatchObject(refused('conflict'));
     expect(shown.starts).toBe(1);
     await holderRecord((await store.read('alpha'))?.op?.startId ?? '', { exit: EXIT });
@@ -343,6 +344,7 @@ describe('start', () => {
 
   it.each<[string, Partial<Registration['definition']>]>([
     ['the runtime is a script', { executable: 'script' }],
+    ['the runtime is a script without a #! line', { executable: 'bare' }],
     ['the runtime cannot be read', { executable: 'gone' }],
   ])('invokes no unit when %s', async (_what, change) => {
     await register(change);
@@ -368,9 +370,47 @@ describe('start', () => {
   it('ends the operation when the start request cannot be written', async () => {
     writeFileSync(join(dir, 'state/start'), '');
     await expect(start()).rejects.toThrow(/start/);
-    expect(await record()).toMatchObject({ lifecycle: 'failed', detail: 'the start request could not be written' });
+    expect(await record()).toMatchObject({ lifecycle: 'failed', detail: 'the start could not be written' });
     expect(await record()).not.toHaveProperty('op');
     expect(fake.launches(UNIT)).toBe(0);
+  });
+
+  it('ends the operation when its record is in place although the write failed', async () => {
+    const failing: DefinitionStore = {
+      ...store,
+      setProcessState: async (...call) => {
+        const saved = await store.setProcessState(...call);
+        if (call[2].lifecycle === 'starting') throw new Error('EIO');
+        return saved;
+      },
+    };
+    await expect(start(depsOf({ store: failing }))).rejects.toThrow('EIO');
+    expect(await record()).toMatchObject({ lifecycle: 'failed' });
+    expect(await record()).not.toHaveProperty('op');
+    expect(fake.launches(UNIT)).toBe(0);
+  });
+
+  it('keeps the first failure when the operation cannot be cleared either', async () => {
+    let reads = 0;
+    const failing: DefinitionStore = {
+      ...store,
+      setProcessState: () => Promise.reject(new Error('EIO')),
+      // Preparing reads the record once; the read to clear the operation fails.
+      read: (serverId) => (++reads > 1 ? Promise.reject(new Error('EROFS')) : store.read(serverId)),
+    };
+    await expect(start(depsOf({ store: failing }))).rejects.toThrow('EIO');
+    expect(log.error).toHaveBeenCalledWith(expect.anything(), 'the operation of a start that was not made cannot be cleared');
+  });
+
+  it('answers unknown in time while systemd is still being waited for, and lets the start go on', async () => {
+    const shown = script({ outcome: 'failed' });
+    const answer = Promise.withResolvers<undefined>();
+    shown.onStart = () => answer.promise;
+    expect(await start(depsOf({ systemctl: scripted(shown), answerMs: 100 }))).toMatchObject({ state: 'unknown', detail: 'the start had not finished in time' });
+    expect(await record()).toHaveProperty('op');
+    answer.resolve(undefined);
+    await vi.waitFor(async () => { expect(await record()).not.toHaveProperty('op'); });
+    expect(shown.starts).toBe(1);
   });
 
   it('refuses an unknown server', async () => {
