@@ -2,7 +2,7 @@ import type { RunRecord, StateRecord } from '@gsm/contract/launch';
 import { sameDirectory } from '../directories/identity.ts';
 import type { ProcessFacts } from './proc.ts';
 
-/** What systemd says of a server's unit now. Reading it arrives with the lifecycle (#24). */
+/** What systemd says of a server's unit now. */
 export interface UnitStatus {
   readonly activeState: string;
   /** The identity of the unit's current run (ADR 0002 section 5, rule 2). */
@@ -17,7 +17,7 @@ interface AttestedProcess {
   readonly executable: RunRecord['game']['executable'];
 }
 
-/** The holder's attestation (ADR 0002 section 5, rule 5). The holder arrives with #24. */
+/** The holder's attestation (ADR 0002 section 5, rule 5). */
 export interface Attestation {
   readonly holder: AttestedProcess;
   readonly game: AttestedProcess & { readonly argv: readonly string[] };
