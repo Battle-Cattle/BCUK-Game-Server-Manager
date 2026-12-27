@@ -9,6 +9,9 @@ const DIRECTORY_MODE = 0o750;
 /** Room a game's identity must leave in the file for what is added after it, the exit above all. */
 const LATER_FIELDS_ROOM = 4096;
 
+/** Fields to set; `stopAccepted` may be `undefined`, which takes it off the record again. */
+type Changes = Partial<Omit<HolderRecord, 'stopAccepted'>> & { readonly stopAccepted?: HolderRecord['stopAccepted'] | undefined };
+
 /** The holder's record of its one start, kept on disk as it changes. */
 export interface RunLog {
   /**
@@ -24,7 +27,7 @@ export interface RunLog {
    * @param change - What is to be recorded.
    * @throws {Error} When the file was not replaced.
    */
-  confirm(change: Partial<HolderRecord>): Promise<void>;
+  confirm(change: Changes): Promise<void>;
 }
 
 /**
@@ -100,7 +103,8 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
       }),
     confirm: (change) =>
       inTurn(async () => {
-        const next = { ...record, ...change };
+        // An `undefined` field is left out of the JSON.
+        const next = { ...record, ...change } as HolderRecord;
         const file = { replaced: false };
         try {
           await writeFileAtomically(path, storedText(next), RECORD_MODE, () => {

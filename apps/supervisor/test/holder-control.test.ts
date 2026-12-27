@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import type * as ChildProcesses from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { createServer, type Server } from 'node:net';
+import { createServer, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -22,6 +23,11 @@ import * as files from '../src/store/files.ts';
 vi.mock('../src/store/files.ts', async (original) => {
   const real = await original<typeof files>();
   return { ...real, writeFileAtomically: vi.fn(real.writeFileAtomically) };
+});
+
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof ChildProcesses>();
+  return { ...real, spawn: vi.fn(real.spawn) };
 });
 
 const uid = process.getuid?.() ?? 0;
@@ -86,6 +92,7 @@ describe('the holder socket', () => {
     for (const child of processes) child.kill('SIGKILL');
     await holding;
     vi.restoreAllMocks();
+    vi.mocked(spawn).mockClear();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -210,8 +217,26 @@ describe('the holder socket', () => {
     await vi.waitFor(() => { expect(got()).toHaveLength(1); });
     await stopRun(NEXT_ATTEMPT);
     await vi.waitFor(() => { expect(got()).toHaveLength(2); });
+    // A late repeat of the first attempt is not sent again.
+    await stopRun();
+    await sleep(300);
+    expect(got()).toHaveLength(2);
     expect(record().stopAccepted?.attemptId).toBe(NEXT_ATTEMPT);
     expect((await attest())?.game).toEqual(game);
+  });
+
+  it('takes a stop off the record when the game closed its input before it could be sent', async () => {
+    await start(byCommand, 'ignore');
+    await vi.waitFor(() => { expect(record().game).toBeDefined(); });
+    const real = (await vi.importActual<typeof files>('../src/store/files.ts')).writeFileAtomically;
+    const game = vi.mocked(spawn).mock.results[0]?.value as ChildProcess;
+    vi.mocked(files.writeFileAtomically).mockImplementationOnce(async (...args) => {
+      await real(...args);
+      game.stdin?.destroy();
+    });
+    expect(await stopRun()).toEqual({ kind: 'refused', code: 'conflict' });
+    expect(record().stopAccepted).toBeUndefined();
+    expect(got()).toEqual([]);
   });
 
   it('refuses another major, another start and a malformed request before doing anything', async () => {
@@ -274,6 +299,26 @@ describe('the holder socket', () => {
     await sleep(1000);
     expect(helper.exitCode).toBeNull();
   }, 20_000);
+
+  it('for `ExecStop`, waits for a game that outlives its holder', async () => {
+    const holder = await startProcess(byCommand, 'ignore');
+    const helper = helperProcess();
+    await vi.waitFor(() => { expect(got()).toEqual(['save-and-quit']); }, { timeout: 5000 });
+    holder.kill('SIGKILL');
+    await exitOf(holder);
+    await sleep(1000);
+    expect(helper.exitCode).toBeNull();
+    process.kill(games[0] ?? 0, 'SIGKILL');
+    expect(await exitOf(helper)).toBe(0);
+  }, 20_000);
+
+  it('logs an error of the listening socket and goes on serving', async () => {
+    const listen = vi.spyOn(Server.prototype, 'listen');
+    await start(byCommand);
+    const server = listen.mock.contexts[0] as Server;
+    server.emit('error', Object.assign(new Error('accept'), { code: 'EMFILE' }));
+    expect(await attest()).toBeDefined();
+  });
 
   it('runs the stop strategy on `SIGTERM`, once', async () => {
     const holder = await startProcess(bySignal, 'ignore');
@@ -353,12 +398,13 @@ describe('the holder socket', () => {
       other = createServer((connection) => {
         asked += 1;
         connection.resume();
-        if (asked === 1) connection.destroy();
+        // The first is the attestation, the second the first try at the stop.
+        if (asked <= 2) connection.destroy();
         else connection.end('HTTP/1.1 426 Upgrade Required\r\nconnection: close\r\n\r\n{"error":{"code":"unsupported-version","message":"no"}}');
       });
       await new Promise<void>((resolve) => other.listen(socket, resolve));
       expect(await runStopHelper(['alpha'], env)).toBe(69);
-      expect(asked).toBe(2);
+      expect(asked).toBe(3);
     });
 
     it.each(['not json', '{}'])('takes %j from an error as no answer', async (body) => {
@@ -378,7 +424,10 @@ describe('the holder socket', () => {
     expect(await runStopHelper(['../x'], env)).toBe(64);
     expect(await runStopHelper(['alpha', 'beta'], env)).toBe(64);
     expect(await runStopHelper(['alpha'], { GSM_CONSOLE_DIR: 'relative' })).toBe(78);
-    expect(await runStopHelper(['alpha'], { GSM_CONSOLE_DIR: `/${'x'.repeat(99)}` })).toBe(69);
+    const long = { ...env, GSM_CONSOLE_DIR: `/${'x'.repeat(99)}` };
+    expect(await runStopHelper(['alpha'], long)).toBe(78);
+    handOver(byCommand);
+    expect(await run(['alpha'], long, uid)).toBe(78);
   });
 });
 

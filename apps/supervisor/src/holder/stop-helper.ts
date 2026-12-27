@@ -1,8 +1,10 @@
 import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
+import { isHolderResponse, type HolderResponse } from '@gsm/contract/launch';
 import { ConfigError, createLogger, EXIT_CONFIG, loadConfig, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
+import { readProcess } from '../identity/proc.ts';
 import { askHolder, nobodyListens } from './client.ts';
 import { consoleSpec, holderSocketPath } from './socket-path.ts';
 
@@ -31,13 +33,35 @@ function listening(path: string): Promise<boolean> {
 }
 
 /**
- * Asks the holder to stop its game and waits for the holder to go. The wait has no limit of its own: the
+ * The game the holder says it runs.
+ * @param path - The holder's socket.
+ * @returns It, or undefined when the holder does not say.
+ */
+async function attestedGame(path: string): Promise<HolderResponse<'attest'>['game']> {
+  const answer = await askHolder(path, 'attest', {}, ANSWER_MS);
+  return answer.kind === 'ok' && isHolderResponse('attest', answer.body) ? answer.body.game : undefined;
+}
+
+/**
+ * Waits until the holder has gone, and the game with it: a holder that dies can leave its game running.
+ * @param path - The holder's socket.
+ * @param game - The game, when the holder named it.
+ */
+async function waitForEnd(path: string, game: HolderResponse<'attest'>['game']): Promise<void> {
+  while (await listening(path)) await sleep(POLL_MS);
+  while (game !== undefined && (await readProcess(game.pid))?.startTicks === game.startTicks) await sleep(POLL_MS);
+}
+
+/**
+ * Asks the holder to stop its game and waits for both to go. The wait has no limit of its own: the
  * unit's `TimeoutStopSec` bounds it, and returning early would let systemd signal a game that is saving.
  * @param path - The holder's socket.
  * @param log - The helper's logger.
  * @returns The exit code.
  */
 async function stopAndWait(path: string, log: Logger): Promise<number> {
+  // Named before the stop, so it is known even if the holder dies on the way.
+  const game = await attestedGame(path);
   let answer = await askHolder(path, 'shutdown', {}, ANSWER_MS);
   // A repeat does nothing more, so ask until the holder has answered.
   while (answer.kind === 'no-answer') {
@@ -54,7 +78,8 @@ async function stopAndWait(path: string, log: Logger): Promise<number> {
     log.error({ code: answer.code }, 'the holder refused the stop');
     return EXIT_UNAVAILABLE;
   }
-  while (await listening(path)) await sleep(POLL_MS);
+  // Asked again for a game that was spawned between the two requests.
+  await waitForEnd(path, game ?? (await attestedGame(path)));
   return 0;
 }
 
@@ -76,8 +101,12 @@ export async function runStopHelper(args: readonly string[], env: NodeJS.Process
     log = createLogger('gsm-holder-stop', config.logLevel);
     return await stopAndWait(holderSocketPath(config.consoleDir, serverId), log);
   } catch (error) {
+    if (error instanceof ConfigError) {
+      log.fatal({ problems: error.problems }, 'invalid configuration');
+      return EXIT_CONFIG;
+    }
     log.fatal({ err: error }, 'the stop cannot be asked for');
-    return error instanceof ConfigError ? EXIT_CONFIG : EXIT_UNAVAILABLE;
+    return EXIT_UNAVAILABLE;
   }
 }
 

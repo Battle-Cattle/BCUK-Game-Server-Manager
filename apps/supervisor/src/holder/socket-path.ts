@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { AbsolutePath, MAX_SOCKET_PATH_BYTES } from '@gsm/contract/runtime';
+import { AbsolutePath, ConfigError, MAX_SOCKET_PATH_BYTES } from '@gsm/contract/runtime';
 
 /** Where the holders' sockets are; the holder, its stop helper and the supervisor read the same setting. */
 export const consoleSpec = {
@@ -12,10 +12,10 @@ export const consoleSpec = {
  * @param consoleDir - The directory of the sockets.
  * @param serverId - A valid server ID.
  * @returns The path.
- * @throws {RangeError} When it is too long for a Unix socket.
+ * @throws {ConfigError} When it is too long for a Unix socket.
  */
 export function holderSocketPath(consoleDir: string, serverId: string): string {
   const path = join(consoleDir, `${serverId}.sock`);
-  if (Buffer.byteLength(path, 'utf8') > MAX_SOCKET_PATH_BYTES) throw new RangeError('the holder socket path is too long for a Unix socket');
+  if (Buffer.byteLength(path, 'utf8') > MAX_SOCKET_PATH_BYTES) throw new ConfigError(['GSM_CONSOLE_DIR is too long for a holder socket path']);
   return path;
 }

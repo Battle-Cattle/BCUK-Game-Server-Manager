@@ -145,5 +145,9 @@ export async function serveControl(path: string, control: RunControl, log: Logge
   server.headersTimeout = REQUEST_TIMEOUT_MS;
   server.maxConnections = MAX_CONNECTIONS;
   await listenOnSocket(server, path, -1);
+  // Unhandled, a later error such as an accept failing would end the holder, and with it the run's record.
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    log.error({ code: error.code }, 'the holder socket reported an error');
+  });
   return { close: () => close(server) };
 }

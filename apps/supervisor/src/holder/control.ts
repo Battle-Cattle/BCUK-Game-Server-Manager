@@ -76,15 +76,17 @@ function reachable(child: ChildProcess | undefined, strategy: StopStrategy): chi
  * @param child - The game.
  * @param strategy - The strategy.
  * @param log - The holder's logger.
+ * @returns False when nothing could be sent.
  */
-function deliver(child: ChildProcess | undefined, strategy: StopStrategy, log: Logger): void {
+function deliver(child: ChildProcess | undefined, strategy: StopStrategy, log: Logger): boolean {
   if (strategy.kind === 'none' || !reachable(child, strategy)) {
     log.warn('the stop cannot reach the game');
-    return;
+    return false;
   }
   log.info({ strategy: strategy.kind }, 'stopping the game');
   if (strategy.kind === 'signal') child.kill(strategy.signal);
   else child.stdin?.write(`${strategy.command}\n`);
+  return true;
 }
 
 /**
@@ -125,6 +127,8 @@ export function createRunControl(subject: RunSubject): RunControl {
   let game: { readonly child: ChildProcess; readonly record: RunLog } | undefined;
   /** The stop on record. */
   let accepted: Accepted | undefined;
+  /** Every attempt sent, so a late repeat of an earlier one is not sent again. */
+  const sent = new Set<string>();
   let systemAsked = false;
   let systemDelivered = false;
   // One stop at a time, so a repeated attempt is seen as one and records are written in order.
@@ -135,21 +139,30 @@ export function createRunControl(subject: RunSubject): RunControl {
     return done;
   };
 
-  const record = async (stopAccepted: Accepted): Promise<void> => {
+  const record = async (stopAccepted: Accepted | undefined): Promise<void> => {
     await game?.record.confirm({ stopAccepted });
     accepted = stopAccepted;
   };
 
   const stop = async ({ attemptId, actor }: StopRequest): Promise<void> => {
-    if (accepted?.attemptId === attemptId) return;
+    if (sent.has(attemptId)) return;
     if (!reachable(game?.child, strategy)) throw new RefusedError('conflict');
+    const previous = accepted;
     try {
       await record({ at: new Date().toISOString(), attemptId, actor });
     } catch (error) {
       log.error({ err: error }, 'the stop cannot be recorded, so it is refused');
       throw new RefusedError('internal');
     }
-    deliver(game.child, strategy, log);
+    if (deliver(game.child, strategy, log)) {
+      sent.add(attemptId);
+      return;
+    }
+    // The game closed its input or ended during the write: the record must not say the stop reached it.
+    await record(previous).catch((error: unknown) => {
+      log.error({ err: error }, 'the unsent stop stays on record');
+    });
+    throw new RefusedError('conflict');
   };
 
   const systemStop = async (): Promise<void> => {
