@@ -117,3 +117,4 @@ Facts only; the choice is #12's.
 | Date | Checked against | Note |
 |---|---|---|
 | 2026-11-28 | Live host probe 2026-11-28 11:19:59 UTC; BCUK-Bot-4 `1b5555b` (repo facts); live bot checkout `55ff49d` | First assessment. Provider-level settings and root-only schedules were not covered. |
+| 2026-12-26 | `main` @ `cf6551c`; live host during the #170 probe | systemd 259, kernel `7.0.0-56-generic`. Node is now v24.24.0 from `nvm` under `/home/ubuntu`, which `bcuk-bot.service` starts; `/usr/local/bin/node` (section 2) no longer exists. Host check results: [ADR 0002](../adr/0002-process-supervisor.md) section 16. They are from the version of the probe the owner downloaded; the committed one has been run only in a VM. |
