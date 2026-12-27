@@ -23,6 +23,8 @@ const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
 const RUNNING_GAME = 'setInterval(() => {}, 1000)';
 const holderMain = join(import.meta.dirname, '../src/holder/main.ts');
 const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), fatal: vi.fn() };
+/** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
+const logger = log as never;
 
 let dir: string;
 let policy: Policy;
@@ -70,7 +72,7 @@ beforeEach(async () => {
   writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes }), { mode: 0o600 });
   policy = loadPolicy(join(dir, 'policy.json'), uid);
   store = createDefinitionStore(join(dir, 'state'), policy);
-  audit = createAuditSink(join(dir, 'audit'), log as never);
+  audit = createAuditSink(join(dir, 'audit'), logger);
   const env = { GSM_STATE_DIR: join(dir, 'state'), GSM_GAME_STATE_DIR: join(dir, 'game'), GSM_POLICY_PATH: join(dir, 'policy.json'), GSM_CONSOLE_DIR: dir };
   const code = `import(${JSON.stringify(holderMain)}).then((holder) => holder.run(['alpha'], process.env, ${String(uid)})).then((status) => process.exit(status))`;
   fake = createFakeSystemctl(() => ({ command: process.execPath, args: ['--conditions=gsm-source', '-e', code], env }));
@@ -89,7 +91,7 @@ const depsOf = (change: Partial<StartDeps> = {}): StartDeps => ({
   policy,
   installRoot: join(dir, 'roots'),
   audit,
-  log: log as never,
+  log: logger,
   serverLock: createKeyedLock(),
   ...change,
 });
