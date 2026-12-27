@@ -71,12 +71,14 @@ mkdirSync(out, { recursive: true });
 cpSync(join(appDir, 'dist'), join(out, 'dist'), { recursive: true });
 // SQL migrations are read at run time from `migrations/` beside `dist/` (the API's database, #18).
 if (existsSync(join(appDir, 'migrations'))) cpSync(join(appDir, 'migrations'), join(out, 'migrations'), { recursive: true });
-// The command a game unit runs (ADR 0002 section 4). `exec` keeps the unit's main PID on the holder.
+// The commands a game unit runs (ADR 0002 section 4). `exec` keeps the unit's main PID on the holder.
 if (app === 'supervisor') {
-  const holder = join(out, 'bin', 'gsm-holder');
   mkdirSync(join(out, 'bin'));
-  writeFileSync(holder, '#!/bin/sh\nexec node "$(dirname "$(readlink -f "$0")")/../dist/holder/main.js" "$@"\n');
-  chmodSync(holder, 0o755);
+  for (const [name, entry] of [['gsm-holder', 'main.js'], ['gsm-holder-stop', 'stop-helper.js']]) {
+    const command = join(out, 'bin', name);
+    writeFileSync(command, `#!/bin/sh\nexec node "$(dirname "$(readlink -f "$0")")/../dist/holder/${entry}" "$@"\n`);
+    chmodSync(command, 0o755);
+  }
 }
 for (const pkg of packages) {
   cpSync(pkg.dir, join(out, 'node_modules', relative(join(root, 'node_modules'), pkg.dir)), { recursive: true });

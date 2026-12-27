@@ -1,14 +1,18 @@
 import { SERVER_ID_PATTERN } from '@gsm/contract';
-import { loadPolicy } from '@gsm/contract/launch';
+import { loadPolicy, type Policy } from '@gsm/contract/launch';
 import { AbsolutePath, ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
+import { SocketError } from '../ipc/socket.ts';
 import { prepareConsoleLog } from './console-log.ts';
+import { serveControl } from './control-server.ts';
+import { createRunControl, type RunControl } from './control.ts';
 import { holdDirectories } from './directories.ts';
-import { checkLaunch } from './launch.ts';
+import { checkLaunch, type CheckedLaunch } from './launch.ts';
 import { redactLine } from './redact.ts';
 import { openRunLog } from './record.ts';
 import { LaunchRefused } from './refused.ts';
-import { runGame } from './run.ts';
+import { runGame, type OpenedLaunch } from './run.ts';
+import { consoleSpec, holderSocketPath } from './socket-path.ts';
 
 /** Exit codes, from `sysexits.h`, so the unit's status says what happened. */
 const EXIT_USAGE = 64;
@@ -19,12 +23,51 @@ const EXIT_IO = 74;
 /** The holder's settings. It reads no credential. */
 const holderSpec = {
   ...sharedSpec,
+  ...consoleSpec,
   /** Where the holder keeps its run records; the unit can write here (ADR 0002 section 4). */
   gameStateDir: { env: 'GSM_GAME_STATE_DIR', schema: AbsolutePath, default: '/var/lib/gsm-game' },
 } as const;
 
 /**
- * Checks and runs one start.
+ * Records a checked start and runs its game, keeping its output.
+ * @param launch - The checked start, with the working directory held open.
+ * @param config - The holder's configuration.
+ * @param unit - What the unit and the policy give the run.
+ * @param unit.runId - The unit's `InvocationID`, when systemd gave one.
+ * @param unit.policy - The policy, for the log's caps.
+ * @param control - Gets the game, so it can be stopped.
+ * @param log - The holder's logger.
+ * @returns How it ended, undefined when it could not be started, or `stopped` when systemd asked for a
+ *   stop before there was a game, which then is not started.
+ */
+async function runRecorded(
+  launch: OpenedLaunch & Pick<CheckedLaunch, 'start' | 'consoleFilter'>,
+  config: ConfigValues<typeof holderSpec>,
+  unit: { readonly runId: string | undefined; readonly policy: Policy },
+  control: RunControl,
+  log: Logger,
+): Promise<Awaited<ReturnType<typeof runGame>> | 'stopped'> {
+  const { serverId } = launch.start;
+  // Before the record, so a start whose output could not be kept leaves none.
+  const openConsoleLog = await prepareConsoleLog(config.gameStateDir, serverId);
+  // Before the game: without the record nothing is run.
+  const record = await openRunLog(config.gameStateDir, launch.start, unit.runId);
+  // After the record, as this drops what is over the caps, which a start refused before it must not do.
+  const consoleLog = openConsoleLog(unit.policy.caps, log);
+  try {
+    // Nothing is awaited between this and the spawn.
+    if (control.stopRequested()) return 'stopped';
+    const { redactOutput } = launch.consoleFilter;
+    // The only way from the game's output to the log, so nothing is stored unredacted.
+    const keep = (text: string): void => { consoleLog.append(redactLine(text, redactOutput)); };
+    return await runGame(launch, record, keep, log, (child) => { control.attach(child, record); });
+  } finally {
+    consoleLog.close();
+  }
+}
+
+/**
+ * Checks and runs one start, serving the holder's socket while it does.
  * @param serverId - A valid server ID.
  * @param config - The holder's configuration.
  * @param env - The process environment, for the unit's `InvocationID`.
@@ -37,23 +80,29 @@ async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, e
   const launch = await checkLaunch(config.stateDir, serverId, policy);
   // Before the record, so a refused directory leaves none; held until the game has ended.
   const directories = await holdDirectories(launch.start.directories);
-  let result: Awaited<ReturnType<typeof runGame>>;
+  const control = createRunControl({ startId: launch.start.startId, strategy: launch.stop, log });
+  // The same stop as `ExecStop`'s. Handled even for `none`: the holder stays with a game it does not stop.
+  const onTerminate = (): void => {
+    control.shutdown().catch(() => undefined);
+  };
+  process.on('SIGTERM', onTerminate);
+  let result: Awaited<ReturnType<typeof runRecorded>>;
   try {
-    // Before the record, so a start whose output could not be kept leaves none.
-    const openConsoleLog = await prepareConsoleLog(config.gameStateDir, serverId);
-    // Before the game: without the record nothing is run.
-    const record = await openRunLog(config.gameStateDir, launch.start, env['INVOCATION_ID'] || undefined);
-    // After the record, as this drops what is over the caps, which a start refused before it must not do.
-    const consoleLog = openConsoleLog(policy.caps, log);
+    // Before the record, so a second holder for the server leaves none.
+    const server = await serveControl(holderSocketPath(config.consoleDir, serverId), control, log);
     try {
-      const { redactOutput } = launch.consoleFilter;
-      // The only way from the game's output to the log, so nothing is stored unredacted.
-      result = await runGame({ ...launch, cwd: directories.cwd }, record, (text) => { consoleLog.append(redactLine(text, redactOutput)); }, log);
+      result = await runRecorded({ ...launch, cwd: directories.cwd }, config, { runId: env['INVOCATION_ID'] || undefined, policy }, control, log);
     } finally {
-      consoleLog.close();
+      // Last but for the handles: `gsm-holder-stop` takes the socket going as the holder being done.
+      await server.close();
     }
   } finally {
+    process.off('SIGTERM', onTerminate);
     await directories.close();
+  }
+  if (result === 'stopped') {
+    log.info({ serverId }, 'a stop came first, so the game is not started');
+    return 0;
   }
   if (result === undefined) {
     log.fatal({ serverId }, 'the game could not be started');
@@ -77,6 +126,10 @@ function failure(error: unknown, log: Logger): number {
   if (error instanceof LaunchRefused) {
     log.fatal({ reason: error.message }, 'the start is refused');
     return EXIT_REFUSED;
+  }
+  if (error instanceof SocketError) {
+    log.fatal({ reason: error.message }, 'the holder socket cannot be served');
+    return EXIT_NOT_STARTED;
   }
   log.fatal({ err: error }, 'the holder cannot run the start');
   return EXIT_IO;
@@ -108,4 +161,6 @@ export async function run(args: readonly string[], env: NodeJS.ProcessEnv, polic
 
 if (import.meta.main) {
   process.exitCode = await run(process.argv.slice(2), process.env);
+  // Nothing is left to stop, and a `SIGTERM` now must not replace the exit code.
+  process.on('SIGTERM', () => undefined);
 }

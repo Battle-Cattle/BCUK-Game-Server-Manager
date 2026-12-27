@@ -64,10 +64,12 @@ jobs:
             cp -r "release/$app" "$dest/"
             set +e; (cd "$dest/$app" && node dist/main.js); code=$?; set -e
             test "$code" -eq 78
-            # The holder's command: without a server ID it must refuse with EX_USAGE (64).
+            # The holder's commands: without a server ID they must refuse with EX_USAGE (64).
             if [ "$app" = supervisor ]; then
-              set +e; "$dest/$app/bin/gsm-holder"; code=$?; set -e
-              test "$code" -eq 64
+              for command in gsm-holder gsm-holder-stop; do
+                set +e; "$dest/$app/bin/$command"; code=$?; set -e
+                test "$code" -eq 64
+              done
             fi
             rm -rf "$dest"
           done

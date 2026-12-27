@@ -18,6 +18,13 @@ export interface RunLog {
    *   change is dropped, so it does not take what is added later with it.
    */
   add(change: Partial<HolderRecord>): Promise<void>;
+  /**
+   * Adds these fields only if they reach the file: a failed write leaves nothing for a later one to carry,
+   * for what must not appear once it has been refused (a stop).
+   * @param change - What is to be recorded.
+   * @throws {Error} When the file was not replaced.
+   */
+  confirm(change: Partial<HolderRecord>): Promise<void>;
 }
 
 /**
@@ -75,13 +82,35 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   await ensureDirectory(join(runs, serverId), DIRECTORY_MODE);
   const path = join(runs, serverId, `${startId}.json`);
   await createFileAtomically(path, storedText(record), RECORD_MODE);
+  // One write at a time: each replaces the whole file, and clears other temporary files of it.
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = (write: () => Promise<void>): Promise<void> => {
+    const done = last.then(write);
+    last = done.catch(() => undefined);
+    return done;
+  };
   return {
-    add: async (change) => {
-      const next = { ...record, ...change };
-      const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
-      // Kept even if the write fails, so the next write carries it.
-      record = next;
-      await writeFileAtomically(path, text, RECORD_MODE);
-    },
+    add: (change) =>
+      inTurn(async () => {
+        const next = { ...record, ...change };
+        const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
+        // Kept even if the write fails, so the next write carries it.
+        record = next;
+        await writeFileAtomically(path, text, RECORD_MODE);
+      }),
+    confirm: (change) =>
+      inTurn(async () => {
+        const next = { ...record, ...change };
+        const file = { replaced: false };
+        try {
+          await writeFileAtomically(path, storedText(next), RECORD_MODE, () => {
+            file.replaced = true;
+          });
+        } catch (error) {
+          // In place, where the supervisor reads it, even when the directory sync then fails.
+          if (!file.replaced) throw error;
+        }
+        record = next;
+      }),
   };
 }

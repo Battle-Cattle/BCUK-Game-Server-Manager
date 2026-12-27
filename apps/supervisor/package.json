@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node --conditions=gsm-source src/main.ts",
     "start": "node dist/main.js",
-    "holder": "node dist/holder/main.js"
+    "holder": "node dist/holder/main.js",
+    "holder-stop": "node dist/holder/stop-helper.js"
   },
   "dependencies": { "@gsm/contract": "*" }
 }

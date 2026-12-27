@@ -29,7 +29,7 @@ export const AbsolutePath = Type.String({
 });
 
 /** The longest Unix socket path the kernel accepts, in bytes (`sun_path` is 108 including the NUL). */
-const MAX_SOCKET_PATH_BYTES = 100;
+export const MAX_SOCKET_PATH_BYTES = 100;
 
 /**
  * Builds the setting for a Unix socket path: absolute and normalised, and short enough in

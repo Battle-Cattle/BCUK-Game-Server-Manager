@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { ActorSchema, ProtocolVersionSchema, ServerIdSchema } from '../protocol/common.ts';
+import { ErrorResponseSchema, type ErrorCode } from '../protocol/errors.ts';
 import { directory, parseRecord, ProcessSchema, RECORD_VERSION, type ParsedRecord } from './records.ts';
 
 /**
@@ -100,6 +101,39 @@ export const HOLDER_OPERATIONS = {
     response: Type.Object({ accepted: Type.Literal(true) }, strict),
   },
 } as const;
+
+export type HolderOperation = keyof typeof HOLDER_OPERATIONS;
+export type HolderRequest<N extends HolderOperation> = Static<(typeof HOLDER_OPERATIONS)[N]['request']>;
+export type HolderResponse<N extends HolderOperation> = Static<(typeof HOLDER_OPERATIONS)[N]['response']>;
+
+/**
+ * Whether a body is the request of an operation of the holder's socket.
+ * @param operation - The operation.
+ * @param body - The parsed body.
+ * @returns True when it matches the schema.
+ */
+export function isHolderRequest<N extends HolderOperation>(operation: N, body: unknown): body is HolderRequest<N> {
+  return Value.Check(HOLDER_OPERATIONS[operation].request, body);
+}
+
+/**
+ * Whether a body is the response of an operation of the holder's socket.
+ * @param operation - The operation.
+ * @param body - The parsed body.
+ * @returns True when it matches the schema.
+ */
+export function isHolderResponse<N extends HolderOperation>(operation: N, body: unknown): body is HolderResponse<N> {
+  return Value.Check(HOLDER_OPERATIONS[operation].response, body);
+}
+
+/**
+ * The code of a holder's refusal.
+ * @param body - The parsed body.
+ * @returns The code, or undefined when the body is not an error.
+ */
+export function holderRefusal(body: unknown): ErrorCode | undefined {
+  return Value.Check(ErrorResponseSchema, body) ? body.error.code : undefined;
+}
 
 /** One line of output, redacted, as the holder stores and streams it. */
 export const HolderLineSchema = Type.Object({ seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);

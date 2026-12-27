@@ -33,6 +33,7 @@ describe('recording a run', () => {
   const flaky = (field: 'game' | 'exit', failures: number): Parameters<typeof runGame>[1] => {
     let left = failures;
     return {
+      confirm: () => Promise.resolve(),
       add: (change) => {
         if (field in change && left-- > 0) return Promise.reject(new Error('disk full'));
         written.push(change);
@@ -70,6 +71,7 @@ describe('recording a run', () => {
     const lines: string[] = [];
     let identified = false;
     const slow: Parameters<typeof runGame>[1] = {
+      confirm: () => Promise.resolve(),
       add: (change) => {
         if (!('game' in change)) return Promise.resolve();
         identified = true;

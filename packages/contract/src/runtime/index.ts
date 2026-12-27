@@ -7,6 +7,7 @@ export {
   loadConfig,
   permittedDirectories,
   socketPathField,
+  MAX_SOCKET_PATH_BYTES,
   type ConfigField,
   type ConfigSpec,
   type ConfigValues,

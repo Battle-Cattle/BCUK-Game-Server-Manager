@@ -40,7 +40,7 @@ describe('gsm-holder', () => {
     install = join(dir, 'install');
     for (const name of ['install', 'state/launch', 'state/start', 'game']) mkdirSync(join(dir, name), { recursive: true });
     writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes: { node: process.execPath, gone: join(dir, 'gone'), script: join(dir, 'launcher') }, environment: ['VALUE'] }), { mode: 0o600 });
-    env = { GSM_STATE_DIR: join(dir, 'state'), GSM_GAME_STATE_DIR: join(dir, 'game'), GSM_POLICY_PATH: join(dir, 'policy.json'), INVOCATION_ID: 'run-1' };
+    env = { GSM_STATE_DIR: join(dir, 'state'), GSM_GAME_STATE_DIR: join(dir, 'game'), GSM_POLICY_PATH: join(dir, 'policy.json'), GSM_CONSOLE_DIR: dir, INVOCATION_ID: 'run-1' };
     output = [];
     vi.mocked(spawn).mockClear();
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => output.push(String(chunk)) > 0);

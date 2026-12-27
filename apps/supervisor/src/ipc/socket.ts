@@ -81,7 +81,7 @@ export async function clearStaleSocket(path: string): Promise<void> {
     throw new SocketError('the socket path cannot be inspected');
   }
   if (!isSocket) throw new SocketError('the socket path exists and is not a socket');
-  if ((await probe(path)) === 'live') throw new SocketError('another supervisor is listening on the socket');
+  if ((await probe(path)) === 'live') throw new SocketError('another process is listening on the socket');
   try {
     unlinkSync(path);
   } catch (error) {
@@ -95,7 +95,7 @@ export async function clearStaleSocket(path: string): Promise<void> {
  * group. No TCP listener is opened.
  * @param server - The HTTP server.
  * @param path - The socket path.
- * @param gid - The group ID that may connect.
+ * @param gid - The group ID that may connect, or -1 to keep the one the directory gives the socket.
  * @throws {SocketError} When the path is in use or binding fails.
  */
 export async function listenOnSocket(server: Server, path: string, gid: number): Promise<void> {
