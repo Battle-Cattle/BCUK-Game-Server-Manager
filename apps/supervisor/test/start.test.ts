@@ -1,0 +1,377 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Registration, ServerStateReport } from '@gsm/contract';
+import { loadPolicy, type HolderRecord, type Policy } from '@gsm/contract/launch';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { identifyDirectories } from '../src/directories/identity.ts';
+import { identifyOwnProcess, readBootId } from '../src/identity/proc.ts';
+import { createAuditSink, type AuditSink } from '../src/ipc/audit.ts';
+import { stateHandlers } from '../src/lifecycle/handlers.ts';
+import { startHandlers, type StartDeps } from '../src/lifecycle/start.ts';
+import { createKeyedLock } from '../src/registration/lock.ts';
+import { createDefinitionStore, type DefinitionStore } from '../src/store/definitions.ts';
+import type { SystemctlClient, SystemctlOutcome, UnitShow } from '../src/systemd/client.ts';
+import { createFakeSystemctl, type FakeSystemctl } from './fake-systemctl.ts';
+
+const uid = process.getuid?.() ?? 0;
+const UNIT = 'gsm-server@alpha.service';
+const REGISTRATION = '11111111-1111-4111-8111-111111111111';
+const OTHER = '33333333-3333-4333-8333-333333333333';
+const RUN = 'b'.repeat(32);
+const actor = { userId: 'u1', role: 'admin', requestId: 'req-1' };
+const RUNNING_GAME = 'setInterval(() => {}, 1000)';
+const holderMain = join(import.meta.dirname, '../src/holder/main.ts');
+const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), fatal: vi.fn() };
+
+let dir: string;
+let policy: Policy;
+let store: DefinitionStore;
+let audit: AuditSink;
+let fake: FakeSystemctl;
+
+const install = (): string => join(dir, 'roots', 'alpha');
+
+const registrationOf = (change: Partial<Registration['definition']> = {}): Registration => ({
+  definition: {
+    executable: 'node',
+    arguments: ['-e', RUNNING_GAME],
+    workingDirectory: '.',
+    environment: {},
+    limits: {},
+    ports: [],
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 1000 },
+    stop: { kind: 'none' },
+    preStart: { kind: 'none' },
+    probe: { kind: 'none' },
+    expectedRestartExitCodes: [],
+    ...change,
+  },
+  consoleFilter: { refuseInput: [], redactOutput: [] },
+  directories: { install: install(), data: install() },
+});
+
+/**
+ * Registers `alpha`.
+ * @param change - What its definition holds beyond the defaults.
+ */
+async function register(change: Partial<Registration['definition']> = {}): Promise<void> {
+  const registration = registrationOf(change);
+  const directories = identifyDirectories(registration, join(dir, 'roots'));
+  if (directories === undefined) throw new Error('not permitted');
+  await store.save('alpha', { registrationId: REGISTRATION, registration, directories });
+}
+
+beforeEach(async () => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-start-')));
+  for (const name of ['roots/alpha', 'state', 'game']) mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, 'launcher'), '#!/bin/sh\n', { mode: 0o755 });
+  const runtimes = { node: process.execPath, script: join(dir, 'launcher'), gone: join(dir, 'gone') };
+  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes }), { mode: 0o600 });
+  policy = loadPolicy(join(dir, 'policy.json'), uid);
+  store = createDefinitionStore(join(dir, 'state'), policy);
+  audit = createAuditSink(join(dir, 'audit'), log as never);
+  const env = { GSM_STATE_DIR: join(dir, 'state'), GSM_GAME_STATE_DIR: join(dir, 'game'), GSM_POLICY_PATH: join(dir, 'policy.json'), GSM_CONSOLE_DIR: dir };
+  const code = `import(${JSON.stringify(holderMain)}).then((holder) => holder.run(['alpha'], process.env, ${String(uid)})).then((status) => process.exit(status))`;
+  fake = createFakeSystemctl(() => ({ command: process.execPath, args: ['--conditions=gsm-source', '-e', code], env }));
+  await register();
+  vi.clearAllMocks();
+});
+afterEach(async () => {
+  await fake.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const depsOf = (change: Partial<StartDeps> = {}): StartDeps => ({
+  store,
+  systemctl: fake,
+  gameStateDir: join(dir, 'game'),
+  policy,
+  installRoot: join(dir, 'roots'),
+  audit,
+  log: log as never,
+  serverLock: createKeyedLock(),
+  ...change,
+});
+
+/**
+ * Asks for `alpha` to be started.
+ * @param deps - What the operation works with.
+ * @param extra - What the request holds beyond the server and actor.
+ * @returns The handler's answer.
+ */
+const start = (deps: StartDeps = depsOf(), extra: object = {}): Promise<ServerStateReport> =>
+  startHandlers(deps).start?.({ serverId: 'alpha', actor, ...extra }) as Promise<ServerStateReport>;
+
+const state = (deps: StartDeps = depsOf()): Promise<ServerStateReport> => stateHandlers(deps).getState?.({ serverId: 'alpha' }) as Promise<ServerStateReport>;
+const record = async (): Promise<Record<string, unknown>> => ({ ...(await store.read('alpha')) });
+const startFile = (): Record<string, unknown> => JSON.parse(readFileSync(join(dir, 'state/start/alpha.json'), 'utf8')) as Record<string, unknown>;
+const runs = (): string[] => readdirSync(join(dir, 'game/runs/alpha'));
+const audited = (): Record<string, unknown>[] =>
+  readdirSync(join(dir, 'audit'))
+    .flatMap((file) => readFileSync(join(dir, 'audit', file), 'utf8').split('\n').filter(Boolean))
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((line) => line['type'] === 'server.start');
+
+const unit = (change: Partial<UnitShow> = {}): UnitShow => ({ activeState: 'inactive', subState: 'dead', result: 'success', invocationId: '', controlGroup: '', ...change });
+const active = unit({ activeState: 'active', subState: 'running', invocationId: RUN });
+
+/** A `systemctl` that only says what a test tells it to. */
+interface Script {
+  shown: UnitShow | undefined;
+  outcome: SystemctlOutcome;
+  /** What happens while the unit is being started. */
+  onStart?: (startId: string) => Promise<void> | void;
+  starts: number;
+}
+
+/**
+ * @param script - What it says.
+ * @returns The client.
+ */
+const scripted = (script: Script): SystemctlClient => ({
+  show: () => Promise.resolve(script.shown),
+  start: async () => {
+    script.starts += 1;
+    await script.onStart?.((await store.read('alpha'))?.op?.startId ?? '');
+    return script.outcome;
+  },
+  kill: () => Promise.resolve('failed'),
+});
+
+const script = (change: Partial<Script> = {}): Script => ({ shown: unit(), outcome: 'done', starts: 0, ...change });
+
+/**
+ * Writes a holder's record.
+ * @param startId - The start.
+ * @param change - What it holds beyond the required fields.
+ */
+async function holderRecord(startId: string, change: Partial<HolderRecord> = {}): Promise<void> {
+  mkdirSync(join(dir, 'game/runs/alpha'), { recursive: true });
+  const full: HolderRecord = {
+    schemaVersion: 1,
+    serverId: 'alpha',
+    startId,
+    definitionHash: (await store.read('alpha'))?.definitionHash ?? '',
+    bootId: await readBootId(),
+    holder: { pid: 4242, startTicks: '1', executable: { device: '1', inode: '1' } },
+    preStart: 'none',
+    ...change,
+  };
+  writeFileSync(join(dir, 'game/runs/alpha', `${startId}.json`), JSON.stringify(full));
+}
+
+/**
+ * @param argv - The command line it ran; the registered one by default.
+ * @returns A game identity that no longer runs.
+ */
+const goneGame = (argv: string[] = [process.execPath, '-e', RUNNING_GAME]): NonNullable<HolderRecord['game']> => ({
+  pid: 4243,
+  startTicks: '1',
+  executable: { device: '1', inode: '1' },
+  argv,
+});
+
+const EXIT = { at: '2026-12-27T10:00:00.000Z', code: 1 };
+const refused = (code: string): object => ({ code });
+
+describe('start', () => {
+  it('writes the intent, starts the unit and binds the run from the holder, leaving it starting', async () => {
+    expect(await start()).toMatchObject({ state: 'starting', desired: 'running' });
+    const stored = await store.read('alpha');
+    expect(stored).toMatchObject({ lifecycle: 'starting', desired: 'running', op: { kind: 'start', phase: 'started', applyUpdate: false, prevDesired: 'stopped', actor } });
+    expect(stored?.run).toMatchObject({ unit: UNIT, startId: stored?.op?.startId, runId: stored?.op?.runId, supervisorUid: uid, workingDirectory: stored?.directories.working });
+    expect(startFile()).toMatchObject({ startId: stored?.op?.startId, definitionHash: stored?.definitionHash, directories: stored?.directories, applyUpdate: false });
+    expect(statSync(join(dir, 'state/start/alpha.json')).mode & 0o777).toBe(0o640);
+    expect(fake.launches(UNIT)).toBe(1);
+    expect(audited()).toMatchObject([{ outcome: 'success', serverId: 'alpha', details: { applyUpdate: false, reason: 'user', role: 'admin' } }]);
+    expect(await state()).toMatchObject({ state: 'starting' });
+  });
+
+  it('launches one process for concurrent starts, also across a supervisor restart', async () => {
+    const deps = depsOf();
+    const both = await Promise.allSettled([start(deps), start(deps)]);
+    expect(both.map((result) => result.status).sort((a, b) => a.localeCompare(b))).toEqual(['fulfilled', 'rejected']);
+    await expect(start(depsOf())).rejects.toMatchObject(refused('conflict'));
+    expect(fake.launches(UNIT)).toBe(1);
+    expect(runs()).toHaveLength(1);
+  });
+
+  it('reports a game that exits at once as failed, and starts again under a new startId', async () => {
+    await register({ arguments: ['-e', 'process.exit(3)'] });
+    await start();
+    await vi.waitFor(async () => { expect(await state()).toMatchObject({ state: 'failed' }); }, { timeout: 5000 });
+    await vi.waitFor(async () => { expect((await fake.show(UNIT))?.activeState).toBe('inactive'); }, { timeout: 5000 });
+    const [earlier] = runs();
+    await start();
+    await vi.waitFor(() => { expect(runs()).toHaveLength(2); }, { timeout: 5000 });
+    expect(runs()).toContain(earlier);
+    expect(fake.launches(UNIT)).toBe(2);
+  });
+
+  it('ends the operation for a game whose exit is recorded and whose unit has ended', async () => {
+    const shown = script();
+    shown.onStart = (startId) => holderRecord(startId, { runId: RUN, exit: EXIT });
+    expect(await start(depsOf({ systemctl: scripted(shown) }))).toMatchObject({ state: 'failed', detail: 'the game has exited' });
+    expect(await record()).toMatchObject({ lifecycle: 'failed', desired: 'running' });
+    expect(await record()).not.toHaveProperty('op');
+  });
+
+  it('ends the operation for a unit that ran and left no record, as a refused directory does', async () => {
+    const shown = script({ shown: unit({ activeState: 'failed', result: 'exit-code' }) });
+    expect(await start(depsOf({ systemctl: scripted(shown) }))).toMatchObject({ state: 'failed', detail: 'the unit ended before the start was recorded' });
+    expect(await record()).not.toHaveProperty('op');
+    await start(depsOf({ systemctl: scripted(shown) }));
+    expect(shown.starts).toBe(2);
+  });
+
+  it('keeps the operation when the holder ended without recording the exit', async () => {
+    const shown = script();
+    shown.onStart = (startId) => holderRecord(startId, { runId: RUN });
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await expect(start(depsOf({ systemctl: scripted(shown) }))).rejects.toMatchObject(refused('conflict'));
+    expect(shown.starts).toBe(1);
+  });
+
+  it('invokes no second unit after an unknown answer, until the exit of that start is recorded', async () => {
+    const shown = script({ outcome: 'unknown' });
+    const deps = depsOf({ systemctl: scripted(shown), watchMs: 150 });
+    expect(await start(deps)).toMatchObject({ state: 'unknown' });
+    expect(await record()).toMatchObject({ lifecycle: 'starting', op: { phase: 'requested' } });
+    expect(audited()).toMatchObject([{ outcome: 'success' }]);
+    await expect(start(deps)).rejects.toMatchObject(refused('conflict'));
+    expect(shown.starts).toBe(1);
+    await holderRecord((await store.read('alpha'))?.op?.startId ?? '', { exit: EXIT });
+    await start(deps);
+    expect(shown.starts).toBe(2);
+  });
+
+  it('keeps the operation while the unit or its state cannot be read', async () => {
+    const shown = script({ outcome: 'failed' });
+    shown.onStart = () => { shown.shown = undefined; };
+    expect(await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }))).toMatchObject({ state: 'unknown' });
+    expect(await record()).toHaveProperty('op');
+  });
+
+  it('records a start systemd did not carry out, and keeps what was wanted before', async () => {
+    const shown = script({ outcome: 'failed' });
+    expect(await start(depsOf({ systemctl: scripted(shown) }))).toMatchObject({ state: 'failed', desired: 'stopped' });
+    expect(await record()).not.toHaveProperty('op');
+    expect(audited()).toMatchObject([{ outcome: 'failure' }]);
+  });
+
+  it('reports a start systemd refuses over left-over processes as that refusal', async () => {
+    const shown = script({ outcome: 'failed' });
+    shown.onStart = () => { shown.shown = unit({ activeState: 'failed', result: 'resources' }); };
+    await expect(start(depsOf({ systemctl: scripted(shown) }))).rejects.toMatchObject(refused('conflict'));
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'processes of the last run are still there' });
+    expect(await record()).not.toHaveProperty('op');
+    expect(await state(depsOf({ systemctl: scripted(shown) }))).toMatchObject({ state: 'stale' });
+  });
+
+  it('refuses a start while a recorded game is alive, and marks the server stale', async () => {
+    const own = identifyOwnProcess(process.pid);
+    const stored = await store.read('alpha');
+    if (own === undefined || stored === undefined) throw new Error('nothing to record');
+    const { pid, startTicks, executable } = own;
+    const game = { pid, startTicks, executable };
+    const run = { unit: UNIT, runId: RUN, startId: OTHER, bootId: await readBootId(), holder: game, game, workingDirectory: stored.directories.working, definitionHash: stored.definitionHash, startedAt: EXIT.at, supervisorUid: uid };
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'running', desired: 'running', run });
+    const shown = script();
+    await expect(start(depsOf({ systemctl: scripted(shown) }))).rejects.toMatchObject(refused('conflict'));
+    expect(shown.starts).toBe(0);
+    expect(await record()).toMatchObject({ lifecycle: 'stale', run: { runId: RUN } });
+  });
+
+  it.each<[string, UnitShow | undefined]>([
+    ['the unit cannot be read', undefined],
+    ['the unit is active, whatever the holder recorded', active],
+    ['the unit is deactivating', unit({ activeState: 'deactivating' })],
+  ])('refuses a start when %s', async (_what, shownUnit) => {
+    const shown = script({ shown: shownUnit });
+    await expect(start(depsOf({ systemctl: scripted(shown) }))).rejects.toMatchObject(refused('conflict'));
+    expect(shown.starts).toBe(0);
+    expect(await record()).toMatchObject({ lifecycle: 'stopped' });
+  });
+
+  it('changes nothing for a record that has moved on to another start', async () => {
+    const shown = script();
+    shown.onStart = async () => {
+      const op = (await store.read('alpha'))?.op;
+      if (op === undefined) throw new Error('no operation');
+      await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'starting', desired: 'running', op: { ...op, startId: OTHER } });
+    };
+    await start(depsOf({ systemctl: scripted(shown) }));
+    expect(await record()).toMatchObject({ lifecycle: 'starting', op: { startId: OTHER, phase: 'requested' } });
+  });
+
+  it('records a game running another command line, as a launcher that execs does, as stale and not managed', async () => {
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId, { game: goneGame(['/opt/game/server']) });
+    };
+    expect(await start(depsOf({ systemctl: scripted(shown) }))).toMatchObject({ state: 'stale', detail: 'the running command is not the registered one' });
+    expect(await record()).toMatchObject({ run: { runId: RUN }, op: { phase: 'started' } });
+    await expect(start(depsOf({ systemctl: scripted(shown) }))).rejects.toMatchObject(refused('conflict'));
+  });
+
+  it.each<[string, Partial<HolderRecord>]>([
+    ['has no game yet', {}],
+    ['is of another run', { runId: 'c'.repeat(32), game: goneGame() }],
+    ['already has the exit while the unit is still active', { exit: EXIT, game: goneGame() }],
+  ])('binds no run while the record %s', async (_what, change) => {
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId, change);
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    expect(await record()).not.toHaveProperty('run');
+    await expect(start(depsOf({ systemctl: scripted(shown) }))).rejects.toMatchObject(refused('conflict'));
+    expect(shown.starts).toBe(1);
+  });
+
+  it('refuses applyUpdate and audits that it was asked for', async () => {
+    await expect(start(depsOf(), { applyUpdate: true })).rejects.toMatchObject(refused('refused'));
+    expect(audited()).toMatchObject([{ outcome: 'denied', details: { applyUpdate: true } }]);
+    expect(fake.launches(UNIT)).toBe(0);
+    expect(await record()).toMatchObject({ lifecycle: 'stopped' });
+  });
+
+  it.each<[string, Partial<Registration['definition']>]>([
+    ['the runtime is a script', { executable: 'script' }],
+    ['the runtime cannot be read', { executable: 'gone' }],
+  ])('invokes no unit when %s', async (_what, change) => {
+    await register(change);
+    await expect(start()).rejects.toMatchObject(refused('refused'));
+    expect(fake.launches(UNIT)).toBe(0);
+    expect(await record()).not.toHaveProperty('op');
+  });
+
+  it('invokes no unit for a definition that does not load', async () => {
+    writeFileSync(join(dir, 'state/launch/alpha.json'), '{}');
+    await expect(start()).rejects.toMatchObject(refused('refused'));
+    expect(fake.launches(UNIT)).toBe(0);
+  });
+
+  it('never hands a swapped directory to the holder', async () => {
+    renameSync(install(), join(dir, 'roots', 'moved'));
+    mkdirSync(install());
+    await expect(start()).rejects.toMatchObject(refused('refused'));
+    expect(fake.launches(UNIT)).toBe(0);
+    expect(() => startFile()).toThrow('ENOENT');
+  });
+
+  it('ends the operation when the start request cannot be written', async () => {
+    writeFileSync(join(dir, 'state/start'), '');
+    await expect(start()).rejects.toThrow(/start/);
+    expect(await record()).toMatchObject({ lifecycle: 'failed', detail: 'the start request could not be written' });
+    expect(await record()).not.toHaveProperty('op');
+    expect(fake.launches(UNIT)).toBe(0);
+  });
+
+  it('refuses an unknown server', async () => {
+    await expect(startHandlers(depsOf()).start?.({ serverId: 'beta', actor })).rejects.toMatchObject(refused('unknown-server'));
+  });
+});

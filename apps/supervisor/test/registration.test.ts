@@ -256,6 +256,15 @@ describe('registerDefinition and removeDefinition', () => {
     expect(changes()).toHaveLength(1);
   });
 
+  it('refuses to change or remove a server with an operation in flight, whatever its state', async () => {
+    await register();
+    const record = JSON.parse(readFileSync(stateFile(), 'utf8')) as Record<string, unknown>;
+    const op = { kind: 'start', attemptId: registrationId, startId: registrationId, actor, requestedAt: '2026-12-27T10:00:00.000Z', phase: 'requested', prevDesired: 'stopped', applyUpdate: false };
+    writeFileSync(stateFile(), JSON.stringify({ ...record, lifecycle: 'failed', op }));
+    expect(await register(other)).toMatchObject(refusal(409, 'conflict'));
+    expect(await remove()).toMatchObject(refusal(409, 'conflict'));
+  });
+
   it.each(['stopped', 'failed'])('changes and removes a server that is %s', async (state) => {
     await register();
     setState(state);
@@ -980,6 +989,14 @@ describe('jobs (#154)', () => {
     const owner = process.getuid?.() ?? 0;
     expect(await createToolRegistry({ directory: join(dir, 'absent'), ownerUid: owner }).verify('downloader')).toEqual({ ok: false, problem: 'no-registry' });
     expect(await createToolRegistry({ directory: toolsDir(), ownerUid: owner }).verify('downloader')).toEqual({ ok: false, problem: 'unknown' });
+  });
+
+  it.each(['starting', 'running'])('refuses a job for a server that is %s', async (state) => {
+    admit('downloader');
+    await register(withJobs());
+    setState(state);
+    expect(await run()).toMatchObject(refusal(409, 'conflict'));
+    expect(requests()).toHaveLength(0);
   });
 
   it('refuses a job for an unregistered server', async () => {

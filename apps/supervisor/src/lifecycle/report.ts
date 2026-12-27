@@ -70,8 +70,8 @@ function unaccounted(record: StateRecord, unit: UnitShow, holder: HolderRead): s
  */
 function underWay(record: StateRecord, unit: UnitShow): Finding {
   if (unit.activeState === 'deactivating') return { state: 'stopping' };
-  // `failed` stays: a start that timed out leaves its game running.
-  if (UNDER_WAY.has(record.lifecycle) || record.lifecycle === 'failed') return { state: record.lifecycle };
+  // `failed` stays, as a start that timed out leaves its game running; `stale` stays until it is looked into.
+  if (UNDER_WAY.has(record.lifecycle) || record.lifecycle === 'failed' || record.lifecycle === 'stale') return { state: record.lifecycle };
   return record.op?.kind === 'start' ? { state: 'starting' } : { state: 'stale', detail: 'the unit is running although the server is recorded as not running' };
 }
 

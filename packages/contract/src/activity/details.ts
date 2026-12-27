@@ -78,7 +78,10 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
   'server.imported': Created,
   'server.deleted': Type.Object({ filesDeleted: Type.Boolean() }, { additionalProperties: false }),
   // `applyUpdate` is the explicit intent to apply staged files at this start, which ADR 0002 requires the audit to show.
-  'server.start': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
+  'server.start': Type.Object(
+    { reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()), role: Type.Optional(Role) },
+    { additionalProperties: false },
+  ),
   'server.stop': Type.Object({ reason: Type.Optional(LifecycleReason), graceful: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   'server.crash': Type.Object(

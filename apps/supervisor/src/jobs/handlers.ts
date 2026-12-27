@@ -3,6 +3,7 @@ import type { Logger } from '@gsm/contract/runtime';
 import type { AuditSink } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
+import { isIdle } from '../lifecycle/idle.ts';
 import { stored } from '../ipc/stored.ts';
 import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
@@ -32,12 +33,15 @@ interface RunRequest {
  * @param deps - What the operation works with.
  * @param request - The request.
  * @returns The job.
- * @throws {RefusedError} `unknown-server`, `conflict` for a server record that cannot be used, or `refused`
- * for a definition a start would not take, an unknown job or an unknown option.
+ * @throws {RefusedError} `unknown-server`, `conflict` for a server that is starting or running or whose record
+ * cannot be used, or `refused` for a definition a start would not take, an unknown job or an unknown option.
  */
 async function registeredJob(deps: JobDeps, request: RunRequest): Promise<JobDefinition> {
   const { serverId } = request;
-  if ((await stored(deps.log, serverId, () => deps.store.read(serverId))) === undefined) throw new RefusedError('unknown-server');
+  const record = await stored(deps.log, serverId, () => deps.store.read(serverId));
+  if (record === undefined) throw new RefusedError('unknown-server');
+  // A job writes to the server's directories, which a running game uses.
+  if (!isIdle(record)) throw new RefusedError('conflict');
   // The definition as a start would take it: both files agree and the current policy still allows it.
   const loaded = await deps.store.loadForStart(serverId);
   if (!loaded.ok) throw new RefusedError('refused');

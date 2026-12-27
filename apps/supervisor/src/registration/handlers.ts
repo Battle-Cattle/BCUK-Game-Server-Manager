@@ -1,4 +1,4 @@
-import type { Actor, OperationName, Registration, ServerState } from '@gsm/contract';
+import type { Actor, OperationName, Registration } from '@gsm/contract';
 import { definitionHash, validateRegistration, type Policy, type StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { claimedByOther, hasMoved, identifyDirectories, sameDirectories, type DirectorySet } from '../directories/identity.ts';
@@ -6,6 +6,7 @@ import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
 import type { ToolRegistry } from '../jobs/registry.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
+import { isIdle } from '../lifecycle/idle.ts';
 import { stored } from '../ipc/stored.ts';
 import type { DefinitionEntry, DefinitionStore } from '../store/definitions.ts';
 import type { SecretStore } from '../store/secrets.ts';
@@ -20,8 +21,6 @@ import {
   type SecretChange,
 } from './secrets.ts';
 
-/** The states in which a definition may be changed or removed. Until #24 reports running state, only the stored one is read. */
-const CHANGEABLE: ReadonlySet<ServerState> = new Set<ServerState>(['stopped', 'failed']);
 
 /** `server` serialises calls for one server; `claim` serialises the claiming of directories across servers. */
 interface Locks {
@@ -139,7 +138,7 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   const same = existing?.registrationId === registrationId ? existing : undefined;
   const changes = same?.definitionHash !== hash || !sameDirectories(same.directories, directories);
   const secrets = await plannedSecrets(deps, request, registration, existing);
-  if ((changes || changesSecrets(secrets)) && existing !== undefined && !CHANGEABLE.has(existing.lifecycle)) {
+  if ((changes || changesSecrets(secrets)) && existing !== undefined && !isIdle(existing)) {
     throw new RefusedError('conflict');
   }
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
@@ -272,7 +271,7 @@ async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRe
     }
     // A removal of an earlier registration must not take the one that replaced it.
     if (existing.registrationId !== request.registrationId) throw new RefusedError('conflict');
-    if (!CHANGEABLE.has(existing.lifecycle)) throw new RefusedError('conflict');
+    if (!isIdle(existing)) throw new RefusedError('conflict');
     await removeRecorded(deps, request, existing);
     return { accepted: true } as const;
   });
