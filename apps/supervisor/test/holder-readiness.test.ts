@@ -97,6 +97,20 @@ describe('readiness in the holder', () => {
     expect(record()).not.toHaveProperty('unrecordable');
   });
 
+  // Printed by the game's own code, as an argument may hold 1024 characters.
+  it.each<[string, number, number]>([
+    ['past what the log keeps of a line', 20_000, 0],
+    ['across the edge of what is kept to look in', 8190, 20_000],
+  ])('finds the pattern %s', async (_what, before, after) => {
+    void hold({ arguments: ['-e', `console.log('x'.repeat(${String(before)}) + 'Done' + 'x'.repeat(${String(after)})); ${UNTIL_RELEASED}`] });
+    await ready();
+  });
+
+  it('runs nothing for a pattern with no visible text, which every line would match', async () => {
+    expect(await hold({ readiness: { kind: 'log-line', pattern: '\u001B[32m', anchored: false, timeoutMs: 1000 } })).toBe(65);
+    expect(existsSync(recordPath())).toBe(false);
+  });
+
   it('matches the line as the game wrote it, before it is redacted', async () => {
     void hold({ arguments: printing('token: Done') }, [{ afterPrefix: 'token: ' }]);
     await ready();

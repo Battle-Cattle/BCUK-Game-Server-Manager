@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { LaunchDefinition } from '@gsm/contract';
 import type { Logger } from '@gsm/contract/runtime';
 import { identifyOwnProcess, type OwnProcess } from '../identity/proc.ts';
+import type { Scan } from './lines.ts';
 import { listensOn } from './listening.ts';
 import type { RunLog } from './record.ts';
 import { plain } from './redact.ts';
@@ -14,13 +15,16 @@ export type ReadinessSubject = Pick<LaunchDefinition, 'readiness' | 'ports'>;
 /** How often a port is looked for, and how soon a failed write or identification is tried again. */
 const POLL_MS = 500;
 
+/** How much of a line is kept to find the signal in: well above the longest pattern a definition may have. */
+const WINDOW = 8192;
+
 /** Watches one game for its readiness signal and records it. */
 export interface Readiness {
   /**
-   * Takes a line of the game's output, before redaction, so a redacted line can still be the signal.
-   * @param text - The line.
+   * @returns What takes one stream of the game's output, however long its lines, before redaction, so that
+   *   a redacted line can still be the signal.
    */
-  line(text: string): void;
+  readonly scanner: () => Scan;
   /**
    * Gives the watch the game that was spawned.
    * @param child - The game.
@@ -117,6 +121,24 @@ async function recordReady(watch: Watch, child: ChildProcess, record: RunLog): P
 }
 
 /**
+ * Looks for a log line's pattern in one stream, keeping only a bounded part of the line: its start for an
+ * anchored pattern, otherwise what a match could still begin in.
+ * @param pattern - The pattern as plain text, not empty.
+ * @param anchored - Whether the line must start with it.
+ * @param found - Called when it is there.
+ * @returns What takes the stream's output.
+ */
+function lineScanner(pattern: string, anchored: boolean, found: () => void): Scan {
+  let held = '';
+  return (piece, ended) => {
+    held += anchored ? piece.slice(0, WINDOW - held.length) : piece;
+    const shown = plain(held);
+    if (anchored ? shown.startsWith(pattern) : shown.includes(pattern)) found();
+    held = ended ? '' : held.slice(anchored ? 0 : -WINDOW);
+  };
+}
+
+/**
  * Watches for the readiness signal of a definition.
  * @param subject - The signal and the ports.
  * @param log - The holder's logger.
@@ -125,13 +147,11 @@ async function recordReady(watch: Watch, child: ChildProcess, record: RunLog): P
 export function createReadiness(subject: ReadinessSubject, log: Logger): Readiness {
   const watch: Watch = { subject, log, ended: new AbortController(), seen: Promise.withResolvers<undefined>() };
   const { readiness } = subject;
-  const pattern = readiness.kind === 'log-line' ? plain(readiness.pattern) : undefined;
   let work: Promise<void> = Promise.resolve();
   return {
-    line: (text) => {
-      if (pattern === undefined || readiness.kind !== 'log-line') return;
-      const shown = plain(text);
-      if (readiness.anchored ? shown.startsWith(pattern) : shown.includes(pattern)) watch.seen.resolve(undefined);
+    scanner: () => {
+      if (readiness.kind !== 'log-line') return () => undefined;
+      return lineScanner(plain(readiness.pattern), readiness.anchored, () => { watch.seen.resolve(undefined); });
     },
     attach: (child, record) => {
       const over = new Promise<false>((resolve) => {

@@ -525,4 +525,60 @@ describe('readiness', () => {
     await vi.waitFor(async () => { expect(await record()).not.toHaveProperty('op'); });
     expect(await record()).toMatchObject({ detail: 'the game has exited' });
   });
+
+  it('keeps looking past the deadline while the unit cannot be read', async () => {
+    await register(readiness(200));
+    const shown = script();
+    shown.onStart = () => { shown.shown = undefined; };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    shown.shown = active;
+    await settled('failed');
+  });
+
+  it('does not time out a game whose exit is recorded while its unit is still ending', async () => {
+    await register(readiness(200));
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId, { runId: RUN, game: goneGame(), exit: EXIT });
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    shown.shown = unit();
+    await settled('failed');
+    expect(await record()).toMatchObject({ detail: 'the game has exited' });
+    expect(await record()).not.toHaveProperty('run');
+  });
+
+  it('watches a start whose first look failed', async () => {
+    await register({ arguments: ['-e', READY] });
+    let fail = false;
+    const flaky: DefinitionStore = {
+      ...store,
+      read: (serverId) => {
+        if (!fail) return store.read(serverId);
+        fail = false;
+        return Promise.reject(new Error('EIO'));
+      },
+    };
+    const systemctl: SystemctlClient = {
+      ...fake,
+      start: async (name) => {
+        const outcome = await fake.start(name);
+        fail = true;
+        return outcome;
+      },
+    };
+    await expect(start(depsOf({ store: flaky, systemctl }))).rejects.toThrow();
+    await settled('running');
+  });
+
+  // The holder's record can carry the command line of any registration the store takes (#178).
+  it('refuses a registration too large to store once escaped, so nothing is started for it', async () => {
+    await expect(register({ arguments: Array.from({ length: 170 }, () => '\u0001'.repeat(1024)) })).rejects.toThrow('too large to store');
+    expect(fake.launches(UNIT)).toBe(0);
+  });
 });

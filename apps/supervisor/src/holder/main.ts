@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { loadPolicy, type Policy } from '@gsm/contract/launch';
 import { ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
@@ -61,14 +62,12 @@ async function runRecorded(
     if (control.stopRequested()) return 'stopped';
     const { redactOutput } = launch.consoleFilter;
     // The only way from the game's output to the log, so nothing is stored unredacted.
-    const keep = (text: string): void => {
-      readiness.line(text);
-      consoleLog.append(redactLine(text, redactOutput));
-    };
-    return await runGame(launch, record, keep, log, (child) => {
+    const keep = (text: string): void => { consoleLog.append(redactLine(text, redactOutput)); };
+    const onSpawn = (child: ChildProcess): void => {
       control.attach(child, record);
       readiness.attach(child, record);
-    });
+    };
+    return await runGame(launch, record, keep, log, { onSpawn, scanner: readiness.scanner });
   } finally {
     await readiness.close();
     consoleLog.close();

@@ -289,12 +289,14 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
   const attempt = await deps.serverLock(request.serverId, () => prepare(deps, request));
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
   deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
-  const report = await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
-  // Not awaited: the answer is due now, and readiness can take as long as the definition allows.
-  watchReadiness(deps, attempt, outcome).catch((error: unknown) => {
-    deps.log.error({ serverId: attempt.serverId, err: error }, 'the readiness of a start cannot be watched');
-  });
-  return report;
+  try {
+    return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
+  } finally {
+    // Also after a look that failed: the unit was started. Not awaited, as the answer is due now.
+    watchReadiness(deps, attempt, outcome).catch((error: unknown) => {
+      deps.log.error({ serverId: attempt.serverId, err: error }, 'the readiness of a start cannot be watched');
+    });
+  }
 }
 
 /**

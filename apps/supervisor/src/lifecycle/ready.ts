@@ -8,7 +8,7 @@ import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome } from '../systemd/client.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
-import { bind, ENDED, endedStart, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
+import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
 
 /** How often a start that is not yet ready is looked at. */
 const POLL_MS = 500;
@@ -122,14 +122,17 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   const late = Date.now() > Date.parse(record.op?.deadline ?? '');
   const { unit } = evidence;
   // What cannot be settled by the deadline, with no live unit to time out, is left to reconciliation (#25).
-  if (unit === undefined) return { done: late };
+  // A unit that cannot be read says nothing: looked at again, however late.
+  if (unit === undefined) return WAIT;
   if (ENDED.has(unit.activeState)) {
     const settled = endedStart(record, evidence, outcome);
     return settled.done ? settled : { done: late };
   }
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
-  return found.done || found.change !== undefined || !late ? found : timedOut(record);
+  // A game that has exited is not timed out: the unit's end settles it.
+  const wait = found.done || found.change !== undefined || !late || hasExit(evidence.holder);
+  return wait ? found : timedOut(record);
 }
 
 /**
