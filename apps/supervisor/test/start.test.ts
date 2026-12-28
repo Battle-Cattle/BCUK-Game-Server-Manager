@@ -102,6 +102,7 @@ const depsOf = (change: Partial<StartDeps> = {}): StartDeps => ({
   sources: createIdentitySources({ systemctl: change.systemctl ?? fake, consoleDir: dir }),
   signal: ending.signal,
   pollReadyMs: 50,
+  readyGraceMs: 100,
   ...change,
 });
 
@@ -515,6 +516,42 @@ describe('readiness', () => {
     expect(await record()).toMatchObject({ lifecycle: 'starting' });
     reachable = true;
     await settled('running');
+  });
+
+  it('does not time out while the holder record cannot be read', async () => {
+    await register(readiness(200));
+    const shown = script();
+    let started = '';
+    shown.onStart = async (startId) => {
+      started = startId;
+      shown.shown = active;
+      await holderRecord(startId);
+      writeFileSync(join(dir, 'game/runs/alpha', `${startId}.json`), 'not a record');
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    await holderRecord(started);
+    await settled('failed');
+  });
+
+  it('counts readiness from before the deadline whose record is written just after it', async () => {
+    await register(readiness(300));
+    const shown = script();
+    let started = '';
+    let readyAt = '';
+    shown.onStart = async (startId) => {
+      started = startId;
+      readyAt = new Date().toISOString();
+      shown.shown = active;
+      await holderRecord(startId);
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0, readyGraceMs: 1500 }));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const { dev, ino } = statSync(process.execPath, { bigint: true });
+    await holderRecord(started, { game: { ...goneGame(), executable: { device: String(dev), inode: String(ino) } }, readyAt });
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
   });
 
   it('ends a start whose game exits after it was answered', async () => {

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -6,9 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
 import { definitionHash, parseHolderRecord, type HolderRecord } from '@gsm/contract/launch';
+import type { Logger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listensOn } from '../src/holder/listening.ts';
 import { run } from '../src/holder/main.ts';
+import { createReadiness } from '../src/holder/readiness.ts';
 
 const uid = process.getuid?.() ?? 0;
 const START = '11111111-1111-4111-8111-111111111111';
@@ -178,6 +181,25 @@ describe('readiness in the holder', () => {
     const large = Array.from({ length: 155 }, () => '\u0001'.repeat(1024));
     void hold({ arguments: ['-e', UNTIL_RELEASED, ...large] });
     await vi.waitFor(() => { expect(record().game?.argv).toHaveLength(large.length + 3); }, { timeout: 5000 });
+  });
+});
+
+describe('createReadiness', () => {
+  it('dates readiness from when the signal was seen, not from when it is recorded', async () => {
+    const added: Partial<HolderRecord>[] = [];
+    const log = { add: (change: Partial<HolderRecord>) => Promise.resolve(void added.push(change)), confirm: () => Promise.resolve() };
+    const readiness = createReadiness({ readiness: { kind: 'log-line', pattern: 'Done', anchored: false, timeoutMs: 1000 }, ports: [] }, { error: vi.fn() } as unknown as Logger);
+    const scan = readiness.scanner();
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)']);
+    readiness.attach(child, log);
+    scan('Done', true);
+    const seen = Date.now();
+    // Holds up everything that follows the signal.
+    while (Date.now() < seen + 50);
+    await vi.waitFor(() => { expect(added).toHaveLength(1); });
+    expect(Date.parse(added[0]?.readyAt ?? '')).toBeLessThanOrEqual(seen);
+    await readiness.close();
+    child.kill('SIGKILL');
   });
 });
 

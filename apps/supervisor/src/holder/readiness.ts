@@ -42,8 +42,8 @@ interface Watch {
   readonly subject: ReadinessSubject;
   readonly log: Logger;
   readonly ended: AbortController;
-  /** Settles when the signal is seen. */
-  readonly seen: PromiseWithResolvers<undefined>;
+  /** Settles when the signal is seen, with that time. */
+  readonly seen: PromiseWithResolvers<string>;
   readyAt?: string;
 }
 
@@ -59,19 +59,20 @@ async function pause(watch: Watch): Promise<void> {
  * Waits for the signal.
  * @param watch - The watch.
  * @param child - The game.
+ * @returns When it was seen, or undefined when there is none to see any more.
  */
-async function signalled(watch: Watch, child: ChildProcess): Promise<void> {
+async function signalled(watch: Watch, child: ChildProcess): Promise<string | undefined> {
   const { readiness, ports } = watch.subject;
   if (readiness.kind === 'log-line') {
-    await watch.seen.promise;
-    return;
+    return watch.seen.promise;
   }
   // Validation has established that the name is a declared port's.
   const port = ports.find((each) => each.name === readiness.port);
   while (port !== undefined && !watch.ended.signal.aborted && running(child)) {
-    if (listensOn(child.pid, port.protocol, port.default)) return;
+    if (listensOn(child.pid, port.protocol, port.default)) return new Date().toISOString();
     await pause(watch);
   }
+  return undefined;
 }
 
 /**
@@ -101,9 +102,9 @@ async function store(watch: Watch, record: RunLog, found: OwnProcess | undefined
  * @param watch - The watch.
  * @param child - The game.
  * @param record - The record.
+ * @param at - When the signal was seen.
  */
-async function recordReady(watch: Watch, child: ChildProcess, record: RunLog): Promise<void> {
-  const at = new Date().toISOString();
+async function recordReady(watch: Watch, child: ChildProcess, record: RunLog, at: string): Promise<void> {
   let unrecordable = false;
   while (!watch.ended.signal.aborted && running(child)) {
     // In the same turn as the check above, so the PID is still the child's own.
@@ -149,20 +150,20 @@ function lineScanner(pattern: string, anchored: boolean, found: () => void): Sca
  * @returns The watch.
  */
 export function createReadiness(subject: ReadinessSubject, log: Logger): Readiness {
-  const watch: Watch = { subject, log, ended: new AbortController(), seen: Promise.withResolvers<undefined>() };
+  const watch: Watch = { subject, log, ended: new AbortController(), seen: Promise.withResolvers<string>() };
   const { readiness } = subject;
   let work: Promise<void> = Promise.resolve();
   return {
     scanner: () => {
       if (readiness.kind !== 'log-line') return () => undefined;
-      return lineScanner(plain(readiness.pattern), readiness.anchored, () => { watch.seen.resolve(undefined); });
+      return lineScanner(plain(readiness.pattern), readiness.anchored, () => { watch.seen.resolve(new Date().toISOString()); });
     },
     attach: (child, record) => {
-      const over = new Promise<false>((resolve) => {
-        watch.ended.signal.addEventListener('abort', () => { resolve(false); }, { once: true });
+      const over = new Promise<undefined>((resolve) => {
+        watch.ended.signal.addEventListener('abort', () => { resolve(undefined); }, { once: true });
       });
-      work = Promise.race([signalled(watch, child).then(() => true), over])
-        .then((ready) => (ready ? recordReady(watch, child, record) : undefined))
+      work = Promise.race([signalled(watch, child), over])
+        .then((at) => (at === undefined ? undefined : recordReady(watch, child, record, at)))
         .catch((error: unknown) => {
           log.error({ err: error }, 'readiness cannot be watched');
         });

@@ -41,6 +41,7 @@ export interface StartDeps extends EvidenceDeps {
   readonly signal?: AbortSignal;
   /** Only tests shorten these. */
   readonly pollReadyMs?: number;
+  readonly readyGraceMs?: number;
   readonly watchMs?: number;
   readonly answerMs?: number;
 }

@@ -13,6 +13,9 @@ import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verd
 /** How often a start that is not yet ready is looked at. */
 const POLL_MS = 500;
 
+/** How long past the deadline the holder's record of a game ready before it may take to be written. */
+const GRACE_MS = 5000;
+
 /** What watching for readiness works with. */
 export interface ReadyDeps extends EvidenceDeps {
   readonly store: DefinitionStore;
@@ -20,8 +23,9 @@ export interface ReadyDeps extends EvidenceDeps {
   readonly sources: IdentitySources;
   readonly log: Logger;
   readonly signal?: AbortSignal;
-  /** Only tests shorten it. */
+  /** Only tests shorten these. */
   readonly pollReadyMs?: number;
+  readonly readyGraceMs?: number;
 }
 
 /** The answer of a holder record that says the game is ready. */
@@ -119,6 +123,18 @@ async function liveVerdict(deps: ReadyDeps, record: StateRecord, evidence: Evide
 }
 
 /**
+ * What the deadline settles for a live unit. A game that has exited is not timed out, as the unit's end
+ * settles it, and nor is one ready in time. A holder record that cannot be used says nothing of either.
+ * @param record - The record.
+ * @param holder - What the holder recorded.
+ * @returns The verdict.
+ */
+function overdue(record: StateRecord, holder: Evidence['holder']): Verdict {
+  const spared = holder === 'unusable' || hasExit(holder) || readyInTime(record, holder);
+  return spared ? WAIT : timedOut(record);
+}
+
+/**
  * What a look at a start settles.
  * @param deps - What watching works with.
  * @param record - The record, still on this start.
@@ -128,7 +144,7 @@ async function liveVerdict(deps: ReadyDeps, record: StateRecord, evidence: Evide
  */
 async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt, outcome: SystemctlOutcome): Promise<Verdict> {
   const evidence = await evidenceOf(deps, record);
-  const late = Date.now() > Date.parse(record.op?.deadline ?? '');
+  const late = Date.now() > Date.parse(record.op?.deadline ?? '') + (deps.readyGraceMs ?? GRACE_MS);
   const { unit } = evidence;
   // What cannot be settled by the deadline, with no live unit to time out, is left to reconciliation (#25).
   // A unit that cannot be read says nothing: looked at again, however late.
@@ -140,10 +156,7 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   }
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
-  if (!late || found.done || found.change !== undefined) return found;
-  // A game that has exited is not timed out, as the unit's end settles it, and nor is one ready in time.
-  const spared = hasExit(evidence.holder) || readyInTime(record, evidence.holder);
-  return spared ? found : timedOut(record);
+  return !late || found.done || found.change !== undefined ? found : overdue(record, evidence.holder);
 }
 
 /**
