@@ -38,6 +38,39 @@ export function plain(text: string): string {
   return text.replace(BARE_CONTROL, '').replace(SEQUENCE, '').replace(CONTROL, '');
 }
 
+/** The longest unfinished sequence held as it is; of a longer one, how it starts and ends is enough. */
+const HELD_SEQUENCE = 8;
+
+const LEADING_BEL = new RegExp(String.raw`^\u0007+`, 'u');
+
+/**
+ * Keeps what decides how a sequence goes on, not what is in it.
+ * @param sequence - A sequence that output so far ends in.
+ * @returns It, or a short one that means the same.
+ */
+function shortened(sequence: string): string {
+  // A BEL between ESC and what follows it changes nothing.
+  const bare = sequence.startsWith('\u001B') ? `\u001B${sequence.slice(1).replace(LEADING_BEL, '')}` : sequence;
+  if (bare.length <= HELD_SEQUENCE) return bare;
+  return `${bare.slice(0, bare.startsWith('\u001B') ? 2 : 1)}${bare.slice(-2)}`;
+}
+
+/**
+ * `plain` for text that arrives in pieces, where a sequence may be split between them.
+ * @returns What takes each piece and gives the plain text it adds.
+ */
+export function plainPieces(): (piece: string) => string {
+  let open = '';
+  return (piece) => {
+    const text = open + piece.replace(BARE_CONTROL, '');
+    const last = [...text.matchAll(SEQUENCE)].at(-1);
+    // A sequence the text ends in may go on in the next piece.
+    const cut = last !== undefined && last.index + last[0].length === text.length ? last.index : text.length;
+    open = shortened(text.slice(cut));
+    return text.slice(0, cut).replace(SEQUENCE, '').replace(CONTROL, '');
+  };
+}
+
 /**
  * Applies the registered output redaction to one line: everything after the first place any rule's prefix
  * ends is replaced (ADR 0005 section 5), for example a pending device-login code.

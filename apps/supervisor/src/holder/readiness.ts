@@ -6,7 +6,7 @@ import { identifyOwnProcess, type OwnProcess } from '../identity/proc.ts';
 import type { Scan } from './lines.ts';
 import { listensOn } from './listening.ts';
 import type { RunLog } from './record.ts';
-import { plain } from './redact.ts';
+import { plain, plainPieces } from './redact.ts';
 import { running } from './stops.ts';
 
 /** What a definition says of readiness. */
@@ -15,7 +15,7 @@ export type ReadinessSubject = Pick<LaunchDefinition, 'readiness' | 'ports'>;
 /** How often a port is looked for, and how soon a failed write or identification is tried again. */
 const POLL_MS = 500;
 
-/** How much of a line is kept to find the signal in: well above the longest pattern a definition may have. */
+/** How much of a line's plain text is kept to find the signal in: well above the longest pattern a definition may have. */
 const WINDOW = 8192;
 
 /** Watches one game for its readiness signal and records it. */
@@ -121,20 +121,24 @@ async function recordReady(watch: Watch, child: ChildProcess, record: RunLog): P
 }
 
 /**
- * Looks for a log line's pattern in one stream, keeping only a bounded part of the line: its start for an
- * anchored pattern, otherwise what a match could still begin in.
+ * Looks for a log line's pattern in one stream, keeping only a bounded part of the line's plain text: its
+ * start for an anchored pattern, otherwise what a match could still begin in.
  * @param pattern - The pattern as plain text, not empty.
  * @param anchored - Whether the line must start with it.
  * @param found - Called when it is there.
  * @returns What takes the stream's output.
  */
 function lineScanner(pattern: string, anchored: boolean, found: () => void): Scan {
+  let shown = plainPieces();
   let held = '';
   return (piece, ended) => {
-    held += anchored ? piece.slice(0, WINDOW - held.length) : piece;
-    const shown = plain(held);
-    if (anchored ? shown.startsWith(pattern) : shown.includes(pattern)) found();
-    held = ended ? '' : held.slice(anchored ? 0 : -WINDOW);
+    held += shown(piece);
+    if (anchored ? held.startsWith(pattern) : held.includes(pattern)) found();
+    held = anchored ? held.slice(0, WINDOW) : held.slice(-WINDOW);
+    if (ended) {
+      shown = plainPieces();
+      held = '';
+    }
   };
 }
 

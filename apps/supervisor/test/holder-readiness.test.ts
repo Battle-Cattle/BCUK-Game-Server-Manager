@@ -106,6 +106,25 @@ describe('readiness in the holder', () => {
     await ready();
   });
 
+  // Each write is drained first, so the holder reads the signal in more than one piece.
+  const writing = (...pieces: string[]): string[] => [
+    '-e',
+    `const pieces = [${pieces.join(',')}]; const next = () => { const piece = pieces.shift(); if (piece !== undefined) process.stdout.write(piece, () => setTimeout(next, 50)); }; next(); ${UNTIL_RELEASED}`,
+  ];
+
+  it('finds the pattern split by more control characters than are kept to look in', async () => {
+    void hold({ arguments: writing(String.raw`'x'.repeat(5000) + 'D' + '\u0001'.repeat(20000)`, String.raw`'one\n'`) });
+    await ready();
+  });
+
+  it('does not find the pattern inside a terminal sequence longer than what is kept', async () => {
+    const ended = hold({ arguments: writing(String.raw`'\u001B]0;' + 'x'.repeat(20000)`, String.raw`'Done\u0007end\n'`) });
+    await vi.waitFor(() => { expect(readFileSync(join(dir, 'game/logs/alpha/console.log'), 'utf8')).toContain('"'); }, { timeout: 5000 });
+    writeFileSync(join(install, 'release'), '');
+    expect(await ended).toBe(0);
+    expect(record()).not.toHaveProperty('readyAt');
+  });
+
   it('runs nothing for a pattern with no visible text, which every line would match', async () => {
     expect(await hold({ readiness: { kind: 'log-line', pattern: '\u001B[32m', anchored: false, timeoutMs: 1000 } })).toBe(65);
     expect(existsSync(recordPath())).toBe(false);
