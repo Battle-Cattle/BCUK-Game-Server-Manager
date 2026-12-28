@@ -126,7 +126,8 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   if (unit === undefined) return WAIT;
   if (ENDED.has(unit.activeState)) {
     const settled = endedStart(record, evidence, outcome);
-    return settled.done ? settled : { done: late };
+    // While something of it is left, its going can still settle the start.
+    return settled.done ? settled : { done: late && !evidence.processes };
   }
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.

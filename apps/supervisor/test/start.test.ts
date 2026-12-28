@@ -553,6 +553,24 @@ describe('readiness', () => {
     expect(await record()).not.toHaveProperty('run');
   });
 
+  it('watches on past the deadline while an ended unit still has a process, then settles the start', async () => {
+    await register(readiness(200));
+    const own = identifyOwnProcess(process.pid);
+    if (own === undefined) throw new Error('nothing to record');
+    const shown = script();
+    let started = '';
+    shown.onStart = async (startId) => {
+      started = startId;
+      await holderRecord(startId, { game: own, exit: EXIT });
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    await holderRecord(started, { game: goneGame(), exit: EXIT });
+    await settled('failed');
+    expect(await record()).not.toHaveProperty('op');
+  });
+
   it('watches a start whose first look failed', async () => {
     await register({ arguments: ['-e', READY] });
     let fail = false;
