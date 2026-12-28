@@ -8,6 +8,7 @@ import { serveControl } from './control-server.ts';
 import { createRunControl, type RunControl } from './control.ts';
 import { holdDirectories } from './directories.ts';
 import { checkLaunch, type CheckedLaunch } from './launch.ts';
+import { createReadiness, type Readiness } from './readiness.ts';
 import { redactLine } from './redact.ts';
 import { openRunLog } from './record.ts';
 import { LaunchRefused } from './refused.ts';
@@ -33,7 +34,9 @@ const holderSpec = {
  * @param unit - What the unit and the policy give the run.
  * @param unit.runId - The unit's `InvocationID`, when systemd gave one.
  * @param unit.policy - The policy, for the log's caps.
- * @param control - Gets the game, so it can be stopped.
+ * @param watchers - What gets the game.
+ * @param watchers.control - So it can be stopped.
+ * @param watchers.readiness - So its readiness is recorded.
  * @param log - The holder's logger.
  * @returns How it ended, undefined when it could not be started, or `stopped` when systemd asked for a
  *   stop before there was a game, which then is not started.
@@ -42,10 +45,11 @@ async function runRecorded(
   launch: OpenedLaunch & Pick<CheckedLaunch, 'start' | 'consoleFilter'>,
   config: ConfigValues<typeof holderSpec>,
   unit: { readonly runId: string | undefined; readonly policy: Policy },
-  control: RunControl,
+  watchers: { readonly control: RunControl; readonly readiness: Readiness },
   log: Logger,
 ): Promise<Awaited<ReturnType<typeof runGame>> | 'stopped'> {
   const { serverId } = launch.start;
+  const { control, readiness } = watchers;
   // Before the record, so a start whose output could not be kept leaves none.
   const openConsoleLog = await prepareConsoleLog(config.gameStateDir, serverId);
   // Before the game: without the record nothing is run.
@@ -57,9 +61,16 @@ async function runRecorded(
     if (control.stopRequested()) return 'stopped';
     const { redactOutput } = launch.consoleFilter;
     // The only way from the game's output to the log, so nothing is stored unredacted.
-    const keep = (text: string): void => { consoleLog.append(redactLine(text, redactOutput)); };
-    return await runGame(launch, record, keep, log, (child) => { control.attach(child, record); });
+    const keep = (text: string): void => {
+      readiness.line(text);
+      consoleLog.append(redactLine(text, redactOutput));
+    };
+    return await runGame(launch, record, keep, log, (child) => {
+      control.attach(child, record);
+      readiness.attach(child, record);
+    });
   } finally {
+    await readiness.close();
     consoleLog.close();
   }
 }
@@ -78,7 +89,8 @@ async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, e
   const launch = await checkLaunch(config.stateDir, serverId, policy);
   // Before the record, so a refused directory leaves none; held until the game has ended.
   const directories = await holdDirectories(launch.start.directories);
-  const control = createRunControl({ startId: launch.start.startId, strategy: launch.stop, log });
+  const readiness = createReadiness(launch.definition, log);
+  const control = createRunControl({ startId: launch.start.startId, strategy: launch.stop, log, readyAt: readiness.readyAt });
   // The same stop as `ExecStop`'s. Handled even for `none`: the holder stays with a game it does not stop.
   const onTerminate = (): void => {
     control.shutdown().catch(() => undefined);
@@ -89,7 +101,7 @@ async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, e
     // Before the record, so a second holder for the server leaves none.
     const server = await serveControl(holderSocketPath(config.consoleDir, serverId), control, log);
     try {
-      result = await runRecorded({ ...launch, cwd: directories.cwd }, config, { runId: env['INVOCATION_ID'] || undefined, policy }, control, log);
+      result = await runRecorded({ ...launch, cwd: directories.cwd }, config, { runId: env['INVOCATION_ID'] || undefined, policy }, { control, readiness }, log);
     } finally {
       // Last but for the handles: `gsm-holder-stop` takes the socket going as the holder being done.
       await server.close();

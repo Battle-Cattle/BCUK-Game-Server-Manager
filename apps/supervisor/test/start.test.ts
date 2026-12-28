@@ -6,6 +6,7 @@ import { loadPolicy, type HolderRecord, type Policy } from '@gsm/contract/launch
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyDirectories } from '../src/directories/identity.ts';
 import { identifyOwnProcess, readBootId } from '../src/identity/proc.ts';
+import { createIdentitySources } from '../src/identity/sources.ts';
 import { createAuditSink, type AuditSink } from '../src/ipc/audit.ts';
 import { stateHandlers } from '../src/lifecycle/handlers.ts';
 import { startHandlers, type StartDeps } from '../src/lifecycle/start.ts';
@@ -31,6 +32,8 @@ let policy: Policy;
 let store: DefinitionStore;
 let audit: AuditSink;
 let fake: FakeSystemctl;
+/** Ends the watching of starts when a test is over. */
+let ending: AbortController;
 
 const install = (): string => join(dir, 'roots', 'alpha');
 
@@ -42,7 +45,7 @@ const registrationOf = (change: Partial<Registration['definition']> = {}): Regis
     environment: {},
     limits: {},
     ports: [],
-    readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 1000 },
+    readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 60_000 },
     stop: { kind: 'none' },
     preStart: { kind: 'none' },
     probe: { kind: 'none' },
@@ -69,7 +72,7 @@ beforeEach(async () => {
   for (const name of ['roots/alpha', 'state', 'game']) mkdirSync(join(dir, name), { recursive: true });
   writeFileSync(join(dir, 'launcher'), '#!/bin/sh\n', { mode: 0o755 });
   writeFileSync(join(dir, 'bare'), 'echo ran\n', { mode: 0o755 });
-  const runtimes = { node: process.execPath, script: join(dir, 'launcher'), bare: join(dir, 'bare'), gone: join(dir, 'gone') };
+  const runtimes = { sh: '/bin/sh', node: process.execPath, script: join(dir, 'launcher'), bare: join(dir, 'bare'), gone: join(dir, 'gone') };
   writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes }), { mode: 0o600 });
   policy = loadPolicy(join(dir, 'policy.json'), uid);
   store = createDefinitionStore(join(dir, 'state'), policy);
@@ -78,9 +81,11 @@ beforeEach(async () => {
   const code = `import(${JSON.stringify(holderMain)}).then((holder) => holder.run(['alpha'], process.env, ${String(uid)})).then((status) => process.exit(status))`;
   fake = createFakeSystemctl(() => ({ command: process.execPath, args: ['--conditions=gsm-source', '-e', code], env }));
   await register();
+  ending = new AbortController();
   vi.clearAllMocks();
 });
 afterEach(async () => {
+  ending.abort();
   await fake.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -94,6 +99,9 @@ const depsOf = (change: Partial<StartDeps> = {}): StartDeps => ({
   audit,
   log: logger,
   serverLock: createKeyedLock(),
+  sources: createIdentitySources({ systemctl: change.systemctl ?? fake, consoleDir: dir }),
+  signal: ending.signal,
+  pollReadyMs: 50,
   ...change,
 });
 
@@ -429,5 +437,92 @@ describe('start', () => {
 
   it('refuses an unknown server', async () => {
     await expect(startHandlers(depsOf()).start?.({ serverId: 'beta', actor })).rejects.toMatchObject(refused('unknown-server'));
+  });
+});
+
+describe('readiness', () => {
+  /** Says it is ready, then stays until the test ends it. */
+  const READY = `console.log('ready'); ${RUNNING_GAME}`;
+  const readiness = (timeoutMs: number): Partial<Registration['definition']> => ({ readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs } });
+  const settled = (lifecycle: string): Promise<void> => vi.waitFor(async () => { expect(await record()).toMatchObject({ lifecycle }); }, { timeout: 8000 });
+
+  it('is running once the game is ready, with the operation over', async () => {
+    await register({ arguments: ['-e', READY] });
+    await start();
+    await settled('running');
+    expect(await record()).not.toHaveProperty('op');
+    expect(await record()).toMatchObject({ desired: 'running', run: { startId: startFile()['startId'] } });
+    expect(await state()).toMatchObject({ state: 'running' });
+  });
+
+  it('is failed after the startup timeout, with the game left running and the server not idle', async () => {
+    await register(readiness(2500));
+    await start(depsOf({ watchMs: 0 }));
+    await settled('failed');
+    expect(await record()).toMatchObject({ desired: 'running', detail: 'the game was not ready within the startup timeout' });
+    expect(await record()).toHaveProperty('run');
+    expect(await record()).not.toHaveProperty('op');
+    expect((await fake.show(UNIT))?.activeState).toBe('active');
+    expect(await state()).toMatchObject({ state: 'failed' });
+    await expect(start()).rejects.toMatchObject(refused('conflict'));
+  });
+
+  it('keeps the operation when the timeout comes before there is a run', async () => {
+    await register(readiness(100));
+    const shown = script();
+    shown.onStart = () => { shown.shown = active; };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await settled('failed');
+    expect(await record()).toHaveProperty('op');
+  });
+
+  it('is never running when a launcher execs another program before it is ready', async () => {
+    await register({ executable: 'sh', arguments: ['-c', 'sleep 1; exec "$0" -e "$1"', process.execPath, READY] });
+    await start(depsOf({ watchMs: 500 }));
+    await settled('stale');
+    expect(await record()).toMatchObject({ detail: expect.stringContaining('registered') as string });
+  });
+
+  it('is stale when the holder says the identity cannot be recorded', async () => {
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId, { unrecordable: true, game: goneGame() });
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await settled('stale');
+    expect(await record()).toMatchObject({ detail: 'the running game cannot be identified' });
+    expect(log.error).toHaveBeenCalledWith({ serverId: 'alpha' }, 'the identity of the game cannot be recorded, so the run is not managed');
+  });
+
+  it('is stale when the ready game is not the registered executable', async () => {
+    await register(readiness(1500));
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId, { game: goneGame(), readyAt: new Date().toISOString() });
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await settled('stale');
+  });
+
+  it('times out while the ready game cannot be attested', async () => {
+    await register(readiness(500));
+    const { dev, ino } = statSync(process.execPath, { bigint: true });
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId, { game: { ...goneGame(), executable: { device: String(dev), inode: String(ino) } }, readyAt: new Date().toISOString() });
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await settled('failed');
+  });
+
+  it('ends a start whose game exits after it was answered', async () => {
+    await register({ arguments: ['-e', 'setTimeout(() => process.exit(1), 700)'] });
+    await start(depsOf({ watchMs: 200 }));
+    await settled('failed');
+    await vi.waitFor(async () => { expect(await record()).not.toHaveProperty('op'); });
+    expect(await record()).toMatchObject({ detail: 'the game has exited' });
   });
 });

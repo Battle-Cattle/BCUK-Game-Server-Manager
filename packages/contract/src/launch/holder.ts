@@ -64,8 +64,10 @@ const HolderRecordSchema = Type.Object(
     preStart: Type.Enum(['none', 'pending', 'succeeded', 'failed']),
     /** Absent until the game is spawned. */
     game: Type.Optional(GameSchema),
-    /** When the definition's readiness signal was seen. */
+    /** When the definition's readiness signal was seen, with `game` recorded again just before. */
     readyAt: Type.Optional(Timestamp),
+    /** The ready game's identity cannot be recorded, so `game` is not it and the run must not be managed. */
+    unrecordable: Type.Optional(Type.Literal(true)),
     /** No actor when the stop came from systemd (`ExecStop`). */
     stopAccepted: Type.Optional(Type.Object({ at: Timestamp, attemptId: Uuid, actor: Type.Optional(ActorSchema) }, strict)),
     exit: Type.Optional(ExitSchema),

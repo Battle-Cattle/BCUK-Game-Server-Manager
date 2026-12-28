@@ -48,6 +48,8 @@ export interface RunSubject {
   readonly startId: string;
   readonly strategy: StopStrategy;
   readonly log: Logger;
+  /** When the game was seen to be ready. */
+  readonly readyAt?: () => string | undefined;
 }
 
 /**
@@ -65,10 +67,11 @@ function identifyGame(child: ChildProcess | undefined): Attestation['game'] {
  * left out, which is never permission to signal it.
  * @param startId - The start.
  * @param child - The game.
+ * @param readyAt - When it was seen to be ready.
  * @returns The attestation.
  * @throws {RefusedError} When the holder cannot identify itself.
  */
-function attestation(startId: string, child: ChildProcess | undefined): Attestation {
+function attestation(startId: string, child: ChildProcess | undefined, readyAt: string | undefined): Attestation {
   const own = identifyOwnProcess(process.pid);
   if (own === undefined) throw new RefusedError('internal');
   const { pid, startTicks, executable } = own;
@@ -77,6 +80,7 @@ function attestation(startId: string, child: ChildProcess | undefined): Attestat
     startId,
     holder: { pid, startTicks, executable },
     ...(running(child) ? { childPid: child.pid } : {}),
+    ...(readyAt === undefined ? {} : { readyAt }),
   };
   const game = identifyGame(child);
   const whole = { ...answer, ...(game === undefined ? {} : { game }) };
@@ -97,7 +101,7 @@ export function createRunControl(subject: RunSubject): RunControl {
     attach: (child, record) => {
       game = { child, record };
     },
-    attest: () => attestation(startId, game?.child),
+    attest: () => attestation(startId, game?.child, subject.readyAt?.()),
     stop: async (request) => {
       if (strategy.kind === 'none') throw new RefusedError('refused');
       if (request.startId !== startId) throw new RefusedError('conflict');

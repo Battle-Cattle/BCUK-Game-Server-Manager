@@ -34,7 +34,7 @@ const CONTROL = /(?!\t)\p{Cc}/gu;
  * @param text - Output or a rule's prefix.
  * @returns The text without escape sequences and control characters.
  */
-function plain(text: string): string {
+export function plain(text: string): string {
   return text.replace(BARE_CONTROL, '').replace(SEQUENCE, '').replace(CONTROL, '');
 }
 

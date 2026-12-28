@@ -2,6 +2,7 @@ import { ConfigError, createLogger, EXIT_CONFIG } from '@gsm/contract/runtime';
 import { loadPolicy } from '@gsm/contract/launch';
 import { join } from 'node:path';
 import { loadSupervisorConfig } from './config.ts';
+import { createIdentitySources } from './identity/sources.ts';
 import { createAuditSink } from './ipc/audit.ts';
 import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
@@ -68,7 +69,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
         ...stateHandlers({ store, systemctl, gameStateDir: config.gameStateDir, log, serverLock }),
-        ...startHandlers({ store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock }),
+        ...startHandlers({ store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal }),
       },
       secret: config.ipcSecret,
       log,

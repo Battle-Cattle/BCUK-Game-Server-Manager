@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Actor, OperationName, Registration, ServerState, ServerStateReport } from '@gsm/contract';
-import { RECORD_VERSION, spawnSpec, type OperationRecord, type Policy, type RunRecord, type StateRecord } from '@gsm/contract/launch';
+import type { Actor, OperationName, Registration, ServerStateReport } from '@gsm/contract';
+import { RECORD_VERSION, spawnSpec, type OperationRecord, type Policy, type StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { DirectoryError, verifyDirectoryIdentity } from '../directories/verify.ts';
-import { unitName } from '../identity/verify.ts';
+import { unitName, type IdentitySources } from '../identity/verify.ts';
 import type { AuditSink, StartRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import { STATUS } from '../ipc/refusal.ts';
@@ -15,17 +15,15 @@ import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
-import type { HolderRead } from './holder-record.ts';
+import { watchReadiness } from './ready.ts';
 import { reportOf, unreadableReport, type Evidence } from './report.ts';
+import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
 
 /** How long a start is watched after systemd has answered, and how often. */
 const WATCH_MS = 2000;
 const POLL_MS = 100;
 /** The latest a start is answered, from when it was asked for: before the API stops waiting. */
 const ANSWER_MS = 7000;
-
-/** A unit in one of these has ended. */
-const ENDED: ReadonlySet<UnitShow['activeState']> = new Set<UnitShow['activeState']>(['inactive', 'failed']);
 
 /** What starting works with. */
 export interface StartDeps extends EvidenceDeps {
@@ -37,7 +35,12 @@ export interface StartDeps extends EvidenceDeps {
   readonly log: Logger;
   /** The per-server lock that every writer of a server's record takes. */
   readonly serverLock: KeyedLock;
+  /** What a run is checked against before it counts as running. */
+  readonly sources: IdentitySources;
+  /** Aborted when the supervisor stops, which ends the watching of starts. */
+  readonly signal?: AbortSignal;
   /** Only tests shorten these. */
+  readonly pollReadyMs?: number;
   readonly watchMs?: number;
   readonly answerMs?: number;
 }
@@ -48,26 +51,6 @@ interface StartBody {
   readonly actor: Actor;
   readonly applyUpdate?: true;
 }
-
-/** A start whose intent is written and whose unit is about to be started. */
-interface Attempt {
-  readonly serverId: string;
-  readonly registrationId: string;
-  readonly startId: string;
-  /** The command line the holder must have run. */
-  readonly argv: readonly string[];
-}
-
-/** What a look at a started unit changes, and whether there is more to wait for. */
-interface Verdict {
-  readonly change?: Parameters<DefinitionStore['setProcessState']>[2];
-  readonly done: boolean;
-  /** The start is refused: the unit holds processes of an earlier run. */
-  readonly refused?: true;
-}
-
-const WAIT: Verdict = { done: false };
-const LEFT_OVER = 'processes of the last run are still there';
 
 /**
  * The audit line of a start.
@@ -94,48 +77,6 @@ async function recordOf(deps: StartDeps, serverId: string): Promise<StateRecord>
 }
 
 /**
- * Stores what is now known of a server's process.
- * @param deps - What starting works with.
- * @param record - The record the change was decided from, under the lock still held.
- * @param change - The new process state.
- */
-async function save(deps: StartDeps, record: StateRecord, change: NonNullable<Verdict['change']>): Promise<void> {
-  await deps.store.setProcessState(record.serverId, record.registrationId, change);
-}
-
-/**
- * A process state with another lifecycle, keeping the run and, unless it is over, the operation.
- * @param record - The record.
- * @param lifecycle - The new state.
- * @param detail - Why.
- * @returns The process state.
- */
-function marked(record: StateRecord, lifecycle: ServerState, detail: string): NonNullable<Verdict['change']> {
-  const { desired, run, op } = record;
-  return { lifecycle, desired, detail, ...(run === undefined ? {} : { run }), ...(op === undefined ? {} : { op }) };
-}
-
-/**
- * A process state for a start that is over: no operation and no run.
- * @param lifecycle - The state it ends in.
- * @param desired - What is wanted of the server from now.
- * @param detail - Why.
- * @returns The process state.
- */
-function over(lifecycle: ServerState, desired: StateRecord['desired'], detail: string): NonNullable<Verdict['change']> {
-  return { lifecycle, desired, detail };
-}
-
-/**
- * Whether the holder has recorded how the game ended.
- * @param holder - The holder's record.
- * @returns True when it has.
- */
-function hasExit(holder: HolderRead): boolean {
-  return typeof holder !== 'string' && holder.exit !== undefined;
-}
-
-/**
  * Refuses a start unless nothing of the server runs and no operation is left that could still start
  * something (ADR 0002 section 8). It is decided on what can be seen now, not on the stored lifecycle. An
  * operation is over only when the unit has ended with nothing left and the holder recorded the exit.
@@ -147,7 +88,7 @@ async function requireIdleUnit(deps: StartDeps, record: StateRecord): Promise<vo
   const { unit, holder, processes } = await evidenceOf(deps, record);
   if (unit === undefined || !ENDED.has(unit.activeState)) throw new RefusedError('conflict');
   if (processes) {
-    await save(deps, record, marked(record, 'stale', LEFT_OVER));
+    await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
     throw new RefusedError('conflict');
   }
   if (record.op !== undefined && !hasExit(holder)) throw new RefusedError('conflict');
@@ -178,7 +119,8 @@ async function isNative(path: string): Promise<boolean> {
  * @param deps - What starting works with.
  * @param registration - The registration, as loaded for this start.
  * @returns The command line.
- * @throws {RefusedError} `refused` for a runtime that is not a native executable, which the run could not be verified against.
+ * @throws {RefusedError} `refused` for a runtime that is not a native executable, which the run could not be verified
+ * against.
  */
 async function managedCommand(deps: StartDeps, registration: Registration): Promise<readonly string[]> {
   const result = spawnSpec(registration, deps.policy);
@@ -211,7 +153,7 @@ async function requireDirectories(deps: StartDeps, record: StateRecord): Promise
 async function writeIntent(deps: StartDeps, record: StateRecord, op: OperationRecord & { readonly startId: string }): Promise<void> {
   const { serverId, definitionHash, directories } = record;
   try {
-    await save(deps, record, { lifecycle: 'starting', desired: 'running', op });
+    await save(deps.store, record, { lifecycle: 'starting', desired: 'running', op });
     await deps.store.writeStartRequest({ schemaVersion: RECORD_VERSION, serverId, startId: op.startId, definitionHash, directories, applyUpdate: false });
   } catch (error) {
     await abandon(deps, record, op.startId);
@@ -230,7 +172,7 @@ async function abandon(deps: StartDeps, before: StateRecord, startId: string): P
   const { serverId } = before;
   try {
     const record = await deps.store.read(serverId);
-    if (record?.op?.startId === startId) await save(deps, record, over('failed', before.desired, 'the start could not be written'));
+    if (record?.op?.startId === startId) await save(deps.store, record, over('failed', before.desired, 'the start could not be written'));
   } catch (error) {
     deps.log.error({ serverId, err: error }, 'the operation of a start that was not made cannot be cleared');
   }
@@ -269,54 +211,6 @@ async function prepare(deps: StartDeps, request: StartBody): Promise<Attempt> {
 }
 
 /**
- * The run the holder's record shows for this start.
- * @param record - The record.
- * @param unit - The live unit.
- * @param holder - The holder's record of this start.
- * @returns The run and the command it runs, or undefined while the record does not yet say.
- */
-function runFrom(record: StateRecord, unit: UnitShow, holder: HolderRead): { run: RunRecord; argv: readonly string[] } | undefined {
-  if (typeof holder === 'string' || holder.game === undefined || holder.exit !== undefined) return undefined;
-  const runId = holder.runId ?? unit.invocationId;
-  if (runId === '' || (unit.invocationId !== '' && runId !== unit.invocationId)) return undefined;
-  const { argv, ...game } = holder.game;
-  const run: RunRecord = {
-    unit: unitName(record.serverId),
-    runId,
-    startId: holder.startId,
-    bootId: holder.bootId,
-    holder: holder.holder,
-    game,
-    workingDirectory: record.directories.working,
-    definitionHash: record.definitionHash,
-    startedAt: new Date().toISOString(),
-    supervisorUid: process.getuid?.() ?? 0,
-  };
-  return { run, argv };
-}
-
-/**
- * Binds the run record to a live unit. A good start stays `starting`, with its operation, until it is
- * ready (#178). A game that runs another command line than the registered one is recorded, so that nothing
- * is started beside it, but is `stale`: it is not managed.
- * @param record - The record.
- * @param unit - The live unit.
- * @param holder - The holder's record.
- * @param argv - The registered command line.
- * @returns The verdict.
- */
-function bind(record: StateRecord, unit: UnitShow, holder: HolderRead, argv: readonly string[]): Verdict {
-  const found = runFrom(record, unit, holder);
-  const { op } = record;
-  if (found === undefined || op === undefined) return WAIT;
-  const { run } = found;
-  const same = found.argv.length === argv.length && argv.every((arg, index) => found.argv[index] === arg);
-  const lifecycle = same ? 'starting' : 'stale';
-  const detail = same ? {} : { detail: 'the running command is not the registered one' };
-  return { done: true, change: { lifecycle, desired: 'running', run, op: { ...op, phase: 'started', runId: run.runId }, ...detail } };
-}
-
-/**
  * A start that `systemctl` answered with failure: nothing of it runs, so the operation is over.
  * @param record - The record.
  * @param unit - The ended unit.
@@ -327,22 +221,6 @@ function refusedBySystemd(record: StateRecord, unit: UnitShow, processes: boolea
   const desired = record.op?.prevDesired ?? record.desired;
   if (processes || unit.result === 'resources') return { done: true, refused: true, change: over('stale', desired, LEFT_OVER) };
   return { done: true, change: over('failed', desired, 'systemd did not start the unit') };
-}
-
-/**
- * A unit that systemd started, or may have, and that has ended.
- * @param record - The record.
- * @param evidence - What can be seen.
- * @param outcome - What `systemctl start` answered.
- * @returns The verdict: over only when the holder recorded the exit, or systemd said it started the unit
- * and the holder left no record. Anything else is left to reconciliation (#25).
- */
-function endedStart(record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome): Verdict {
-  const { holder, processes } = evidence;
-  if (processes) return WAIT;
-  if (hasExit(holder)) return { done: true, change: over('failed', record.desired, 'the game has exited') };
-  if (holder !== 'absent' || outcome !== 'done') return WAIT;
-  return { done: true, change: over('failed', record.desired, 'the unit ended before the start was recorded') };
 }
 
 /**
@@ -373,7 +251,7 @@ async function look(deps: StartDeps, attempt: Attempt, outcome: SystemctlOutcome
   const evidence = await evidenceOf(deps, record);
   const current = record.registrationId === attempt.registrationId && record.op?.startId === attempt.startId;
   const verdict = current ? verdictOf(record, evidence, attempt, outcome) : { done: true };
-  const after = verdict.change === undefined ? record : (await save(deps, record, verdict.change), await recordOf(deps, attempt.serverId));
+  const after = verdict.change === undefined ? record : (await save(deps.store, record, verdict.change), await recordOf(deps, attempt.serverId));
   return { report: reportOf(after, evidence), done: verdict.done, refused: verdict.refused === true };
 }
 
@@ -411,7 +289,12 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
   const attempt = await deps.serverLock(request.serverId, () => prepare(deps, request));
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
   deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
-  return watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
+  const report = await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
+  // Not awaited: the answer is due now, and readiness can take as long as the definition allows.
+  watchReadiness(deps, attempt, outcome).catch((error: unknown) => {
+    deps.log.error({ serverId: attempt.serverId, err: error }, 'the readiness of a start cannot be watched');
+  });
+  return report;
 }
 
 /**
