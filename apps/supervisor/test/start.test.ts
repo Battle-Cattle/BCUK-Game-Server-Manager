@@ -506,16 +506,15 @@ describe('readiness', () => {
     await settled('stale');
   });
 
-  it('times out while the ready game cannot be attested', async () => {
-    await register(readiness(500));
-    const { dev, ino } = statSync(process.execPath, { bigint: true });
-    const shown = script();
-    shown.onStart = async (startId) => {
-      shown.shown = active;
-      await holderRecord(startId, { game: { ...goneGame(), executable: { device: String(dev), inode: String(ino) } }, readyAt: new Date().toISOString() });
-    };
-    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
-    await settled('failed');
+  it('waits past the deadline to attest a game that was ready in time', async () => {
+    await register({ ...readiness(1500), arguments: ['-e', READY] });
+    let reachable = false;
+    const { sources } = depsOf();
+    await start(depsOf({ sources: { ...sources, attest: (serverId) => (reachable ? sources.attest(serverId) : Promise.resolve(undefined)) }, watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    reachable = true;
+    await settled('running');
   });
 
   it('ends a start whose game exits after it was answered', async () => {

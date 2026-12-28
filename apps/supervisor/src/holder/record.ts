@@ -16,7 +16,8 @@ type Changes = Partial<Omit<HolderRecord, 'stopAccepted'>> & { readonly stopAcce
 /** The holder's record of its one start, kept on disk as it changes. */
 export interface RunLog {
   /**
-   * Replaces the record with these fields added.
+   * Replaces the record with these fields added. Once `readyAt` is on record, the game is the one it was said
+   * of: an identity that comes without it, from a late try after the spawn, is left out.
    * @param change - What is now known.
    * @throws {Error} When it cannot be written, or would leave a record that cannot be read back; such a
    *   change is dropped, so it does not take what is added later with it.
@@ -91,7 +92,9 @@ export async function openRunLog(gameStateDir: string, start: StartRequest, runI
   return {
     add: (change) =>
       inTurn(async () => {
-        const next = { ...record, ...change } as HolderRecord;
+        const { game, ...others } = change;
+        const late = record.readyAt !== undefined && change.readyAt === undefined;
+        const next = { ...record, ...others, ...(game === undefined || late ? {} : { game }) } as HolderRecord;
         const text = storedText(next, change.game === undefined ? MAX_FILE_BYTES : MAX_FILE_BYTES - LATER_FIELDS_ROOM);
         // Kept even if the write fails, so the next write carries it.
         record = next;
