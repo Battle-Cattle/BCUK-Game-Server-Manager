@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
 import { definitionHash, parseHolderRecord, type HolderRecord } from '@gsm/contract/launch';
-import type { Logger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listensOn } from '../src/holder/listening.ts';
 import { run } from '../src/holder/main.ts';
@@ -185,10 +184,13 @@ describe('readiness in the holder', () => {
 });
 
 describe('createReadiness', () => {
+  /** A logger for a watch that should log nothing; asserted here, where no parameter type is there to accept it. */
+  const silent = {} as never;
+
   it('dates readiness from when the signal was seen, not from when it is recorded', async () => {
     const added: Partial<HolderRecord>[] = [];
     const log = { add: (change: Partial<HolderRecord>) => Promise.resolve(void added.push(change)), confirm: () => Promise.resolve() };
-    const readiness = createReadiness({ readiness: { kind: 'log-line', pattern: 'Done', anchored: false, timeoutMs: 1000 }, ports: [] }, { error: vi.fn() } as unknown as Logger);
+    const readiness = createReadiness({ readiness: { kind: 'log-line', pattern: 'Done', anchored: false, timeoutMs: 1000 }, ports: [] }, silent);
     const scan = readiness.scanner();
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)']);
     readiness.attach(child, log);
