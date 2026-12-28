@@ -480,7 +480,7 @@ describe('readiness', () => {
     await register({ executable: 'sh', arguments: ['-c', 'sleep 1; exec "$0" -e "$1"', process.execPath, READY] });
     await start(depsOf({ watchMs: 500 }));
     await settled('stale');
-    expect(await record()).toMatchObject({ detail: expect.stringContaining('registered') as string });
+    expect((await record())['detail']).toContain('registered');
   });
 
   it('is stale when the holder says the identity cannot be recorded', async () => {

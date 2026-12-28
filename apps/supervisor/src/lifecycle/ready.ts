@@ -51,8 +51,9 @@ function timedOut(record: StateRecord): Verdict {
  * @returns False also when the file cannot be read.
  */
 async function runsRegistered(argv: readonly string[], game: Ready['game']): Promise<boolean> {
+  const [executable = ''] = argv;
   try {
-    const { dev, ino } = await stat(argv[0] as string, { bigint: true });
+    const { dev, ino } = await stat(executable, { bigint: true });
     return String(dev) === game.executable.device && String(ino) === game.executable.inode;
   } catch {
     return false;
