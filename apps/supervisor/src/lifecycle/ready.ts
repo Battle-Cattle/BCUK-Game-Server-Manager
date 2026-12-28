@@ -140,9 +140,10 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   }
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
-  // A game that has exited is not timed out: the unit's end settles it.
-  const wait = found.done || found.change !== undefined || !late || hasExit(evidence.holder) || readyInTime(record, evidence.holder);
-  return wait ? found : timedOut(record);
+  if (!late || found.done || found.change !== undefined) return found;
+  // A game that has exited is not timed out, as the unit's end settles it, and nor is one ready in time.
+  const spared = hasExit(evidence.holder) || readyInTime(record, evidence.holder);
+  return spared ? found : timedOut(record);
 }
 
 /**
