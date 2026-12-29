@@ -76,6 +76,10 @@ const HolderRecordSchema = Type.Object(
 );
 export type HolderRecord = Static<typeof HolderRecordSchema>;
 
+/** One line of output, redacted, as the holder stores and streams it. */
+export const HolderLineSchema = Type.Object({ seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);
+export type HolderLine = Static<typeof HolderLineSchema>;
+
 /** Every request says which protocol its sender speaks. */
 const request = { protocol: ProtocolVersionSchema };
 
@@ -116,6 +120,22 @@ export const HOLDER_OPERATIONS = {
     request: Type.Object(request, strict),
     response: Type.Object({ accepted: Type.Literal(true), childPid: Type.Optional(Type.Integer({ minimum: 1 })) }, strict),
   },
+  /**
+   * Recent output, then lines as they arrive: a stream of `HolderLineSchema` lines, one JSON value to a
+   * line, after `afterSeq` when given. It ends when the game's output does.
+   */
+  console: {
+    request: Type.Object({ ...request, afterSeq: Type.Optional(Type.Integer({ minimum: 0 })) }, strict),
+    response: HolderLineSchema,
+  },
+  /**
+   * A line a person typed for the game of the run that `startId` names. It passes the registered input
+   * filter; accepted means written to the game's input, not accepted by the game.
+   */
+  input: {
+    request: Type.Object({ ...request, startId: Uuid, text: Type.String({ minLength: 1, maxLength: 1024, pattern: '^[^\\0\\r\\n]*$' }) }, strict),
+    response: Type.Object({ accepted: Type.Literal(true) }, strict),
+  },
 } as const;
 
 export type HolderOperation = keyof typeof HOLDER_OPERATIONS;
@@ -150,10 +170,6 @@ export function isHolderResponse<N extends HolderOperation>(operation: N, body: 
 export function holderRefusal(body: unknown): ErrorCode | undefined {
   return Value.Check(ErrorResponseSchema, body) ? body.error.code : undefined;
 }
-
-/** One line of output, redacted, as the holder stores and streams it. */
-export const HolderLineSchema = Type.Object({ seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);
-export type HolderLine = Static<typeof HolderLineSchema>;
 
 /**
  * Reads one line of a console log.

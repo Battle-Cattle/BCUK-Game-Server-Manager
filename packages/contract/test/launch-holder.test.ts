@@ -56,10 +56,23 @@ describe('the holder record of a run', () => {
 
 describe('the holder socket protocol', () => {
   const protocol = { major: 1, minor: 0 };
-  const requests = { attest: { protocol }, stop: { protocol, startId: uuid, attemptId: uuid, actor }, shutdown: { protocol } };
-  const responses = { attest: { protocol, startId: uuid, holder, game, readyAt: at }, stop: { accepted: true }, shutdown: { accepted: true } };
+  const requests = {
+    attest: { protocol },
+    stop: { protocol, startId: uuid, attemptId: uuid, actor },
+    shutdown: { protocol },
+    console: { protocol, afterSeq: 0 },
+    input: { protocol, startId: uuid, text: 'say hi' },
+  };
+  const responses = {
+    attest: { protocol, startId: uuid, holder, game, readyAt: at },
+    stop: { accepted: true },
+    shutdown: { accepted: true },
+    console: { seq: 0, at, text: 'Done' },
+    input: { accepted: true },
+  };
+  const names = ['attest', 'stop', 'shutdown', 'console', 'input'] as const;
 
-  it.each(['attest', 'stop', 'shutdown'] as const)('%s takes its own request and response and no unknown field', (name) => {
+  it.each(names)('%s takes its own request and response and no unknown field', (name) => {
     const operation = HOLDER_OPERATIONS[name];
     expect(Value.Check(operation.request, requests[name])).toBe(true);
     expect(Value.Check(operation.response, responses[name])).toBe(true);
@@ -68,16 +81,20 @@ describe('the holder socket protocol', () => {
   });
 
   it('has exactly those operations', () => {
-    expect(Object.keys(HOLDER_OPERATIONS)).toEqual(['attest', 'stop', 'shutdown']);
+    expect(Object.keys(HOLDER_OPERATIONS)).toEqual(['attest', 'stop', 'shutdown', 'console', 'input']);
   });
 
-  it.each(['attest', 'stop', 'shutdown'] as const)('refuses a %s request without its protocol version', (name) => {
+  it.each(names)('refuses a %s request without its protocol version', (name) => {
     const without = Object.fromEntries(Object.entries(requests[name]).filter(([field]) => field !== 'protocol'));
     expect(Value.Check(HOLDER_OPERATIONS[name].request, without)).toBe(false);
   });
 
   it('refuses a stop that does not name its run', () => {
     expect(Value.Check(HOLDER_OPERATIONS.stop.request, { protocol, attemptId: uuid, actor })).toBe(false);
+  });
+
+  it('refuses input with a line break', () => {
+    expect(Value.Check(HOLDER_OPERATIONS.input.request, { protocol, startId: uuid, text: 'a\nstop' })).toBe(false);
   });
 
   it('bounds a line of output', () => {

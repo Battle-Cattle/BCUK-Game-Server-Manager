@@ -758,6 +758,36 @@ describe('limits', () => {
     expect(reply.status).toBe(400);
   });
 
+  it('sends a streaming operation one value to a line, and cuts off a stream that fails', async () => {
+    await start({
+      handlers: {
+        streamEvents: () => async (sink: { send: (item: unknown) => Promise<boolean> }) => {
+          await sink.send({ seq: 0 });
+          await sink.send({ seq: 1 });
+        },
+        streamConsole: () => async (sink: { send: (item: unknown) => Promise<boolean> }) => {
+          await sink.send({ seq: 0 });
+          await new Promise((resolve) => { setTimeout(resolve, 100); });
+          throw new Error('EIO');
+        },
+      },
+    });
+    const read = (operation: string): Promise<{ type: string | undefined; text: string; complete: boolean }> =>
+      new Promise((resolve) => {
+        const headers = { authorization: `Bearer ${SECRET}`, 'x-gsm-protocol': '1.0', 'content-type': 'application/json' };
+        const sent = request({ socketPath: join(dir, 's.sock'), method: 'POST', path: `/v1/${operation}`, headers }, (res) => {
+          let text = '';
+          res.on('data', (chunk: Buffer) => { text += chunk.toString(); });
+          res.on('error', () => undefined);
+          res.on('close', () => { resolve({ type: res.headers['content-type'], text, complete: res.complete }); });
+        });
+        sent.end(operation === 'streamConsole' ? '{"serverId":"alpha"}' : '{}');
+      });
+    expect(await read('streamEvents')).toEqual({ type: 'application/x-ndjson', text: '{"seq":0}\n{"seq":1}\n', complete: true });
+    expect(await read('streamConsole')).toMatchObject({ text: '{"seq":0}\n', complete: false });
+    expect(log.error).toHaveBeenCalledWith(expect.objectContaining({ operation: 'streamConsole' }), 'a stream failed');
+  });
+
   it('caps concurrent streams and frees a slot when the stream ends', async () => {
     const open: (() => void)[] = [];
     await start({

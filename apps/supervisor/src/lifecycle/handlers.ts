@@ -84,7 +84,7 @@ async function getState(deps: StateDeps, serverId: string): Promise<ServerStateR
  * @param deps - What reporting works with.
  * @returns The reports, by server ID.
  */
-async function listStates(deps: StateDeps): Promise<{ servers: ServerStateReport[] }> {
+export async function listStates(deps: StateDeps): Promise<{ servers: ServerStateReport[] }> {
   const deadline = AbortSignal.timeout(deps.listMs ?? LIST_MS);
   const late = new Promise<void>((resolve) => {
     deadline.addEventListener('abort', () => { resolve(); }, { once: true });

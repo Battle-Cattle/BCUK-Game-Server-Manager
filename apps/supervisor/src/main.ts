@@ -2,6 +2,7 @@ import { ConfigError, createLogger, EXIT_CONFIG } from '@gsm/contract/runtime';
 import { loadPolicy } from '@gsm/contract/launch';
 import { join } from 'node:path';
 import { loadSupervisorConfig } from './config.ts';
+import { consoleHandlers } from './console/stream.ts';
 import { createIdentitySources } from './identity/sources.ts';
 import { createAuditSink } from './ipc/audit.ts';
 import { startIpcServer } from './ipc/server.ts';
@@ -9,7 +10,8 @@ import { SocketError } from './ipc/socket.ts';
 import { holdHandlers } from './inactivity/hold.ts';
 import { jobHandlers } from './jobs/handlers.ts';
 import { forceKillHandlers } from './lifecycle/force-kill.ts';
-import { stateHandlers } from './lifecycle/handlers.ts';
+import { eventHandlers } from './lifecycle/events.ts';
+import { listStates, stateHandlers, type StateDeps } from './lifecycle/handlers.ts';
 import { startHandlers } from './lifecycle/start.ts';
 import { stopHandlers } from './lifecycle/stop.ts';
 import { createToolRegistry } from './jobs/registry.ts';
@@ -35,6 +37,23 @@ function stopped(signal: AbortSignal): Promise<void> {
     if (signal.aborted) resolve();
     else signal.addEventListener('abort', () => { resolve(); }, { once: true });
   });
+}
+
+/**
+ * The handlers that report on servers: their states, the changes of them and their consoles.
+ * @param deps - What reporting works with, and where the holders' sockets are.
+ * @returns The handlers.
+ */
+function reportingHandlers(deps: StateDeps & { readonly consoleDir: string }): Parameters<typeof startIpcServer>[0]['handlers'] {
+  return {
+    ...stateHandlers(deps),
+    ...eventHandlers({
+      states: async () => (await listStates(deps)).servers,
+      registered: async (serverId) => (await deps.store.read(serverId)) !== undefined,
+      log: deps.log,
+    }),
+    ...consoleHandlers(deps),
+  };
 }
 
 /**
@@ -71,7 +90,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
-        ...stateHandlers({ store, systemctl, gameStateDir: config.gameStateDir, log, serverLock }),
+        ...reportingHandlers({ store, systemctl, gameStateDir: config.gameStateDir, consoleDir: config.consoleDir, log, serverLock }),
         ...startHandlers(lifecycle),
         ...stopHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
         ...forceKillHandlers({ ...lifecycle, consoleDir: config.consoleDir }),

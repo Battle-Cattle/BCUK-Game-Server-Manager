@@ -1,0 +1,109 @@
+import type { ServerStateReport } from '@gsm/contract';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Sink, StreamSource } from '../src/ipc/stream.ts';
+import { eventHandlers, type EventDeps } from '../src/lifecycle/events.ts';
+
+const SINCE = '2026-12-29T10:00:00.000Z';
+const report = (serverId: string, state: ServerStateReport['state'], stopTimedOut = false): ServerStateReport => ({ serverId, state, desired: 'running', since: SINCE, stopTimedOut });
+
+interface Event {
+  serverId: string;
+  state: string;
+  stopTimedOut: boolean;
+  at: string;
+  seq: number;
+}
+
+let reports: ServerStateReport[] = [];
+const leaving: (() => void)[] = [];
+const log = { error: vi.fn() };
+
+afterEach(() => {
+  for (const leave of leaving.splice(0)) leave();
+});
+
+const handlers = (change: Partial<EventDeps> = {}): ReturnType<typeof eventHandlers> =>
+  eventHandlers({ states: () => Promise.resolve(reports), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
+
+/**
+ * Follows a stream, keeping what it is sent.
+ * @param events - The handlers.
+ * @param request - What is asked for.
+ * @returns What arrives, as it arrives.
+ */
+async function follow(events: ReturnType<typeof eventHandlers>, request: object = {}): Promise<Event[]> {
+  const source = await (events.streamEvents?.(request as never) as Promise<StreamSource>);
+  const gone = new AbortController();
+  const items: Event[] = [];
+  const sink: Sink = {
+    signal: gone.signal,
+    send: (item) => {
+      items.push(item as Event);
+      return Promise.resolve(true);
+    },
+  };
+  const done = source(sink);
+  leaving.push(() => {
+    gone.abort();
+    void done;
+  });
+  return items;
+}
+
+const states = (items: Event[]): [string, string, boolean][] => items.map((item) => [item.serverId, item.state, item.stopTimedOut]);
+
+describe('streamEvents', () => {
+  it('gives each server’s state and then every change, a stop timing out included', async () => {
+    reports = [report('alpha', 'running'), report('beta', 'stopped')];
+    const items = await follow(handlers());
+    await vi.waitFor(() => { expect(states(items)).toEqual([['alpha', 'running', false], ['beta', 'stopped', false]]); });
+    expect(items[0]?.at).toBe(SINCE);
+    reports = [report('alpha', 'stopping'), report('beta', 'stopped')];
+    await vi.waitFor(() => { expect(items).toHaveLength(3); });
+    reports = [report('alpha', 'stopping', true), report('beta', 'stopped')];
+    await vi.waitFor(() => { expect(states(items).slice(2)).toEqual([['alpha', 'stopping', false], ['alpha', 'stopping', true]]); });
+    expect(items[3]?.at).not.toBe(SINCE);
+    expect(items.map((item) => item.seq)).toEqual(items.map((_item, index) => (items[0]?.seq ?? 0) + index));
+  });
+
+  it('gives only the server asked for, and refuses one that is not registered', async () => {
+    reports = [report('alpha', 'running'), report('beta', 'stopped')];
+    const events = handlers();
+    const items = await follow(events, { serverId: 'beta' });
+    await vi.waitFor(() => { expect(states(items)).toEqual([['beta', 'stopped', false]]); });
+    await expect(follow(events, { serverId: 'nobody' })).rejects.toMatchObject({ code: 'unknown-server' });
+  });
+
+  it('gives a client that comes back the changes it missed, or every state when they are not kept', async () => {
+    reports = [report('alpha', 'running')];
+    const events = handlers({ kept: 2 });
+    const first = await follow(events);
+    await vi.waitFor(() => { expect(first).toHaveLength(1); });
+    const seen = first[0]?.seq ?? 0;
+    reports = [report('alpha', 'stopping')];
+    await vi.waitFor(() => { expect(first).toHaveLength(2); });
+    const resumed = await follow(events, { afterSeq: seen });
+    await vi.waitFor(() => { expect(states(resumed)).toEqual([['alpha', 'stopping', false]]); });
+    for (const state of ['stopped', 'starting', 'running'] as const) {
+      reports = [report('alpha', state)];
+      await vi.waitFor(() => { expect(first.at(-1)?.state).toBe(state); });
+    }
+    // Too old, of an earlier supervisor, and ahead of this one: each gets the state as it is.
+    for (const afterSeq of [seen, 5, Number.MAX_SAFE_INTEGER]) {
+      const items = await follow(events, { afterSeq });
+      await vi.waitFor(() => { expect(states(items)).toEqual([['alpha', 'running', false]]); });
+    }
+  });
+
+  it('forgets a removed server and goes on after the states cannot be read', async () => {
+    reports = [report('alpha', 'running')];
+    let failing = true;
+    const events = handlers({ states: () => (failing ? Promise.reject(new Error('EIO')) : Promise.resolve(reports)) });
+    const items = await follow(events);
+    await vi.waitFor(() => { expect(log.error).toHaveBeenCalled(); });
+    failing = false;
+    await vi.waitFor(() => { expect(items).toHaveLength(1); });
+    reports = [];
+    await vi.waitFor(async () => { expect(await follow(events)).toEqual([]); });
+  });
+});
