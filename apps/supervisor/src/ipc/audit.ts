@@ -79,6 +79,21 @@ export interface StopRecord {
   readonly timedOut?: true;
 }
 
+/** A forced termination that was asked for, or confirmed and carried out. The operator's reason is free text and is not recorded. */
+export interface ForceKillRecord {
+  readonly stage: 'requested' | 'confirmed';
+  readonly serverId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly requestId: string;
+  /** `stop_timeout` for a run whose graceful stop missed its deadline. */
+  readonly reason: 'stop_timeout' | 'user_requested';
+  /** `success` of a confirmation says the signal was asked for, not that the game has ended. */
+  readonly outcome: 'success' | 'failure';
+  /** What `systemctl kill` answered; absent when it was not asked. */
+  readonly handoff?: 'done' | 'failed' | 'unknown';
+}
+
 /** A registered job that was asked for and passed every check. */
 interface JobRecord {
   readonly serverId: string;
@@ -134,6 +149,12 @@ export interface AuditSink {
    * @param record - The stop.
    */
   stopped(record: StopRecord): void;
+  /**
+   * Writes one audit line for a forced termination's request or confirmation. A failed write is logged
+   * and remembered, never thrown: a signal that was sent stands.
+   * @param record - The call.
+   */
+  forceKilled(record: ForceKillRecord): void;
   /**
    * Writes one audit line for a job request that passed every check. Its outcome is `failure` while
    * nothing runs a job (#155). A failed write is logged and remembered, never thrown.
@@ -251,6 +272,14 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
         ...role,
       };
       append({ ...event, type, outcome: record.outcome, details }, { type, serverId: record.serverId });
+    },
+    forceKilled: (record) => {
+      const { event, role } = requested(record);
+      const { stage, reason, outcome, handoff } = record;
+      append(
+        { ...event, type: 'server.forced_termination', outcome, details: { stage, reason, ...(handoff === undefined ? {} : { handoff }), ...role } },
+        { type: 'server.forced_termination', serverId: record.serverId },
+      );
     },
     jobRequested: (record) => {
       const { event, role } = requested(record);

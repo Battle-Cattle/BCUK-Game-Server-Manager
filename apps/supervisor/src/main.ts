@@ -8,6 +8,7 @@ import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
 import { holdHandlers } from './inactivity/hold.ts';
 import { jobHandlers } from './jobs/handlers.ts';
+import { forceKillHandlers } from './lifecycle/force-kill.ts';
 import { stateHandlers } from './lifecycle/handlers.ts';
 import { startHandlers } from './lifecycle/start.ts';
 import { stopHandlers } from './lifecycle/stop.ts';
@@ -73,6 +74,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...stateHandlers({ store, systemctl, gameStateDir: config.gameStateDir, log, serverLock }),
         ...startHandlers(lifecycle),
         ...stopHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
+        ...forceKillHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
       },
       secret: config.ipcSecret,
       log,

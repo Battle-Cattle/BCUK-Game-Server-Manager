@@ -11,7 +11,7 @@ import { askHolder, type HolderAnswer } from '../holder/client.ts';
 import { holderSocketPath } from '../holder/socket-path.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf } from './evidence.ts';
-import { reportOf, stopPastDeadline } from './report.ts';
+import { reportOf, stopOverdue, stopPastDeadline } from './report.ts';
 import { marked, save, type Attempt, type Verdict } from './settle.ts';
 import { prepare } from './start.ts';
 import { audit, auditTimeout, nothingLeft, type Kind, type StopBody } from './stop-audit.ts';
@@ -40,7 +40,7 @@ type Begun = { readonly watch: string } | { readonly start: Attempt } | { readon
  * @throws {RefusedError} `conflict` for a run that cannot be verified, `refused` for a definition the
  *   policy no longer allows.
  */
-async function requireVerified(deps: StopDeps, record: StateRecord): Promise<RunRecord> {
+export async function requireVerified(deps: StopDeps, record: StateRecord): Promise<RunRecord> {
   const spec = spawnSpec(record.registration, deps.policy);
   if (!spec.ok) throw new RefusedError('refused');
   // The game runs as the user that owns the holders' state.
@@ -49,7 +49,7 @@ async function requireVerified(deps: StopDeps, record: StateRecord): Promise<Run
     argv: [spec.spec.executable, ...spec.spec.args],
     gameUid,
     supervisorUid: process.getuid?.() ?? 0,
-    stopTimedOut: stopPastDeadline(record),
+    stopTimedOut: stopOverdue(record),
   });
   if (found.ok) return found.run;
   deps.log.warn({ serverId: record.serverId, reason: found.reason }, 'the run cannot be verified, so nothing is sent to it');
@@ -122,7 +122,7 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
  * @param change - The stop.
  * @throws {Error} The write's own failure.
  */
-async function writeStop(deps: StopDeps, before: StateRecord, change: NonNullable<Verdict['change']>): Promise<void> {
+export async function writeStop(deps: StopDeps, before: StateRecord, change: NonNullable<Verdict['change']>): Promise<void> {
   try {
     await save(deps.store, before, change);
   } catch (error) {

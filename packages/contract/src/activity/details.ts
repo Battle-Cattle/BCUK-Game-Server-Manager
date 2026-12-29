@@ -106,8 +106,15 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     },
     { additionalProperties: false },
   ),
+  // One line for the request and one for its confirmation; `handoff` is what the service manager answered.
   'server.forced_termination': Type.Object(
-    { reason: Type.Enum(['stop_timeout', 'user_requested']), graceSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 86_400 })) },
+    {
+      stage: Type.Enum(['requested', 'confirmed']),
+      reason: Type.Enum(['stop_timeout', 'user_requested']),
+      graceSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 86_400 })),
+      handoff: Type.Optional(Type.Enum(['done', 'failed', 'unknown'])),
+      role: Type.Optional(Role),
+    },
     { additionalProperties: false },
   ),
   'server.config_changed': Type.Object({ fields: Type.Array(ConfigField, { minItems: 1, maxItems: 32 }) }, { additionalProperties: false }),
