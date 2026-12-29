@@ -126,15 +126,14 @@ async function writeStop(deps: StopDeps, before: StateRecord, change: NonNullabl
   try {
     await save(deps.store, before, change);
   } catch (error) {
-    await restore(deps, before).catch((restoring: unknown) => {
-      deps.log.error({ serverId: before.serverId, err: restoring }, 'a stop that was not sent cannot be taken off the record');
-    });
+    await restore(deps, before);
     throw error;
   }
 }
 
 /**
- * Puts a record's process state back as it was before a stop that was not sent.
+ * Puts a record's process state back as it was before a stop that was not sent. A failure is logged: the
+ * caller has its own to report.
  * @param deps - What stopping works with.
  * @param before - The record as it was.
  */
@@ -146,6 +145,8 @@ async function restore(deps: StopDeps, before: StateRecord): Promise<void> {
     ...(detail === undefined ? {} : { detail }),
     ...(run === undefined ? {} : { run }),
     ...(op === undefined ? {} : { op }),
+  }).catch((error: unknown) => {
+    deps.log.error({ serverId: before.serverId, err: error }, 'a stop that was not sent cannot be taken off the record');
   });
 }
 

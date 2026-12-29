@@ -77,29 +77,42 @@ async function recordOf(deps: StartDeps, serverId: string): Promise<StateRecord>
 }
 
 /**
+ * Refuses a start while an operation is left that could still start or stop something. Left-over processes
+ * mark the server `stale`, unless a stop or restart is on record: that is its watcher's to finish, and the
+ * mark would end the watch.
+ * @param deps - What starting works with.
+ * @param record - The record, read under the lock still held.
+ * @param evidence - What can be seen, with the unit ended.
+ * @param replaces - See {@link requireIdleUnit}.
+ * @throws {RefusedError} `conflict`.
+ */
+async function requireNoOperation(deps: StartDeps, record: StateRecord, evidence: Evidence, replaces?: string): Promise<void> {
+  const op = record.op?.attemptId === replaces ? undefined : record.op;
+  const stopping = op?.kind === 'stop' || op?.kind === 'restart';
+  if (evidence.processes) {
+    if (!stopping) await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
+    throw new RefusedError('conflict');
+  }
+  if (op === undefined) return;
+  // A stop or restart within its deadline keeps the server, though its game has exited.
+  if ((stopping && !stopPastDeadline(record)) || !hasExit(evidence.holder)) throw new RefusedError('conflict');
+}
+
+/**
  * Refuses a start unless nothing of the server runs and no operation is left that could still start
  * something (ADR 0002 section 8). It is decided on what can be seen now, not on the stored lifecycle. An
  * operation is over only when the unit has ended with nothing left and the holder recorded the exit.
  * @param deps - What starting works with.
  * @param record - The record, read under the lock still held.
  * @param replaces - The `attemptId` of a restart whose stop is over, which this start takes the place of.
- * @throws {RefusedError} `conflict`. Left-over processes mark the server `stale` first.
+ * @throws {RefusedError} `conflict`, as {@link requireNoOperation} too.
  */
 async function requireIdleUnit(deps: StartDeps, record: StateRecord, replaces?: string): Promise<void> {
   const evidence = await evidenceOf(deps, record);
-  const { unit, holder, processes } = evidence;
-  if (unit === undefined || !ENDED.has(unit.activeState)) throw new RefusedError('conflict');
-  // A stop past its deadline is about to be replaced or marked `stale`, maybe before its watcher has looked.
+  if (evidence.unit === undefined || !ENDED.has(evidence.unit.activeState)) throw new RefusedError('conflict');
+  // A stop past its deadline is about to be replaced, maybe before its watcher has looked.
   auditTimeout(deps, record, evidence);
-  if (processes) {
-    await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
-    throw new RefusedError('conflict');
-  }
-  const { op } = record;
-  if (op === undefined || op.attemptId === replaces) return;
-  // A stop or restart within its deadline keeps the server, though its game has exited.
-  const reserved = (op.kind === 'stop' || op.kind === 'restart') && !stopPastDeadline(record);
-  if (reserved || !hasExit(holder)) throw new RefusedError('conflict');
+  await requireNoOperation(deps, record, evidence, replaces);
 }
 
 /**

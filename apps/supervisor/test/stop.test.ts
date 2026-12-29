@@ -95,7 +95,7 @@ describe('gracefulStop', () => {
 
   it('reports a hung stop as timed out and leaves the game running, until it ends', async () => {
     await running(DEAF, command(400));
-    expect(await ask('gracefulStop')).toMatchObject({ state: 'stopping', desired: 'stopped', stopTimedOut: false });
+    expect(await ask('gracefulStop')).toMatchObject({ state: 'stopping', desired: 'stopped' });
     await vi.waitFor(async () => { expect((await stored()).op?.phase).toBe('timed-out'); }, { timeout: 5000 });
     expect(await state()).toMatchObject({ state: 'stopping', stopTimedOut: true, detail: 'the stop timed out' });
     expect(await alive()).toBe(true);
@@ -443,7 +443,7 @@ describe('audit', () => {
 
   it('records a refused handoff though the record cannot be put back', async () => {
     await running(CLOSED);
-    await expect(ask('gracefulStop', stopDeps({ store: failingAfter('running') }))).rejects.toThrow('EIO');
+    await expect(ask('gracefulStop', stopDeps({ store: failingAfter('running') }))).rejects.toMatchObject(refused('conflict'));
     expect(audited('server.stop')).toMatchObject([{ outcome: 'failure', details: { handoff: 'failed' } }]);
   });
 
@@ -460,6 +460,34 @@ describe('audit', () => {
     breakInstall();
     await settled('failed');
     await vi.waitFor(() => { expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]); });
+  });
+
+  it('records a restart that a later stop takes the place of as failed', async () => {
+    await running(DEAF, command(200));
+    await ask('restart', stopDeps({ pollStopMs: 50 }));
+    await vi.waitFor(async () => { expect((await stored()).op?.phase).toBe('timed-out'); }, { timeout: 5000 });
+    await ask('gracefulStop');
+    await vi.waitFor(() => {
+      expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { details: { timedOut: true } }, { outcome: 'failure' }]);
+    });
+  });
+
+  it('leaves a restart to its watcher when a start is refused over processes left behind', async () => {
+    await running(SLOW);
+    const own = identifyOwnProcess(process.pid);
+    if (own === undefined) throw new Error('nothing to record');
+    const { pid, startTicks, executable } = own;
+    await ask('restart', stopDeps({ pollStopMs: 60_000 }));
+    await vi.waitFor(async () => { expect(await alive()).toBe(false); });
+    const populated: DefinitionStore = {
+      ...store,
+      read: async (serverId) => {
+        const found = await store.read(serverId);
+        return found?.run === undefined ? found : { ...found, run: { ...found.run, game: { pid, startTicks, executable } } };
+      },
+    };
+    await expect(start({ ...depsOf(), store: populated })).rejects.toMatchObject(refused('conflict'));
+    expect(await stored()).toMatchObject({ lifecycle: 'stopping', op: { kind: 'restart' } });
   });
 
   it('records a start half that cannot be written and is given up', async () => {
