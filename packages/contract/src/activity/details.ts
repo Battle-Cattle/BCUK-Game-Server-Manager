@@ -60,6 +60,13 @@ const Empty = Type.Object({}, { additionalProperties: false });
 /** Why a server was started, stopped or restarted. */
 const LifecycleReason = Type.Enum(['user', 'schedule', 'inactivity', 'update', 'backup', 'boot', 'crash_recovery']);
 
+/** What the holder answered a stop, whether it ran past its deadline, and who asked. */
+const StopOutcome = {
+  handoff: Type.Optional(Type.Enum(['done', 'failed', 'unknown'])),
+  timedOut: Type.Optional(Type.Boolean()),
+  role: Type.Optional(Role),
+};
+
 const Created = Type.Object({ adapter: RegistryId, launchDefinitionId: Type.Optional(RegistryId) }, { additionalProperties: false });
 
 /**
@@ -88,8 +95,9 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     },
     { additionalProperties: false },
   ),
-  'server.stop': Type.Object({ reason: Type.Optional(LifecycleReason), graceful: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
-  'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
+  // `timedOut` marks the line of a stop whose game had not ended by the deadline.
+  'server.stop': Type.Object({ reason: Type.Optional(LifecycleReason), graceful: Type.Optional(Type.Boolean()), ...StopOutcome }, { additionalProperties: false }),
+  'server.restart': Type.Object({ reason: Type.Optional(LifecycleReason), applyUpdate: Type.Optional(Type.Boolean()), ...StopOutcome }, { additionalProperties: false }),
   'server.crash': Type.Object(
     {
       exitCode: Type.Optional(Type.Integer({ minimum: -255, maximum: 255 })),

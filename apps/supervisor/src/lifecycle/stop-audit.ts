@@ -1,0 +1,78 @@
+import type { Actor } from '@gsm/contract';
+import type { StateRecord } from '@gsm/contract/launch';
+import type { AuditSink, StopRecord } from '../ipc/audit.ts';
+import { stopPastDeadline, type Evidence } from './report.ts';
+import { ENDED } from './settle.ts';
+
+/** Where stop and restart lines are written. */
+interface AuditDeps {
+  readonly audit: AuditSink;
+}
+
+/** A `gracefulStop` or `restart` request that passed its schema. */
+export interface StopBody {
+  readonly serverId: string;
+  readonly actor: Actor;
+  readonly applyUpdate?: true;
+}
+
+export type Kind = 'stop' | 'restart';
+
+/** What an audit line of a stop holds beyond the request. */
+type StopLine = Pick<StopRecord, 'outcome' | 'handoff' | 'timedOut'>;
+
+/**
+ * One audit line for a stop or restart.
+ * @param deps - Where it is written.
+ * @param kind - Which was asked.
+ * @param request - The server and who asked.
+ * @param line - The outcome and what is known of it.
+ */
+export function audit(deps: AuditDeps, kind: Kind, request: StopBody, line: StopLine): void {
+  const { serverId, actor } = request;
+  const { userId, role, requestId } = actor;
+  const applyUpdate = kind === 'restart' ? { applyUpdate: request.applyUpdate === true } : {};
+  deps.audit.stopped({ type: `server.${kind}`, serverId, userId, role, requestId, ...applyUpdate, ...line });
+}
+
+/**
+ * Whether nothing of a server is left to stop.
+ * @param evidence - What can be seen.
+ * @returns True for an ended unit with no process.
+ */
+export function nothingLeft(evidence: Evidence): boolean {
+  return evidence.unit !== undefined && ENDED.has(evidence.unit.activeState) && !evidence.processes;
+}
+
+/**
+ * Whether a stop's game had not ended by its deadline, as far as can be seen: a unit that cannot be read
+ * says nothing, and a game found ended is judged by when the holder saw it exit.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ * @returns True when the deadline was missed.
+ */
+export function missedDeadline(record: StateRecord, evidence: Evidence): boolean {
+  const { unit, holder } = evidence;
+  if (unit === undefined || !stopPastDeadline(record)) return false;
+  if (!nothingLeft(evidence)) return true;
+  return typeof holder !== 'string' && holder.exit !== undefined && Date.parse(holder.exit.at) > Date.parse(record.op?.deadline ?? '');
+}
+
+/** The stops whose timeout line this process has written. */
+const timeoutsAudited = new Set<string>();
+
+/**
+ * Writes the audit line of a stop that missed its deadline, once. It comes before the record is changed,
+ * so that neither a failed write nor another operation taking the record can lose it.
+ * @param deps - Where the line is written.
+ * @param record - The record, with its stop.
+ * @param evidence - What can be seen.
+ */
+export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
+  const { op, serverId } = record;
+  // A `timed-out` phase was stored after its line, by this process or an earlier one.
+  if (op === undefined || op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId) || !missedDeadline(record, evidence)) return;
+  timeoutsAudited.add(op.attemptId);
+  const kind = op.kind === 'restart' ? 'restart' : 'stop';
+  audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true });
+}

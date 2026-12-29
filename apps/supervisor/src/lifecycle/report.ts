@@ -116,6 +116,31 @@ function endedUnit(record: StateRecord, holder: HolderRead): Finding {
 }
 
 /**
+ * Whether a stop of the server has passed its deadline.
+ * @param record - The stored record.
+ * @returns True for a `stop` or `restart` operation whose time is up.
+ */
+export function stopPastDeadline(record: StateRecord): boolean {
+  const { op } = record;
+  if (op?.kind !== 'stop' && op?.kind !== 'restart') return false;
+  return Date.now() >= Date.parse(op.deadline ?? '');
+}
+
+/**
+ * A server whose unit has ended with processes left. After a stop that timed out, systemd may give up on
+ * the unit while the holder and game go on: that run is still being stopped (ADR 0002 section 16, G3).
+ * @param record - The stored record.
+ * @param holder - The holder's record.
+ * @returns The finding.
+ */
+function leftOver(record: StateRecord, holder: HolderRead): Finding {
+  // With no record to say the game has exited, the processes left may be it.
+  const gone = typeof holder !== 'string' && holder.exit !== undefined;
+  if (!gone && record.lifecycle === 'stopping' && stopPastDeadline(record)) return { state: 'stopping', detail: record.detail ?? 'the stop timed out' };
+  return { state: 'stale', detail: 'processes of the last run are still there' };
+}
+
+/**
  * What the evidence says of a server.
  * @param record - The stored record.
  * @param evidence - What can be seen.
@@ -125,7 +150,7 @@ function judge(record: StateRecord, evidence: Evidence): Finding {
   const { unit, holder, processes } = evidence;
   if (unit === undefined) return { state: 'unknown', detail: 'the unit cannot be read' };
   if (LIVE_UNIT.has(unit.activeState)) return liveUnit(record, unit, holder);
-  return processes ? { state: 'stale', detail: 'processes of the last run are still there' } : endedUnit(record, holder);
+  return processes ? leftOver(record, holder) : endedUnit(record, holder);
 }
 
 /**
@@ -145,8 +170,7 @@ export function reportOf(record: StateRecord, evidence: Evidence): ServerStateRe
     state: found.state,
     desired: record.desired,
     since: (same ? undefined : found.at) ?? record.stateSince,
-    // Stops and their deadlines come with #179.
-    stopTimedOut: false,
+    stopTimedOut: found.state === 'stopping' && stopPastDeadline(record),
     ...(runId === undefined ? {} : { runId }),
     ...(detail === undefined ? {} : { detail }),
   };

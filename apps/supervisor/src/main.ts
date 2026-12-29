@@ -10,6 +10,7 @@ import { holdHandlers } from './inactivity/hold.ts';
 import { jobHandlers } from './jobs/handlers.ts';
 import { stateHandlers } from './lifecycle/handlers.ts';
 import { startHandlers } from './lifecycle/start.ts';
+import { stopHandlers } from './lifecycle/stop.ts';
 import { createToolRegistry } from './jobs/registry.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createKeyedLock } from './registration/lock.ts';
@@ -57,6 +58,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const serverLock = createKeyedLock();
     const tools = createToolRegistry(policy.tools);
     const systemctl = createSystemctlClient({ timeoutMs: SYSTEMCTL_MS });
+    const lifecycle = { store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal };
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
@@ -69,7 +71,8 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
         ...stateHandlers({ store, systemctl, gameStateDir: config.gameStateDir, log, serverLock }),
-        ...startHandlers({ store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal }),
+        ...startHandlers(lifecycle),
+        ...stopHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
       },
       secret: config.ipcSecret,
       log,
