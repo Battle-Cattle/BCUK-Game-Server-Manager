@@ -108,7 +108,8 @@ Qlty's findings (code smells such as complexity, too many returns and duplicatio
 
 - Run an acceptance check against the issue the PR closes (or the PR's stated scope when there is none): each acceptance criterion mapped to the file or test that proves it, or listed in the PR description as out of scope with the issue that covers it.
 - PR title: the sub-issue's title. Body: what changed, the acceptance table and `Closes #<sub-issue>`.
-- Then follow the rules above until it is green.
+- **Stay draft until CI and Qlty are done (decided 2026-12-29).** Keep the PR draft until every CI check on the current head has finished green and Qlty's analysis of that head has finished with none of the PR's findings (complexity and other code smells fixed, coverage floor met; the only exception is the follow-up-PR case in the Qlty rules). A passing local `npm run check` is not enough: it does not run Qlty. Fix findings while the PR is still draft, so that CodeRabbit, which reviews only non-draft PRs, sees code that has already passed them. While checks are pending, end the turn and wait for the events. Only then mark it ready.
+- Once ready, follow the rules above until it is green.
 
 ### Working a sub-issue
 
