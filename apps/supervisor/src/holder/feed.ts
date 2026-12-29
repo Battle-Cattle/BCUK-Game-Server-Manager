@@ -80,58 +80,92 @@ async function sendLines(lines: Iterable<HolderLine>, after: number, sink: Sink)
   return last;
 }
 
+/** What the feed of one run holds. */
+interface Feed {
+  readonly clients: Set<Client>;
+  directory: string | undefined;
+  ended: boolean;
+}
+
+/**
+ * Wakes every client that waits for more.
+ * @param feed - The feed.
+ */
+function wakeAll(feed: Feed): void {
+  for (const client of feed.clients) client.wake?.();
+}
+
+/**
+ * Queues a line for a client, or drops one that has too much waiting.
+ * @param client - The client.
+ * @param line - The line.
+ */
+function offer(client: Client, line: HolderLine): void {
+  if (client.dropped) return;
+  client.queue.push(line);
+  client.chars += line.text.length;
+  if (client.chars <= MAX_QUEUED_CHARS) return;
+  client.dropped = true;
+  client.queue = [];
+}
+
+/**
+ * Sends a client the log and then what is queued for it, until the stream is over. The client is listed
+ * before the log is read, so no line falls between the two.
+ * @param feed - The feed.
+ * @param client - The client.
+ * @param history - The lines of the log after the client's number.
+ * @param afterSeq - That number.
+ * @param sink - Where they go.
+ */
+async function serve(feed: Feed, client: Client, history: Iterable<HolderLine>, afterSeq: number, sink: Sink): Promise<void> {
+  let last = await sendLines(history, afterSeq, sink);
+  while (last !== undefined) {
+    const lines = await next(client, () => feed.ended, sink.signal);
+    if (lines === undefined) return;
+    last = await sendLines(lines, last, sink);
+  }
+}
+
+/**
+ * Lists a new client and gives its stream.
+ * @param feed - The feed.
+ * @param afterSeq - Lines up to this number are left out.
+ * @returns The stream.
+ * @throws {RefusedError} `busy` before the log is open, or with too many clients.
+ */
+function subscribe(feed: Feed, afterSeq: number): StreamSource {
+  const { directory, clients } = feed;
+  if (directory === undefined || clients.size >= MAX_CLIENTS) throw new RefusedError('busy');
+  const client: Client = { queue: [], chars: 0, dropped: false, wake: undefined };
+  clients.add(client);
+  return async (sink) => {
+    try {
+      await serve(feed, client, readHistory(directory, afterSeq), afterSeq, sink);
+    } finally {
+      clients.delete(client);
+    }
+  };
+}
+
 /**
  * The feed of one run's console.
  * @returns The feed, with no log yet.
  */
 export function createConsoleFeed(): ConsoleFeed {
-  const clients = new Set<Client>();
-  let directory: string | undefined;
-  let ended = false;
-  const wakeAll = (): void => {
-    for (const client of clients) client.wake?.();
-  };
-  const serve = async (client: Client, log: string, afterSeq: number, sink: Sink): Promise<void> => {
-    // Listed before the log is read, so no line falls between the two.
-    let last = await sendLines(readHistory(log, afterSeq), afterSeq, sink);
-    while (last !== undefined) {
-      const lines = await next(client, () => ended, sink.signal);
-      if (lines === undefined) return;
-      last = await sendLines(lines, last, sink);
-    }
-  };
+  const feed: Feed = { clients: new Set(), directory: undefined, ended: false };
   return {
-    open: (log) => {
-      directory = log;
+    open: (directory) => {
+      feed.directory = directory;
     },
     publish: (line) => {
-      for (const client of clients) {
-        if (client.dropped) continue;
-        client.queue.push(line);
-        client.chars += line.text.length;
-        if (client.chars > MAX_QUEUED_CHARS) {
-          client.dropped = true;
-          client.queue = [];
-        }
-      }
-      wakeAll();
+      for (const client of feed.clients) offer(client, line);
+      wakeAll(feed);
     },
     close: () => {
-      ended = true;
-      wakeAll();
+      feed.ended = true;
+      wakeAll(feed);
     },
-    stream: (afterSeq) => {
-      const log = directory;
-      if (log === undefined || clients.size >= MAX_CLIENTS) throw new RefusedError('busy');
-      const client: Client = { queue: [], chars: 0, dropped: false, wake: undefined };
-      clients.add(client);
-      return async (sink) => {
-        try {
-          await serve(client, log, afterSeq, sink);
-        } finally {
-          clients.delete(client);
-        }
-      };
-    },
+    stream: (afterSeq) => subscribe(feed, afterSeq),
   };
 }
