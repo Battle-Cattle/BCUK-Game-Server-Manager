@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Actor, ErrorCode, OperationName, ServerStateReport } from '@gsm/contract';
+import type { ErrorCode, OperationName, ServerStateReport } from '@gsm/contract';
 import { spawnSpec, type OperationRecord, type RunRecord, type StateRecord } from '@gsm/contract/launch';
 import { verifyRun } from '../identity/verify.ts';
 import { RefusedError } from '../ipc/refusal.ts';
