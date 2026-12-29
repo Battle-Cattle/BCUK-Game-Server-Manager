@@ -383,6 +383,8 @@ describe('safety', () => {
   });
 });
 
+/** Exits once told to stop and a `release` file is in its working directory. */
+const HELD = "console.log('ready'); process.stdin.on('data', () => setInterval(() => { if (require('node:fs').existsSync('release')) process.exit(0); }, 20));";
 /** Exits half a second after it is told to stop. */
 const SLOW = "console.log('ready'); process.stdin.on('data', () => setTimeout(() => process.exit(0), 500));";
 
@@ -524,15 +526,14 @@ describe('audit', () => {
   });
 
   it('leaves a restart to its watcher when a start is refused over processes left behind', async () => {
-    const release = join(dir, 'release');
-    await running(`console.log('ready'); process.stdin.on('data', () => setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(release)})) process.exit(0); }, 20));`);
+    await running(HELD);
     const own = identifyOwnProcess(process.pid);
     if (own === undefined) throw new Error('nothing to record');
     const { pid, startTicks, executable } = own;
     const { serverLock, looked } = watchedLock();
     await ask('restart', stopDeps({ serverLock, pollStopMs: 60_000 }));
     await looked;
-    writeFileSync(release, '');
+    writeFileSync(join(install(), 'release'), '');
     await vi.waitFor(async () => { expect(await alive()).toBe(false); });
     const populated: DefinitionStore = {
       ...store,
