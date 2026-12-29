@@ -130,11 +130,13 @@ export const HOLDER_OPERATIONS = {
   },
   /**
    * A line a person typed for the game of the run that `startId` names. It passes the registered input
-   * filter; accepted means written to the game's input, not accepted by the game.
+   * filter; `written` is false while the write is still waiting on a game slow to
+   * read: the line is queued, and whether it will reach the game is not yet known. Neither says the game
+   * accepted it.
    */
   input: {
     request: Type.Object({ ...request, startId: Uuid, text: Type.String({ minLength: 1, maxLength: 1024, pattern: '^[^\\0\\r\\n]*$' }) }, strict),
-    response: Type.Object({ accepted: Type.Literal(true) }, strict),
+    response: Type.Object({ accepted: Type.Literal(true), written: Type.Boolean() }, strict),
   },
 } as const;
 

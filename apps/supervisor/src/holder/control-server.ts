@@ -81,8 +81,8 @@ async function answer(request: IncomingMessage, control: RunControl): Promise<{ 
   // The guard cannot narrow by the operation's name, but each is checked against its own schema.
   if (operation === 'console') return { stream: control.console(body) };
   if (operation === 'shutdown') return { body: { accepted: true, ...(await control.shutdown()) } };
-  if (operation === 'input') await control.input(body as HolderRequest<'input'>);
-  else await control.stop(body as HolderRequest<'stop'>);
+  if (operation === 'input') return { body: { accepted: true, ...(await control.input(body as HolderRequest<'input'>)) } };
+  await control.stop(body as HolderRequest<'stop'>);
   return { body: { accepted: true } };
 }
 

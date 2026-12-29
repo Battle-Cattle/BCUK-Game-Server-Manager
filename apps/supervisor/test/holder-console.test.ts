@@ -126,11 +126,11 @@ describe('console input', () => {
     await expect(consoleInput(stuck, [])('a')).resolves.toBe('busy');
   });
 
-  it('says when a write fails, and takes one still waiting as sent', async () => {
+  it('says when a write fails, and when it is still waiting', async () => {
     const broken = new Writable({ write: (_chunk, _encoding, done) => { done(new Error('EPIPE')); } });
     broken.on('error', () => undefined);
     await expect(consoleInput(broken, [])('a')).resolves.toBe('closed');
-    await expect(consoleInput(new Writable({ write: () => undefined }), [])('a')).resolves.toBe('sent');
+    await expect(consoleInput(new Writable({ write: () => undefined }), [])('a')).resolves.toBe('pending');
   });
 });
 

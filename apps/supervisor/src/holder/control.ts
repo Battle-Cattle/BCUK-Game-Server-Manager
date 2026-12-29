@@ -50,12 +50,12 @@ export interface RunControl {
    */
   console(request: HolderRequest<'console'>): StreamSource;
   /**
-   * A line for the game's input, through the registered filter.
+   * A line for the game's input, through the registered filter. `written` is false while the write waits.
    * @param request - A request that matches the contract.
    * @throws {RefusedError} `refused` by the filter, `busy` when the game is not reading, `conflict` for
    *   another start or when there is no game to take it.
    */
-  input(request: HolderRequest<'input'>): Promise<void>;
+  input(request: HolderRequest<'input'>): Promise<{ written: boolean }>;
   /** @returns True once systemd has asked for a stop. */
   stopRequested(): boolean;
 }
@@ -74,7 +74,7 @@ export interface RunSubject {
 }
 
 /** The code each way a line was not typed is answered with. */
-const NOT_SENT = { refused: 'refused', closed: 'conflict', busy: 'busy' } as const satisfies Record<Exclude<Sent, 'sent'>, string>;
+const NOT_SENT = { refused: 'refused', closed: 'conflict', busy: 'busy' } as const satisfies Record<Exclude<Sent, 'sent' | 'pending'>, string>;
 
 /**
  * The game as it is now.
@@ -143,7 +143,8 @@ export function createRunControl(subject: RunSubject): RunControl {
     input: async (request) => {
       if (request.startId !== startId || !running(game?.child)) throw new RefusedError('conflict');
       const sent = await consoleInput(game.child.stdin, subject.refuseInput)(request.text);
-      if (sent !== 'sent') throw new RefusedError(NOT_SENT[sent]);
+      if (sent !== 'sent' && sent !== 'pending') throw new RefusedError(NOT_SENT[sent]);
+      return { written: sent === 'sent' };
     },
   };
 }

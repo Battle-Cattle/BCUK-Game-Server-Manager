@@ -471,7 +471,7 @@ describe('the holder socket', () => {
     for (const text of ['save-and-quit', 'SAVE-AND-QUIT ', 'say\u0007']) expect(await say(text)).toEqual({ kind: 'refused', code: 'refused' });
     expect(await say('say hello', OTHER)).toEqual({ kind: 'refused', code: 'conflict' });
     expect(await say('two\nlines')).toEqual({ kind: 'refused', code: 'bad-request' });
-    expect(await say('say hello')).toEqual({ kind: 'ok', body: { accepted: true } });
+    expect(await say('say hello')).toEqual({ kind: 'ok', body: { accepted: true, written: true } });
     await vi.waitFor(() => { expect(got()).toEqual(['say hello']); });
   });
 

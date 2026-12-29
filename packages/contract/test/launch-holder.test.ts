@@ -68,7 +68,7 @@ describe('the holder socket protocol', () => {
     stop: { accepted: true },
     shutdown: { accepted: true },
     console: { seq: 0, at, text: 'Done' },
-    input: { accepted: true },
+    input: { accepted: true, written: false },
   };
   const names = ['attest', 'stop', 'shutdown', 'console', 'input'] as const;
 
