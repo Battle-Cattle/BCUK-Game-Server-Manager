@@ -71,12 +71,21 @@ export function nothingLeft(evidence: Evidence): boolean {
  * @param op - Its stop.
  */
 async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord): Promise<void> {
-  // A `stale` mark, from a retry that could not verify the run, stays.
   if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !stopPastDeadline(record)) return;
   const change: NonNullable<Verdict['change']> = { ...marked(record, 'stopping', 'the stop timed out'), op: { ...op, phase: 'timed-out' } };
-  await save(deps.store, record, change);
-  const kind = op.kind === 'restart' ? 'restart' : 'stop';
-  audit(deps, kind, { serverId: record.serverId, actor: op.actor }, { outcome: 'failure', timedOut: true });
+  const line = (): void => {
+    const kind = op.kind === 'restart' ? 'restart' : 'stop';
+    audit(deps, kind, { serverId: record.serverId, actor: op.actor }, { outcome: 'failure', timedOut: true });
+  };
+  try {
+    await save(deps.store, record, change);
+  } catch (error) {
+    // In place although the write failed, so no later look would write the line.
+    const now = await deps.store.read(record.serverId);
+    if (now?.op?.attemptId === op.attemptId && now.op.phase === 'timed-out') line();
+    throw error;
+  }
+  line();
 }
 
 /** What one look at a stop leaves to do. */
@@ -95,6 +104,11 @@ async function startAgain(deps: StopDeps, record: StateRecord, op: OperationReco
     return { start: await prepare(deps, request, op.attemptId), request };
   } catch (error) {
     if (!(error instanceof RefusedError)) throw error;
+    // Left-over processes marked it `stale`: that mark, the run and the operation stay for reconciliation.
+    if ((await deps.store.read(record.serverId))?.lifecycle === 'stale') {
+      audit(deps, 'restart', request, { outcome: 'failure' });
+      return 'done';
+    }
     await save(deps.store, record, { lifecycle: 'failed', desired: 'running', detail: 'the server was stopped but could not be started again' });
     audit(deps, 'restart', request, { outcome: 'failure' });
     return 'done';
@@ -107,12 +121,13 @@ async function startAgain(deps: StopDeps, record: StateRecord, op: OperationReco
  * @param deps - What stopping works with.
  * @param serverId - The server.
  * @param attemptId - The stop being watched.
- * @returns What is left to do; `done` also when the record has moved on to another operation.
+ * @returns What is left to do; `done` also when the record has moved on to another operation, or is `stale`,
+ *   which is not touched until it is reconciled.
  */
 async function look(deps: StopDeps, serverId: string, attemptId: string): Promise<Looked> {
   const record = await deps.store.read(serverId);
   const op = record?.op;
-  if (record === undefined || op?.attemptId !== attemptId) return 'done';
+  if (record === undefined || op?.attemptId !== attemptId || record.lifecycle === 'stale') return 'done';
   if (!nothingLeft(await evidenceOf(deps, record))) {
     await overdue(deps, record, op);
     return stopPastDeadline(record) ? 'overdue' : 'waiting';

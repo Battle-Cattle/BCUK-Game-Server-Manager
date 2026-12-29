@@ -12,7 +12,7 @@ import { holderSocketPath } from '../holder/socket-path.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf } from './evidence.ts';
 import { reportOf, stopPastDeadline } from './report.ts';
-import { marked, save, type Attempt } from './settle.ts';
+import { marked, save, type Attempt, type Verdict } from './settle.ts';
 import { launch, prepare } from './start.ts';
 import { audit, follow, nothingLeft, saveStopped, type Kind, type StopBody, type StopDeps } from './stop-watch.ts';
 
@@ -93,7 +93,7 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
     prevDesired: record.desired,
     applyUpdate: false,
   };
-  await save(deps.store, record, { lifecycle: 'stopping', desired: kind === 'restart' ? 'running' : 'stopped', run, op });
+  await writeStop(deps, record, { lifecycle: 'stopping', desired: kind === 'restart' ? 'running' : 'stopped', run, op });
   const path = holderSocketPath(deps.consoleDir, serverId);
   const answer = await askHolder(path, 'stop', { startId: run.startId, attemptId: op.attemptId, actor }, STOP_MS);
   if (answer.kind === 'ok') {
@@ -106,6 +106,25 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
     throw new RefusedError(refusalOf(answer));
   }
   return op.attemptId;
+}
+
+/**
+ * Writes the stop before it is sent. A write that fails may still be in place, which would leave a stop
+ * nobody sent, so the record is put back.
+ * @param deps - What stopping works with.
+ * @param before - The record as it was.
+ * @param change - The stop.
+ * @throws {Error} The write's own failure.
+ */
+async function writeStop(deps: StopDeps, before: StateRecord, change: NonNullable<Verdict['change']>): Promise<void> {
+  try {
+    await save(deps.store, before, change);
+  } catch (error) {
+    await restore(deps, before).catch((restoring: unknown) => {
+      deps.log.error({ serverId: before.serverId, err: restoring }, 'a stop that was not sent cannot be taken off the record');
+    });
+    throw error;
+  }
 }
 
 /**
@@ -125,13 +144,16 @@ async function restore(deps: StopDeps, before: StateRecord): Promise<void> {
 }
 
 /**
- * Refuses a stop of a server that another operation holds, or that is not to be touched.
- * @param record - The record, with something of the server still there.
- * @throws {RefusedError} `conflict` for a stop still within its deadline, a `stale` server or no recorded run.
+ * Refuses a stop of a server that another operation holds, or that is not to be touched, whatever is left
+ * of it: a `stale` server waits for reconciliation, and a stop within its deadline is not replaced. A start,
+ * or a forced termination, is another operation's to finish: its unit may not even be running yet.
+ * @param record - The record.
+ * @throws {RefusedError} `conflict`.
  */
-function requireStoppable(record: StateRecord): void {
-  const busy = record.op !== undefined && !stopPastDeadline(record);
-  if (busy || record.lifecycle === 'stale' || record.run === undefined) throw new RefusedError('conflict');
+function requireFree(record: StateRecord): void {
+  const { op, lifecycle } = record;
+  const busy = op !== undefined && !stopPastDeadline(record);
+  if (busy || lifecycle === 'stale' || (op !== undefined && op.kind !== 'stop' && op.kind !== 'restart')) throw new RefusedError('conflict');
 }
 
 /**
@@ -157,19 +179,18 @@ async function alreadyStopped(deps: StopDeps, kind: Kind, request: StopBody, rec
  * @param request - The request.
  * @returns What there is left to do.
  * @throws {RefusedError} `unknown-server`; `refused` for a server with no graceful stop; `busy` while its
- *   unit cannot be read; `conflict` as {@link requireStoppable} and {@link send}.
+ *   unit cannot be read; `conflict` as {@link requireFree}, {@link send}, and for something left with no recorded run.
  */
 async function begin(deps: StopDeps, kind: Kind, request: StopBody): Promise<Begun> {
   const { serverId } = request;
   const record = await stored(deps.log, serverId, () => deps.store.read(serverId));
   if (record === undefined) throw new RefusedError('unknown-server');
   if (record.registration.definition.stop.kind === 'none') throw new RefusedError('refused');
-  // A start, or a forced termination, is another operation's to finish: its unit may not even be running yet.
-  if (record.op !== undefined && record.op.kind !== 'stop' && record.op.kind !== 'restart') throw new RefusedError('conflict');
+  requireFree(record);
   const evidence = await evidenceOf(deps, record);
   if (evidence.unit === undefined) throw new RefusedError('busy');
   if (nothingLeft(evidence)) return alreadyStopped(deps, kind, request, record);
-  requireStoppable(record);
+  if (record.run === undefined) throw new RefusedError('conflict');
   return { watch: await send(deps, kind, request, record) };
 }
 

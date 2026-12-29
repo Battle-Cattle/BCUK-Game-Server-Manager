@@ -4,11 +4,13 @@ import { join } from 'node:path';
 import type { ServerStateReport, StopStrategy } from '@gsm/contract';
 import type { StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
 import type { StopDeps } from '../src/lifecycle/stop-watch.ts';
 import { createToolRegistry } from '../src/jobs/registry.ts';
 import { registrationHandlers } from '../src/registration/handlers.ts';
+import type { DefinitionStore } from '../src/store/definitions.ts';
 import { createSecretStore } from '../src/store/secrets.ts';
 import {
   actor,
@@ -214,6 +216,111 @@ describe('gracefulStop', () => {
     ]);
     expect(stopping.status).toBe('fulfilled');
     expect(registering).toMatchObject({ status: 'rejected', reason: refused('conflict') });
+  });
+});
+
+describe('safety', () => {
+  it('holds the server\'s lock until the holder has answered', async () => {
+    await running(OBEDIENT);
+    const consoleDir = join(dir, 'slow');
+    mkdirSync(consoleDir);
+    const asked = Promise.withResolvers<undefined>();
+    let answer = (): void => undefined;
+    const slow = createServer((_request, response) => {
+      answer = () => response.writeHead(200).end(JSON.stringify({ accepted: true }));
+      asked.resolve(undefined);
+    });
+    await new Promise<void>((resolve) => slow.listen(join(consoleDir, 'alpha.sock'), resolve));
+    try {
+      const deps = stopDeps({ consoleDir });
+      const stopping = ask('gracefulStop', deps);
+      await asked.promise;
+      let entered = false;
+      const next = deps.serverLock('alpha', () => Promise.resolve((entered = true)));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(entered).toBe(false);
+      answer();
+      await Promise.all([stopping, next]);
+      expect(entered).toBe(true);
+    } finally {
+      slow.close();
+    }
+  });
+
+  it('refuses a stale server, and a stop within its deadline, even with nothing left', async () => {
+    await register({ stop: command() });
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'stale', desired: 'running' });
+    await expect(ask('gracefulStop')).rejects.toMatchObject(refused('conflict'));
+    await expect(ask('restart')).rejects.toMatchObject(refused('conflict'));
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const op = { kind: 'restart' as const, attemptId: OTHER, actor, requestedAt: later, deadline: later, phase: 'requested', prevDesired: 'running' as const, applyUpdate: false };
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'stopping', desired: 'running', op });
+    await expect(ask('gracefulStop')).rejects.toMatchObject(refused('conflict'));
+    expect((await stored()).op?.kind).toBe('restart');
+    expect(fake.launches(UNIT)).toBe(0);
+  });
+
+  it('leaves a server that a retry marked stale alone once its game has ended', async () => {
+    await running(DEAF, command(200));
+    await ask('restart');
+    await vi.waitFor(async () => { expect((await stored()).op?.phase).toBe('timed-out'); }, { timeout: 5000 });
+    const { sources } = depsOf();
+    await expect(ask('gracefulStop', stopDeps({ sources: { ...sources, attest: () => Promise.resolve(undefined) } }))).rejects.toMatchObject(refused('conflict'));
+    await fake.kill(UNIT);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await stored()).toMatchObject({ lifecycle: 'stale', op: { kind: 'restart' } });
+    expect(fake.launches(UNIT)).toBe(1);
+  });
+
+  it('keeps the stale mark of a start half that finds processes left', async () => {
+    await running(OBEDIENT);
+    const own = identifyOwnProcess(process.pid);
+    if (own === undefined) throw new Error('nothing to record');
+    const { pid, startTicks, executable } = own;
+    // The unit is seen ended and empty by the stop, and then populated by the start's own check.
+    let looks = 0;
+    const flaky: DefinitionStore = {
+      ...store,
+      read: async (serverId) => {
+        const found = await store.read(serverId);
+        if (found?.op?.kind !== 'restart' || found.run === undefined || (await alive()) || ++looks < 2) return found;
+        return { ...found, run: { ...found.run, game: { pid, startTicks, executable } } };
+      },
+    };
+    await ask('restart', stopDeps({ store: flaky }));
+    await settled('stale');
+    expect(await stored()).toMatchObject({ op: { kind: 'restart' } });
+    expect(fake.launches(UNIT)).toBe(1);
+  });
+
+  it('takes a stop off the record when its write fails although it is in place', async () => {
+    await running(OBEDIENT);
+    const failing: DefinitionStore = {
+      ...store,
+      setProcessState: async (...call) => {
+        const saved = await store.setProcessState(...call);
+        if (call[2].lifecycle === 'stopping') throw new Error('EIO');
+        return saved;
+      },
+    };
+    await expect(ask('gracefulStop', stopDeps({ store: failing }))).rejects.toThrow('EIO');
+    expect(await stored()).toMatchObject({ lifecycle: 'running' });
+    expect(await stored()).not.toHaveProperty('op');
+    expect(await alive()).toBe(true);
+  });
+
+  it('audits a timeout whose write fails although it is in place', async () => {
+    await running(DEAF, command(200));
+    const failing: DefinitionStore = {
+      ...store,
+      setProcessState: async (...call) => {
+        const saved = await store.setProcessState(...call);
+        if (call[2].op?.phase === 'timed-out') throw new Error('EIO');
+        return saved;
+      },
+    };
+    await ask('gracefulStop', stopDeps({ store: failing }));
+    await vi.waitFor(() => { expect(audited('server.stop')).toMatchObject([{ outcome: 'success' }, { details: { timedOut: true } }]); }, { timeout: 5000 });
   });
 });
 
