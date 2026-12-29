@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eventNumbers } from '../src/lifecycle/epoch.ts';
 import type { Sink, StreamSource } from '../src/ipc/stream.ts';
+import { isRegistered } from '../src/lifecycle/handlers.ts';
+import { StoreError, type DefinitionStore } from '../src/store/definitions.ts';
 import { eventHandlers, type EventDeps } from '../src/lifecycle/events.ts';
 import * as files from '../src/store/files.ts';
 import type * as Files from '../src/store/files.ts';
@@ -160,6 +162,16 @@ describe('a registration that replaces another between two looks', () => {
     expect(items[2]?.at).toBe(SINCE);
     const later = await follow(events, { afterSeq: items[0]?.seq });
     await vi.waitFor(() => { expect(later.map((item) => item.seq)).toEqual([items[2]?.seq]); });
+  });
+});
+
+describe('whether an ID is registered', () => {
+  const store = (read: () => Promise<unknown>): DefinitionStore => ({ read }) as unknown as DefinitionStore;
+
+  it('counts a record that cannot be read, and passes another failure on', async () => {
+    expect(await isRegistered(store(() => Promise.resolve(undefined)), 'alpha')).toBe(false);
+    expect(await isRegistered(store(() => Promise.reject(new StoreError('corrupt'))), 'alpha')).toBe(true);
+    await expect(isRegistered(store(() => Promise.reject(new Error('EIO'))), 'alpha')).rejects.toThrow('EIO');
   });
 });
 

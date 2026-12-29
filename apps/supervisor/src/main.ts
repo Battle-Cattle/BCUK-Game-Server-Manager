@@ -12,13 +12,13 @@ import { jobHandlers } from './jobs/handlers.ts';
 import { eventNumbers, type EventNumbers } from './lifecycle/epoch.ts';
 import { forceKillHandlers } from './lifecycle/force-kill.ts';
 import { eventHandlers } from './lifecycle/events.ts';
-import { listStates, stateHandlers, type StateDeps } from './lifecycle/handlers.ts';
+import { listStates, stateHandlers, type StateDeps, isRegistered } from './lifecycle/handlers.ts';
 import { startHandlers } from './lifecycle/start.ts';
 import { stopHandlers } from './lifecycle/stop.ts';
 import { createToolRegistry } from './jobs/registry.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createKeyedLock } from './registration/lock.ts';
-import { createDefinitionStore, StoreError, type DefinitionStore } from './store/definitions.ts';
+import { createDefinitionStore } from './store/definitions.ts';
 import { createSecretStore } from './store/secrets.ts';
 import { createSystemctlClient } from './systemd/client.ts';
 
@@ -38,21 +38,6 @@ function stopped(signal: AbortSignal): Promise<void> {
     if (signal.aborted) resolve();
     else signal.addEventListener('abort', () => { resolve(); }, { once: true });
   });
-}
-
-/**
- * Whether an ID is registered. A record that cannot be read is one: its state is reported as `unknown`.
- * @param store - The definitions.
- * @param serverId - The server.
- * @returns False when there is no record.
- */
-async function isRegistered(store: DefinitionStore, serverId: string): Promise<boolean> {
-  try {
-    return (await store.read(serverId)) !== undefined;
-  } catch (error) {
-    if (error instanceof StoreError) return true;
-    throw error;
-  }
 }
 
 /**

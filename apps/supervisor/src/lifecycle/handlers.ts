@@ -24,6 +24,21 @@ export interface StateDeps extends EvidenceDeps {
 }
 
 /**
+ * Whether an ID is registered. A record that cannot be read is one: its state is reported as `unknown`.
+ * @param store - The definitions.
+ * @param serverId - The server.
+ * @returns False when there is no record.
+ */
+export async function isRegistered(store: DefinitionStore, serverId: string): Promise<boolean> {
+  try {
+    return (await store.read(serverId)) !== undefined;
+  } catch (error) {
+    if (error instanceof StoreError) return true;
+    throw error;
+  }
+}
+
+/**
  * The report of a server that a listing ran out of time for.
  * @param serverId - The server.
  * @returns The report.
