@@ -109,21 +109,19 @@ function keepFile(files: Opened[], file: Opened, afterSeq: number): boolean {
 }
 
 /**
- * Opens the files that may hold lines after a number, the newest first, so that a rotation meanwhile
- * shows a file twice rather than not at all. A rotation moves one file at a time, so one missing name is
- * passed over and only two in a row end the search.
- * @param directory - The server's log directory.
+ * Opens the files of a held directory that may hold lines after a number, the newest first, so that a
+ * rotation meanwhile shows a file twice rather than not at all. A rotation moves one file at a time, so one
+ * missing name is passed over and only two in a row end the search.
+ * @param directory - A path to the server's log directory that keeps naming it.
  * @param afterSeq - Lines up to this number are not wanted.
  * @returns The files, newest first.
  */
-function openFiles(directory: string, afterSeq: number): Opened[] {
-  const held = openDirectory(directory);
-  if (held === undefined) return [];
+function scan(directory: string, afterSeq: number): Opened[] {
   const files: Opened[] = [];
   let missing = 0;
   try {
     for (let index = 0; index < MAX_FILES && missing < 2; index += 1) {
-      const file = openFile(join(`/proc/self/fd/${String(held)}`, index === 0 ? 'console.log' : `console.${String(index)}.log`));
+      const file = openFile(join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`));
       missing = file === 'absent' ? missing + 1 : 0;
       if (file === 'absent' || file === undefined) continue;
       if (!keepFile(files, file, afterSeq)) break;
@@ -131,10 +129,24 @@ function openFiles(directory: string, afterSeq: number): Opened[] {
   } catch (error) {
     for (const file of files) closeSync(file.fd);
     throw error;
+  }
+  return files;
+}
+
+/**
+ * Opens the files of a server's log that may hold lines after a number.
+ * @param directory - The server's log directory.
+ * @param afterSeq - Lines up to this number are not wanted.
+ * @returns The files, newest first; none when there is no such directory.
+ */
+function openFiles(directory: string, afterSeq: number): Opened[] {
+  const held = openDirectory(directory);
+  if (held === undefined) return [];
+  try {
+    return scan(`/proc/self/fd/${String(held)}`, afterSeq);
   } finally {
     closeSync(held);
   }
-  return files;
 }
 
 /**
