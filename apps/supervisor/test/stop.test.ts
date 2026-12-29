@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -386,6 +386,31 @@ describe('safety', () => {
 /** Exits half a second after it is told to stop. */
 const SLOW = "console.log('ready'); process.stdin.on('data', () => setTimeout(() => process.exit(0), 500));";
 
+/**
+ * A server lock around the watcher's first look.
+ * @param before - Run ahead of that look, with the lock held.
+ * @returns The lock, and a promise of the look being over.
+ */
+function watchedLock(before: () => Promise<unknown> = () => Promise.resolve()): { serverLock: StopDeps['serverLock']; looked: Promise<void> } {
+  const lock = depsOf().serverLock;
+  let held = 0;
+  let over = (): void => undefined;
+  const looked = new Promise<void>((resolve) => {
+    over = resolve;
+  });
+  // The first use is the request's own.
+  const serverLock: StopDeps['serverLock'] = (serverId, task) => {
+    const use = ++held;
+    return lock(serverId, async () => {
+      if (use === 2) await before();
+      const result = await task();
+      if (use === 2) over();
+      return result;
+    });
+  };
+  return { serverLock, looked };
+}
+
 const timeouts = (kind: 'stop' | 'restart'): unknown[] => audited(`server.${kind}`).filter((event) => JSON.stringify(event).includes('"timedOut":true'));
 
 const failingAfter = (lifecycle: string): DefinitionStore => ({
@@ -472,12 +497,42 @@ describe('audit', () => {
     });
   });
 
-  it('leaves a restart to its watcher when a start is refused over processes left behind', async () => {
+  it('records a restart taken off the record before its watcher first looks', async () => {
+    await running(DEAF);
+    const { serverLock } = watchedLock(() => store.setProcessState('alpha', REGISTRATION, { lifecycle: 'stopped', desired: 'stopped' }));
+    await ask('restart', stopDeps({ serverLock }));
+    await vi.waitFor(() => { expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]); });
+  });
+
+  it('stores a refused start half at a later look, and records it once', async () => {
     await running(SLOW);
+    let failed = false;
+    const once: DefinitionStore = {
+      ...store,
+      setProcessState: async (...call) => {
+        if (call[2].lifecycle === 'failed' && !failed) {
+          failed = true;
+          throw new Error('EIO');
+        }
+        return store.setProcessState(...call);
+      },
+    };
+    await ask('restart', stopDeps({ store: once }));
+    breakInstall();
+    await settled('failed');
+    expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]);
+  });
+
+  it('leaves a restart to its watcher when a start is refused over processes left behind', async () => {
+    const release = join(dir, 'release');
+    await running(`console.log('ready'); process.stdin.on('data', () => setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(release)})) process.exit(0); }, 20));`);
     const own = identifyOwnProcess(process.pid);
     if (own === undefined) throw new Error('nothing to record');
     const { pid, startTicks, executable } = own;
-    await ask('restart', stopDeps({ pollStopMs: 60_000 }));
+    const { serverLock, looked } = watchedLock();
+    await ask('restart', stopDeps({ serverLock, pollStopMs: 60_000 }));
+    await looked;
+    writeFileSync(release, '');
     await vi.waitFor(async () => { expect(await alive()).toBe(false); });
     const populated: DefinitionStore = {
       ...store,

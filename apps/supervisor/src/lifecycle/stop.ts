@@ -241,7 +241,7 @@ async function stopOrRestart(deps: StopDeps, kind: Kind, request: StopBody): Pro
   const begun = await deps.serverLock(serverId, () => begin(deps, kind, request));
   if ('start' in begun) return launchAgain(deps, request, begun.start);
   if ('watch' in begun) {
-    const following = follow(deps, serverId, begun.watch).catch((error: unknown) => {
+    const following = follow(deps, serverId, begun.watch, kind === 'restart' ? request : undefined).catch((error: unknown) => {
       deps.log.error({ serverId, err: error }, 'a stop could not be followed to its end');
     });
     const timer = new AbortController();

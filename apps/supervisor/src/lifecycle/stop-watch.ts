@@ -63,6 +63,17 @@ interface Watch {
   readonly attemptId: string;
   /** The restart being watched, until its outcome is recorded. */
   restart?: StopBody | undefined;
+  /** The start half was refused and recorded as that; only the state is left to store. */
+  refused?: boolean;
+}
+
+/**
+ * The state of a restart whose start half was refused.
+ * @param deps - What stopping works with.
+ * @param record - The record, read under the lock still held.
+ */
+async function saveRefused(deps: StopDeps, record: StateRecord): Promise<void> {
+  await save(deps.store, record, { lifecycle: 'failed', desired: 'running', detail: 'the server was stopped but could not be started again' });
 }
 
 /**
@@ -82,11 +93,11 @@ async function startAgain(deps: StopDeps, record: StateRecord, op: OperationReco
     if (!(error instanceof RefusedError)) throw error;
     audit(deps, 'restart', request, { outcome: 'failure' });
     watch.restart = undefined;
+    // Kept, so that a look after a failed read or write stores the refusal without starting again.
+    watch.refused = true;
     // Left-over processes marked it `stale`: that mark, the run and the operation stay for reconciliation.
     // A read that fails is not guessed at: nothing is saved, and the next look reads again.
-    if ((await deps.store.read(record.serverId))?.lifecycle !== 'stale') {
-      await save(deps.store, record, { lifecycle: 'failed', desired: 'running', detail: 'the server was stopped but could not be started again' });
-    }
+    if ((await deps.store.read(record.serverId))?.lifecycle !== 'stale') await saveRefused(deps, record);
     return 'done';
   }
 }
@@ -107,7 +118,10 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
     if (watch.restart !== undefined) audit(deps, 'restart', watch.restart, { outcome: 'failure' });
     return 'done';
   }
-  if (op.kind === 'restart') watch.restart = { serverId, actor: op.actor };
+  if (watch.refused === true) {
+    await saveRefused(deps, record);
+    return 'done';
+  }
   const evidence = await evidenceOf(deps, record);
   auditTimeout(deps, record, evidence);
   if (!nothingLeft(evidence)) {
@@ -125,9 +139,11 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
  * @param deps - What stopping works with.
  * @param serverId - The server.
  * @param attemptId - The stop.
+ * @param restart - The request, when it is a restart: known before the first look, which another operation
+ *   may get ahead of.
  */
-export async function follow(deps: StopDeps, serverId: string, attemptId: string): Promise<void> {
-  const watch: Watch = { attemptId };
+export async function follow(deps: StopDeps, serverId: string, attemptId: string, restart?: StopBody): Promise<void> {
+  const watch: Watch = { attemptId, restart };
   while (deps.signal?.aborted !== true) {
     let looked: Looked = 'waiting';
     try {
