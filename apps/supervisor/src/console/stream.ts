@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { OperationName } from '@gsm/contract';
-import type { HolderLine } from '@gsm/contract/launch';
+import type { Caps, HolderLine } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { logDirectory, readHistory } from '../holder/history.ts';
 import { holderSocketPath } from '../holder/socket-path.ts';
@@ -22,6 +22,8 @@ export interface ConsoleDeps {
   /** Where the holders' sockets are. */
   readonly consoleDir: string;
   readonly log: Logger;
+  /** The policy's caps of a log, which bound what is read of one whatever the game's user has put there. */
+  readonly caps: Pick<Caps, 'logFiles' | 'logFileBytes'>;
   /** Only tests shorten it. */
   readonly pollConsoleMs?: number;
 }
@@ -69,8 +71,8 @@ async function forward(deps: ConsoleDeps, following: Following, lines: Iterable<
 }
 
 /**
- * Looks now and then whether the registration is still there while a holder is read, which may send
- * nothing for as long as the game says nothing, or for ever.
+ * Looks now and then whether the registration is still there while a source is read: a holder may send
+ * nothing for as long as the game says nothing, or for ever, and a log may hold nothing wanted.
  * @param deps - What streaming works with.
  * @param following - The stream.
  * @param done - Aborts when the reading is over.
@@ -101,13 +103,20 @@ async function watch(deps: ConsoleDeps, following: Following, done: AbortSignal,
 async function pass(deps: ConsoleDeps, following: Following): Promise<boolean> {
   const { serverId, sink } = following;
   const gone = new AbortController();
-  const holder = await openHolderConsole(holderSocketPath(deps.consoleDir, serverId), following.last, AbortSignal.any([sink.signal, gone.signal]));
+  const signal = AbortSignal.any([sink.signal, gone.signal]);
+  const holder = await openHolderConsole(holderSocketPath(deps.consoleDir, serverId), following.last, signal);
   if (holder === undefined) return true;
-  if (holder === 'gone') return forward(deps, following, readHistory(logDirectory(deps.gameStateDir, serverId), following.last));
+  // Looked at again before the first line: another registration may have taken the ID since the last look.
+  following.checked = -Infinity;
+  const { logFiles, logFileBytes } = deps.caps;
+  const lines = holder === 'gone'
+    // One more than are kept, for the name a rotation may leave free.
+    ? readHistory(logDirectory(deps.gameStateDir, serverId), following.last, { files: logFiles + 1, fileBytes: logFileBytes, signal })
+    : holderLines(holder);
   const done = new AbortController();
   const watching = watch(deps, following, done.signal, gone);
   try {
-    return await forward(deps, following, holderLines(holder));
+    return await forward(deps, following, lines);
   } finally {
     done.abort();
     await watching;

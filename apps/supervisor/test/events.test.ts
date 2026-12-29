@@ -36,9 +36,12 @@ afterEach(() => {
   for (const leave of leaving.splice(0)) leave();
 });
 
+const listed = (registrationId?: string): ReturnType<EventDeps['states']> =>
+  Promise.resolve(reports.map((each) => ({ report: each, ...(registrationId === undefined ? {} : { registrationId }) })));
+
 let starts = 0;
 const handlers = (change: Partial<EventDeps> = {}): ReturnType<typeof eventHandlers> =>
-  eventHandlers({ numbers: { first: (starts += 1) * 2 ** 32, resumable: true }, states: () => Promise.resolve(reports), registrations: () => Promise.resolve(new Map()), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
+  eventHandlers({ numbers: { first: (starts += 1) * 2 ** 32, resumable: true }, states: () => listed(), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
 
 /**
  * Follows a stream, keeping what it is sent.
@@ -131,7 +134,7 @@ describe('streamEvents', () => {
   it('forgets a removed server and goes on after the states cannot be read', async () => {
     reports = [report('alpha', 'running')];
     let failing = true;
-    const events = handlers({ states: () => (failing ? Promise.reject(new Error('EIO')) : Promise.resolve(reports)) });
+    const events = handlers({ states: () => (failing ? Promise.reject(new Error('EIO')) : listed()) });
     const items = await follow(events);
     await vi.waitFor(() => { expect(log.error).toHaveBeenCalled(); });
     failing = false;
@@ -151,7 +154,7 @@ describe('a registration that replaces another between two looks', () => {
   it('takes over none of its changes', async () => {
     reports = [report('alpha', 'running')];
     let registrationId = 'one';
-    const events = handlers({ registrations: () => Promise.resolve(new Map([['alpha', registrationId]])) });
+    const events = handlers({ states: () => listed(registrationId) });
     const items = await follow(events);
     await vi.waitFor(() => { expect(items).toHaveLength(1); });
     reports = [report('alpha', 'stopped')];

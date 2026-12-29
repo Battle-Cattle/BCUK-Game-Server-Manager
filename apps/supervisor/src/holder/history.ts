@@ -12,8 +12,8 @@ import { SAFE, tail } from './log-file.ts';
 const CHUNK_BYTES = 64 * 1024;
 /** Above any whole entry: a longer run without a line break is not one and is not kept. */
 const MAX_ENTRY_BYTES = 64 * 1024;
-/** More files than any policy allows are not looked for. */
-const MAX_FILES = 1000;
+/** The most files any policy allows, and a gap that a rotation leaves. */
+const MAX_FILES = 101;
 /** Linux `O_PATH`, which Node does not export. Such a handle needs only search permission on the way. */
 const O_PATH = 0o10000000;
 /** A directory and nothing else: a link is not followed, and so is not a directory. */
@@ -23,6 +23,16 @@ const DIRECTORY = O_PATH | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 interface Opened {
   readonly fd: number;
   readonly size: number;
+}
+
+/** How much of a log is read, and for how long. */
+export interface HistoryLimits {
+  /** The most files opened. */
+  readonly files?: number;
+  /** The most read of one file, from its end. */
+  readonly fileBytes?: number;
+  /** Aborts the reading, which then closes the files. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -114,13 +124,14 @@ function keepFile(files: Opened[], file: Opened, afterSeq: number): boolean {
  * missing name is passed over and only two in a row end the search.
  * @param directory - A path to the server's log directory that keeps naming it.
  * @param afterSeq - Lines up to this number are not wanted.
+ * @param most - How many names are looked at.
  * @returns The files, newest first.
  */
-function scan(directory: string, afterSeq: number): Opened[] {
+function scan(directory: string, afterSeq: number, most: number): Opened[] {
   const files: Opened[] = [];
   let missing = 0;
   try {
-    for (let index = 0; index < MAX_FILES && missing < 2; index += 1) {
+    for (let index = 0; index < most && missing < 2; index += 1) {
       const file = openFile(join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`));
       missing = file === 'absent' ? missing + 1 : 0;
       if (file === 'absent' || file === undefined) continue;
@@ -137,13 +148,14 @@ function scan(directory: string, afterSeq: number): Opened[] {
  * Opens the files of a server's log that may hold lines after a number.
  * @param directory - The server's log directory.
  * @param afterSeq - Lines up to this number are not wanted.
+ * @param most - How many names are looked at.
  * @returns The files, newest first; none when there is no such directory.
  */
-function openFiles(directory: string, afterSeq: number): Opened[] {
+function openFiles(directory: string, afterSeq: number, most: number): Opened[] {
   const held = openDirectory(directory);
   if (held === undefined) return [];
   try {
-    return scan(`/proc/self/fd/${String(held)}`, afterSeq);
+    return scan(`/proc/self/fd/${String(held)}`, afterSeq, most);
   } finally {
     closeSync(held);
   }
@@ -153,11 +165,13 @@ function openFiles(directory: string, afterSeq: number): Opened[] {
  * The lines of one open file, as far as it went when it was opened. Other work of the process runs between
  * two chunks: the game writes these files, so how long reading them takes is not ours to say.
  * @param file - The file.
+ * @param limits - How much of it is read, and for how long.
  * @yields Each line's text, without its line break.
  */
-async function* textLines(file: Opened): AsyncGenerator<string> {
+async function* textLines(file: Opened, limits: HistoryLimits): AsyncGenerator<string> {
   let held: Buffer = Buffer.alloc(0);
-  for (let position = 0; position < file.size; ) {
+  // A line cut at the start is no entry, and is passed over as one.
+  for (let position = Math.max(0, file.size - (limits.fileBytes ?? file.size)); position < file.size && limits.signal?.aborted !== true; ) {
     const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, file.size - position));
     const length = readSync(file.fd, chunk, 0, chunk.length, position);
     if (length === 0) break;
@@ -175,11 +189,12 @@ async function* textLines(file: Opened): AsyncGenerator<string> {
 /**
  * The entries of one file, which is closed when they have been read or left.
  * @param file - The file.
+ * @param limits - How much of it is read, and for how long.
  * @yields Each entry.
  */
-async function* entriesOf(file: Opened): AsyncGenerator<HolderLine, void> {
+async function* entriesOf(file: Opened, limits: HistoryLimits): AsyncGenerator<HolderLine, void> {
   try {
-    for await (const text of textLines(file)) {
+    for await (const text of textLines(file, limits)) {
       const line = parseHolderLine(text);
       if (line !== undefined) yield line;
     }
@@ -191,11 +206,12 @@ async function* entriesOf(file: Opened): AsyncGenerator<HolderLine, void> {
 /**
  * The entries of some files, one file after another, closing those not reached too.
  * @param files - The files, newest first.
+ * @param limits - How much is read, and for how long.
  * @yields Each entry, oldest first.
  */
-async function* allEntries(files: Opened[]): AsyncGenerator<HolderLine, void> {
+async function* allEntries(files: Opened[], limits: HistoryLimits): AsyncGenerator<HolderLine, void> {
   try {
-    for (let file = files.pop(); file !== undefined; file = files.pop()) yield* entriesOf(file);
+    for (let file = files.pop(); file !== undefined; file = files.pop()) yield* entriesOf(file, limits);
   } finally {
     for (const file of files.splice(0)) closeSync(file.fd);
   }
@@ -205,11 +221,12 @@ async function* allEntries(files: Opened[]): AsyncGenerator<HolderLine, void> {
  * The entries of some files with rising numbers.
  * @param files - The files, newest first.
  * @param afterSeq - Only later entries are given.
+ * @param limits - How much is read, and for how long.
  * @yields Each entry once, oldest first.
  */
-async function* entries(files: Opened[], afterSeq: number): AsyncGenerator<HolderLine, void> {
+async function* entries(files: Opened[], afterSeq: number, limits: HistoryLimits): AsyncGenerator<HolderLine, void> {
   let seq = afterSeq;
-  for await (const line of allEntries(files)) {
+  for await (const line of allEntries(files, limits)) {
     if (line.seq <= seq) continue;
     seq = line.seq;
     yield line;
@@ -221,8 +238,9 @@ async function* entries(files: Opened[], afterSeq: number): AsyncGenerator<Holde
  * rotated later does not change what is read. The result must be read or returned, which closes them.
  * @param directory - The server's log directory.
  * @param afterSeq - Lines up to this number are left out; -1 for all.
+ * @param limits - How much is read, and for how long.
  * @returns The lines, oldest first; none when there is no log.
  */
-export function readHistory(directory: string, afterSeq: number): AsyncGenerator<HolderLine, void> {
-  return entries(openFiles(directory, afterSeq), afterSeq);
+export function readHistory(directory: string, afterSeq: number, limits: HistoryLimits = {}): AsyncGenerator<HolderLine, void> {
+  return entries(openFiles(directory, afterSeq, limits.files ?? MAX_FILES), afterSeq, limits);
 }

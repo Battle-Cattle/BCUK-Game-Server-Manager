@@ -7,8 +7,8 @@ import { listenOnSocket } from '../ipc/socket.ts';
 import { sendStream, type StreamSource } from '../ipc/stream.ts';
 import type { RunControl } from './control.ts';
 
-/** Above the largest request, an `input` whose every character is escaped. */
-const MAX_BODY_BYTES = 8192;
+/** Above the largest request, an `input` of 1024 characters written as escapes, up to 12 bytes each. */
+const MAX_BODY_BYTES = 16 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_CONNECTIONS = 16;
 /** How long closing waits for an answer still being sent. */

@@ -80,8 +80,11 @@ describe('supervisor startup', () => {
     const first = await new Promise<string>((resolve) => {
       const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: 'Bearer bearer' };
       const sent = request({ socketPath: env.GSM_SOCKET_PATH, path: '/v1/streamEvents', method: 'POST', headers }, (res) => {
-        res.once('data', (chunk: Buffer) => {
-          resolve(chunk.toString('utf8'));
+        let text = '';
+        res.on('data', (chunk: Buffer) => {
+          text += chunk.toString('utf8');
+          if (!text.includes('\n')) return;
+          resolve(text);
           sent.destroy();
         });
       });

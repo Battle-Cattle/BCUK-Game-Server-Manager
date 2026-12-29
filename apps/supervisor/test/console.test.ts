@@ -102,6 +102,23 @@ describe('reading a log back', () => {
     expect(await seqs(0)).toEqual([1, 2]);
   });
 
+  it('reads no more files or bytes than it is allowed, and stops when told to', async () => {
+    write('console.2.log', entries(0));
+    write('console.1.log', entries(1));
+    write('console.log', entries(2, 3));
+    const read = async (limits: Parameters<typeof readHistory>[2]): Promise<number[]> => {
+      const found: number[] = [];
+      for await (const entry of readHistory(logs, -1, limits)) found.push(entry.seq);
+      return found;
+    };
+    expect(await read({ files: 2 })).toEqual([1, 2, 3]);
+    // The end of a file only, and none of the line cut there.
+    expect(await read({ files: 1, fileBytes: entries(3).length + 5 })).toEqual([3]);
+    const gone = new AbortController();
+    gone.abort();
+    expect(await read({ signal: gone.signal })).toEqual([]);
+  });
+
   it('can be left part of the way', async () => {
     write('console.1.log', entries(0, 1));
     write('console.log', entries(2));
@@ -143,7 +160,7 @@ describe('the console feed', () => {
     const source = feed.stream(-1);
     for (let seq = 0; seq <= 9000; seq += 1) feed.publish(line(seq, ''));
     const { sink, items } = collector();
-    await source(sink);
+    await expect(source(sink)).rejects.toMatchObject({ code: 'busy' });
     expect(items).toEqual([]);
   });
 
@@ -180,7 +197,7 @@ describe('the console feed', () => {
     // More than may wait while the first line is still not taken.
     for (let seq = 1; seq <= 300; seq += 1) feed.publish(line(seq, 'x'.repeat(4096)));
     taken?.();
-    await done;
+    await expect(done).rejects.toMatchObject({ code: 'busy' });
     expect(sent).toHaveLength(1);
   });
 });
@@ -238,7 +255,7 @@ describe('a client dropped while it is sent the log', () => {
     await vi.waitFor(() => { expect(sent).toHaveLength(1); });
     for (let seq = 3; seq <= 303; seq += 1) feed.publish(line(seq, 'x'.repeat(4096)));
     taken?.();
-    await done;
+    await expect(done).rejects.toMatchObject({ code: 'busy' });
     expect(sent).toHaveLength(1);
   });
 });
@@ -273,6 +290,7 @@ describe('streamConsole', () => {
     gameStateDir: dir,
     consoleDir: dir,
     log: { error: vi.fn() } as never,
+    caps: { logFiles: 5, logFileBytes: 1024 * 1024 },
     pollConsoleMs: 20,
   });
   const open = (request: object = {}): Promise<StreamSource> => consoleHandlers(deps()).streamConsole?.({ serverId: 'alpha', ...request }) as Promise<StreamSource>;

@@ -145,7 +145,9 @@ function subscribe(feed: Feed, afterSeq: number): StreamSource {
   clients.add(client);
   return async (sink) => {
     try {
-      await serve(feed, client, readHistory(directory, afterSeq), afterSeq, sink);
+      await serve(feed, client, readHistory(directory, afterSeq, { signal: sink.signal }), afterSeq, sink);
+      // Cut off rather than ended, so it is not taken for the end of the game's output.
+      if (client.dropped) throw new RefusedError('busy');
     } finally {
       clients.delete(client);
     }

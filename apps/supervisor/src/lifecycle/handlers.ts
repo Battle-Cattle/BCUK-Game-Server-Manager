@@ -38,13 +38,20 @@ export async function isRegistered(store: DefinitionStore, serverId: string): Pr
   }
 }
 
+/** A server's state, with the registration it was read from. */
+export interface Listed {
+  readonly report: ServerStateReport;
+  /** Absent when the record was not read. */
+  readonly registrationId?: string;
+}
+
 /**
  * The report of a server that a listing ran out of time for.
  * @param serverId - The server.
  * @returns The report.
  */
-function lateReport(serverId: string): ServerStateReport {
-  return unreadableReport(serverId, "the server's state was not read in time");
+function lateReport(serverId: string): Listed {
+  return { report: unreadableReport(serverId, "the server's state was not read in time") };
 }
 
 /**
@@ -54,16 +61,17 @@ function lateReport(serverId: string): ServerStateReport {
  * @param deadline - A listing's, after which nothing is read.
  * @returns The report, or undefined when the server is not registered.
  */
-async function stateOf(deps: StateDeps, serverId: string, deadline?: AbortSignal): Promise<ServerStateReport | undefined> {
+async function stateOf(deps: StateDeps, serverId: string, deadline?: AbortSignal): Promise<Listed | undefined> {
   return deps.serverLock(serverId, async () => {
     // The lock may have come only after the listing had already answered.
     if (deadline?.aborted === true) return lateReport(serverId);
     try {
       const record = await deps.store.read(serverId);
-      return record === undefined ? undefined : reportOf(record, await evidenceOf(deps, record));
+      if (record === undefined) return undefined;
+      return { report: reportOf(record, await evidenceOf(deps, record)), registrationId: record.registrationId };
     } catch (error) {
       deps.log.error({ serverId, problem: error instanceof StoreError ? error.problem : undefined, err: error }, 'the state of a server cannot be read');
-      return unreadableReport(serverId);
+      return { report: unreadableReport(serverId) };
     }
   });
 }
@@ -77,7 +85,7 @@ async function stateOf(deps: StateDeps, serverId: string, deadline?: AbortSignal
  * @param late - Resolves at the same moment.
  * @returns The report, or undefined when the server is not registered.
  */
-function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, late: Promise<void>): Promise<ServerStateReport | undefined> {
+function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, late: Promise<void>): Promise<Listed | undefined> {
   return deadline.aborted ? Promise.resolve(lateReport(serverId)) : Promise.race([stateOf(deps, serverId, deadline), late.then(() => lateReport(serverId))]);
 }
 
@@ -89,30 +97,40 @@ function stateWithin(deps: StateDeps, serverId: string, deadline: AbortSignal, l
  * @throws {RefusedError} `unknown-server`.
  */
 async function getState(deps: StateDeps, serverId: string): Promise<ServerStateReport> {
-  const report = await stateOf(deps, serverId);
-  if (report === undefined) throw new RefusedError('unknown-server');
-  return report;
+  const listed = await stateOf(deps, serverId);
+  if (listed === undefined) throw new RefusedError('unknown-server');
+  return listed.report;
 }
 
 /**
- * `listStates`: every registered server, those whose record cannot be read included.
+ * Every registered server, those whose record cannot be read included, each with the registration its
+ * state was read from.
  * @param deps - What reporting works with.
- * @returns The reports, by server ID.
+ * @returns The servers, by server ID.
  */
-export async function listStates(deps: StateDeps): Promise<{ servers: ServerStateReport[] }> {
+export async function listRegistrations(deps: StateDeps): Promise<Listed[]> {
   const deadline = AbortSignal.timeout(deps.listMs ?? LIST_MS);
   const late = new Promise<void>((resolve) => {
     deadline.addEventListener('abort', () => { resolve(); }, { once: true });
   });
   const { records, unreadable } = await deps.store.list();
   const ids = [...records.map((record) => record.serverId), ...unreadable].sort((a, b) => a.localeCompare(b));
-  const servers: ServerStateReport[] = [];
+  const servers: Listed[] = [];
   for (let next = 0; next < ids.length; next += AT_ONCE) {
     const found = await Promise.all(ids.slice(next, next + AT_ONCE).map((serverId) => stateWithin(deps, serverId, deadline, late)));
     // One removed since the listing is simply gone.
-    servers.push(...found.filter((report) => report !== undefined));
+    servers.push(...found.filter((listed) => listed !== undefined));
   }
-  return { servers };
+  return servers;
+}
+
+/**
+ * `listStates`.
+ * @param deps - What reporting works with.
+ * @returns The reports, by server ID.
+ */
+async function listStates(deps: StateDeps): Promise<{ servers: ServerStateReport[] }> {
+  return { servers: (await listRegistrations(deps)).map((listed) => listed.report) };
 }
 
 /**

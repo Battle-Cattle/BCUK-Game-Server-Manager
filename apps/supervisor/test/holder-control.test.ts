@@ -283,7 +283,9 @@ describe('the holder socket', () => {
     expect((await post('/v1/stop', JSON.stringify({ ...stop, extra: true }))).status).toBe(400);
     expect((await post('/v1/stop', '{')).status).toBe(400);
     expect((await post('/v1/stop', 'null')).status).toBe(400);
-    expect((await post('/v1/stop', 'x'.repeat(9000))).status).toBe(413);
+    // Room for the longest input written as escapes, and no more.
+    expect((await post('/v1/stop', 'x'.repeat(13_000))).status).toBe(400);
+    expect((await post('/v1/stop', 'x'.repeat(17_000))).status).toBe(413);
     expect((await post('/v1/restart', '{}')).status).toBe(404);
     expect((await post('/v1/constructor', '{}')).status).toBe(404);
     expect(record().stopAccepted).toBeUndefined();

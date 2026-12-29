@@ -1,5 +1,5 @@
 import { ConfigError, createLogger, EXIT_CONFIG } from '@gsm/contract/runtime';
-import { loadPolicy } from '@gsm/contract/launch';
+import { loadPolicy, type Policy } from '@gsm/contract/launch';
 import { join } from 'node:path';
 import { loadSupervisorConfig } from './config.ts';
 import { consoleHandlers } from './console/stream.ts';
@@ -12,7 +12,7 @@ import { jobHandlers } from './jobs/handlers.ts';
 import { eventNumbers, type EventNumbers } from './lifecycle/epoch.ts';
 import { forceKillHandlers } from './lifecycle/force-kill.ts';
 import { eventHandlers } from './lifecycle/events.ts';
-import { listStates, stateHandlers, type StateDeps, isRegistered } from './lifecycle/handlers.ts';
+import { listRegistrations, stateHandlers, type StateDeps, isRegistered } from './lifecycle/handlers.ts';
 import { startHandlers } from './lifecycle/start.ts';
 import { stopHandlers } from './lifecycle/stop.ts';
 import { createToolRegistry } from './jobs/registry.ts';
@@ -45,13 +45,12 @@ function stopped(signal: AbortSignal): Promise<void> {
  * @param deps - What reporting works with, where the holders' sockets are, and how the changes are numbered.
  * @returns The handlers.
  */
-function reportingHandlers(deps: StateDeps & { readonly consoleDir: string; readonly numbers: EventNumbers }): Parameters<typeof startIpcServer>[0]['handlers'] {
+function reportingHandlers(deps: StateDeps & { readonly consoleDir: string; readonly numbers: EventNumbers; readonly caps: Policy['caps'] }): Parameters<typeof startIpcServer>[0]['handlers'] {
   return {
     ...stateHandlers(deps),
     ...eventHandlers({
-      states: async () => (await listStates(deps)).servers,
+      states: () => listRegistrations(deps),
       registered: (serverId) => isRegistered(deps.store, serverId),
-      registrations: async () => new Map((await deps.store.list()).records.map((record) => [record.serverId, record.registrationId])),
       log: deps.log,
       numbers: deps.numbers,
     }),
@@ -94,7 +93,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
-        ...reportingHandlers({ store, systemctl, gameStateDir: config.gameStateDir, consoleDir: config.consoleDir, log, serverLock, numbers }),
+        ...reportingHandlers({ store, systemctl, gameStateDir: config.gameStateDir, consoleDir: config.consoleDir, log, serverLock, numbers, caps: policy.caps }),
         ...startHandlers(lifecycle),
         ...stopHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
         ...forceKillHandlers({ ...lifecycle, consoleDir: config.consoleDir }),

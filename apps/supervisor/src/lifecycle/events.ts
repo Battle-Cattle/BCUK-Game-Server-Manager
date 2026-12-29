@@ -5,6 +5,7 @@ import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import type { Sink, StreamSource } from '../ipc/stream.ts';
 import type { EventNumbers } from './epoch.ts';
+import type { Listed } from './handlers.ts';
 
 /** How often states are looked at while anyone listens. */
 const POLL_MS = 1000;
@@ -23,10 +24,8 @@ interface StateEvent {
 
 /** What following states works with. */
 export interface EventDeps {
-  /** Every server's state now, as `listStates` answers. */
-  readonly states: () => Promise<readonly ServerStateReport[]>;
-  /** The registration each server has now; one whose record cannot be read is left out. */
-  readonly registrations: () => Promise<ReadonlyMap<string, string>>;
+  /** Every server's state now, with the registration it was read from. */
+  readonly states: () => Promise<readonly Listed[]>;
   /** Whether a server is registered. */
   readonly registered: (serverId: string) => Promise<boolean>;
   readonly log: Logger;
@@ -103,14 +102,14 @@ function retire(seen: Seen, serverId: string): void {
 /**
  * Forgets what was seen of a server's earlier registration: another one of the ID is another server.
  * @param seen - What has been seen.
- * @param registrations - The registrations now.
+ * @param listed - The server now.
  */
-function replaced(seen: Seen, registrations: ReadonlyMap<string, string>): void {
-  for (const [serverId, registrationId] of registrations) {
-    const before = seen.registrations.get(serverId);
-    if (before !== undefined && before !== registrationId) retire(seen, serverId);
-    seen.registrations.set(serverId, registrationId);
-  }
+function replaced(seen: Seen, listed: Listed): void {
+  const { registrationId, report: { serverId } } = listed;
+  if (registrationId === undefined) return;
+  const before = seen.registrations.get(serverId);
+  if (before !== undefined && before !== registrationId) retire(seen, serverId);
+  seen.registrations.set(serverId, registrationId);
 }
 
 /**
@@ -119,11 +118,12 @@ function replaced(seen: Seen, registrations: ReadonlyMap<string, string>): void 
  * @param seen - What has been seen.
  */
 async function update(deps: EventDeps, seen: Seen): Promise<void> {
-  // Before the states: one replaced between the two is then forgotten at the next look.
-  replaced(seen, await deps.registrations());
-  const reports = await deps.states();
-  for (const report of reports) note(seen, report, deps.kept ?? KEPT);
-  const present = new Set(reports.map((report) => report.serverId));
+  const servers = await deps.states();
+  for (const listed of servers) {
+    replaced(seen, listed);
+    note(seen, listed.report, deps.kept ?? KEPT);
+  }
+  const present = new Set(servers.map((listed) => listed.report.serverId));
   for (const serverId of seen.latest.keys()) if (!present.has(serverId)) retire(seen, serverId);
 }
 
