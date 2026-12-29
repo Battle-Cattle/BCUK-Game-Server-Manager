@@ -424,9 +424,19 @@ const failingAfter = (lifecycle: string): DefinitionStore => ({
   },
 });
 
+/**
+ * Lets a `HELD` game exit.
+ * @param directory - The directory the game works in.
+ */
+const release = (directory: string): void => {
+  writeFileSync(join(directory, 'release'), '');
+};
+
+const movedInstall = (): string => join(dir, 'roots', 'moved');
+
 /** Moves the install directory away, so that no start is allowed. */
 function breakInstall(): void {
-  renameSync(install(), join(dir, 'roots', 'moved'));
+  renameSync(install(), movedInstall());
   mkdirSync(install());
 }
 
@@ -482,9 +492,12 @@ describe('audit', () => {
   });
 
   it('records a refused start half though storing it fails', async () => {
-    await running(SLOW);
-    await ask('restart', stopDeps({ store: failingAfter('failed') }));
+    await running(HELD);
+    const { serverLock, looked } = watchedLock();
+    await ask('restart', stopDeps({ serverLock, store: failingAfter('failed') }));
+    await looked;
     breakInstall();
+    release(movedInstall());
     await settled('failed');
     await vi.waitFor(() => { expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]); });
   });
@@ -507,7 +520,8 @@ describe('audit', () => {
   });
 
   it('stores a refused start half at a later look, and records it once', async () => {
-    await running(SLOW);
+    await running(HELD);
+    const { serverLock, looked } = watchedLock();
     let failed = false;
     const once: DefinitionStore = {
       ...store,
@@ -519,8 +533,10 @@ describe('audit', () => {
         return store.setProcessState(...call);
       },
     };
-    await ask('restart', stopDeps({ store: once }));
+    await ask('restart', stopDeps({ serverLock, store: once }));
+    await looked;
     breakInstall();
+    release(movedInstall());
     await settled('failed');
     expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]);
   });
@@ -533,7 +549,7 @@ describe('audit', () => {
     const { serverLock, looked } = watchedLock();
     await ask('restart', stopDeps({ serverLock, pollStopMs: 60_000 }));
     await looked;
-    writeFileSync(join(install(), 'release'), '');
+    release(install());
     await vi.waitFor(async () => { expect(await alive()).toBe(false); });
     const populated: DefinitionStore = {
       ...store,
