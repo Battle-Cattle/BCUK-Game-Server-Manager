@@ -447,7 +447,8 @@ describe('a history that cannot be scanned', () => {
         });
       vi.mocked(closeSync).mockClear();
       expect(() => readHistory(logs, -1)).toThrow('EIO');
-      expect(closeSync).toHaveBeenCalledTimes(2);
+      // The two files and the two directory handles.
+      expect(closeSync).toHaveBeenCalledTimes(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

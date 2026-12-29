@@ -69,6 +69,28 @@ async function forward(deps: ConsoleDeps, following: Following, lines: Iterable<
 }
 
 /**
+ * Looks now and then whether the registration is still there while a holder is read, which may send
+ * nothing for as long as the game says nothing, or for ever.
+ * @param deps - What streaming works with.
+ * @param following - The stream.
+ * @param done - Aborts when the reading is over.
+ * @param gone - Aborted when the registration is no longer there, or cannot be read.
+ */
+async function watch(deps: ConsoleDeps, following: Following, done: AbortSignal, gone: AbortController): Promise<void> {
+  for (;;) {
+    try {
+      await sleep(deps.pollConsoleMs ?? POLL_MS, undefined, { signal: done });
+    } catch {
+      return;
+    }
+    if (!(await registered(deps, following).catch(() => false))) {
+      gone.abort();
+      return;
+    }
+  }
+}
+
+/**
  * Sends what there is of a server's console now: from its holder while it serves, which goes on until the
  * game's output ends, and otherwise from the log. A recorded exit of the game is not asked about, as the
  * holder may still be reading output then.
@@ -78,9 +100,18 @@ async function forward(deps: ConsoleDeps, following: Following, lines: Iterable<
  */
 async function pass(deps: ConsoleDeps, following: Following): Promise<boolean> {
   const { serverId, sink } = following;
-  const holder = await openHolderConsole(holderSocketPath(deps.consoleDir, serverId), following.last, sink.signal);
+  const gone = new AbortController();
+  const holder = await openHolderConsole(holderSocketPath(deps.consoleDir, serverId), following.last, AbortSignal.any([sink.signal, gone.signal]));
   if (holder === undefined) return true;
-  return forward(deps, following, holder === 'gone' ? readHistory(logDirectory(deps.gameStateDir, serverId), following.last) : holderLines(holder));
+  if (holder === 'gone') return forward(deps, following, readHistory(logDirectory(deps.gameStateDir, serverId), following.last));
+  const done = new AbortController();
+  const watching = watch(deps, following, done.signal, gone);
+  try {
+    return await forward(deps, following, holderLines(holder));
+  } finally {
+    done.abort();
+    await watching;
+  }
 }
 
 /**

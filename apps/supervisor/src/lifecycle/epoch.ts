@@ -11,15 +11,16 @@ const PER_COUNT = 2 ** 32;
 /** Where this start's state changes are numbered from. */
 export interface EventNumbers {
   readonly first: number;
-  /** False when the count could not be kept: a later start may number the same, so no number outlives this one. */
+  /** False when the count could not be read or kept: a number from another start may be one of this one's. */
   readonly resumable: boolean;
 }
 
 /**
  * The numbers of this start's state changes. Each start takes the next of a count kept in the state
  * directory, so a number from an earlier supervisor is never one of this one's, whatever its clock said.
- * A count that cannot be read begins again at a random place. One that cannot be kept does not stop the
- * supervisor: that start numbers from a range no kept count reaches, and takes no number back.
+ * A count that cannot be read begins again at a random place, which an earlier start may have used, so
+ * that start takes no number back. Nor does one whose count cannot be kept, which does not stop the
+ * supervisor: it numbers from a range no kept count reaches.
  * @param stateDir - The supervisor's state directory.
  * @param log - The logger.
  * @returns The numbers.
@@ -29,9 +30,10 @@ export async function eventNumbers(stateDir: string, log: Pick<Logger, 'error'>)
   try {
     const read = await readStoredFile(path);
     const last = read.kind === 'text' ? Number(read.text) : Number.NaN;
-    const count = Number.isInteger(last) && last > 0 && last < KEPT_COUNTS ? (last % (KEPT_COUNTS - 1)) + 1 : randomInt(1, KEPT_COUNTS);
+    const follows = Number.isInteger(last) && last > 0 && last < KEPT_COUNTS;
+    const count = follows ? (last % (KEPT_COUNTS - 1)) + 1 : randomInt(1, KEPT_COUNTS);
     await writeFileAtomically(path, String(count), 0o600);
-    return { first: count * PER_COUNT, resumable: true };
+    return { first: count * PER_COUNT, resumable: follows };
   } catch (error) {
     log.error({ err: error }, 'the count of starts cannot be kept');
     return { first: randomInt(KEPT_COUNTS, 2 * KEPT_COUNTS) * PER_COUNT, resumable: false };

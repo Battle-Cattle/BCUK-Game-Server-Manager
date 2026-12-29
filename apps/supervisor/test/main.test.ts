@@ -89,6 +89,17 @@ describe('supervisor startup', () => {
       sent.end('{}');
     });
     expect(JSON.parse(first.split('\n')[0] ?? '')).toMatchObject({ serverId: 'gamma', state: 'unknown' });
+    // Asked for by name, a record that cannot be read is streamed too, not refused.
+    const named = await new Promise<number | undefined>((resolve) => {
+      const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: 'Bearer bearer' };
+      const sent = request({ socketPath: env.GSM_SOCKET_PATH, path: '/v1/streamEvents', method: 'POST', headers }, (res) => {
+        resolve(res.statusCode);
+        sent.destroy();
+      });
+      sent.on('error', () => undefined);
+      sent.end(JSON.stringify({ serverId: 'gamma' }));
+    });
+    expect(named).toBe(200);
     rmSync(join(dir, 'servers', 'gamma.json'));
     // And `health` counts the store's records.
     mkdirSync(join(dir, 'servers'), { recursive: true });

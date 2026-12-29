@@ -96,6 +96,12 @@ describe('reading a log back', () => {
     expect(await seqs(-1)).toEqual([0, 1, 2]);
   });
 
+  it('keeps a file whose end does not tell its numbers, and reads it for what it has', async () => {
+    write('console.1.log', `${entries(0, 1)}${'\n'.repeat(100_000)}`);
+    write('console.log', entries(2));
+    expect(await seqs(0)).toEqual([1, 2]);
+  });
+
   it('can be left part of the way', async () => {
     write('console.1.log', entries(0, 1));
     write('console.log', entries(2));
@@ -215,6 +221,28 @@ describe('a stream over HTTP', () => {
   });
 });
 
+describe('a client dropped while it is sent the log', () => {
+  it('is sent no more of it', async () => {
+    write('console.log', entries(0, 1, 2));
+    const feed = createConsoleFeed();
+    feed.open(logs);
+    let taken: (() => void) | undefined;
+    const sent: unknown[] = [];
+    const done = feed.stream(-1)({
+      signal: new AbortController().signal,
+      send: (item) => new Promise((resolve) => {
+        sent.push(item);
+        taken = () => { resolve(true); };
+      }),
+    });
+    await vi.waitFor(() => { expect(sent).toHaveLength(1); });
+    for (let seq = 3; seq <= 303; seq += 1) feed.publish(line(seq, 'x'.repeat(4096)));
+    taken?.();
+    await done;
+    expect(sent).toHaveLength(1);
+  });
+});
+
 describe('a holder that sends what it should not', () => {
   const lines = async (body: string | undefined, status = 200): Promise<number[] | undefined> => {
     const path = await serve(`${String(servers.length)}.sock`, (_request, response) => {
@@ -286,6 +314,20 @@ describe('streamConsole', () => {
     await vi.waitFor(() => { expect(items.length).toBeGreaterThan(2); });
     registrationId = undefined;
     await done;
+  });
+
+  it('ends once the registration is gone though its holder says nothing more', async () => {
+    let closed = false;
+    await serve('alpha.sock', (_request, response) => {
+      response.write(entries(0));
+      response.on('close', () => { closed = true; });
+    });
+    const { sink, items } = collector();
+    const done = (await open())(sink);
+    await vi.waitFor(() => { expect(items).toHaveLength(1); });
+    registrationId = 'two';
+    await done;
+    await vi.waitFor(() => { expect(closed).toBe(true); });
   });
 
   it('ends when its client leaves', async () => {

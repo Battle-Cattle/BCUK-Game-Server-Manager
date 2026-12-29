@@ -70,13 +70,15 @@ async function next(client: Client, ended: () => boolean, signal: AbortSignal): 
  * @param lines - The lines, in order.
  * @param after - The last number sent.
  * @param sink - Where they go.
- * @returns The last number sent now, or undefined when the client has gone.
+ * @param client - Whose lines they are.
+ * @returns The last number sent now, or undefined when the client has gone or has been dropped.
  */
-async function sendLines(lines: Iterable<HolderLine> | AsyncIterable<HolderLine>, after: number, sink: Sink): Promise<number | undefined> {
+async function sendLines(lines: Iterable<HolderLine> | AsyncIterable<HolderLine>, after: number, sink: Sink, client: Client): Promise<number | undefined> {
   let last = after;
   for await (const line of lines) {
     if (line.seq <= last) continue;
-    if (!(await sink.send(line))) return undefined;
+    // Too much may have come to wait while this one was taken.
+    if (!(await sink.send(line)) || client.dropped) return undefined;
     last = line.seq;
   }
   return last;
@@ -121,11 +123,11 @@ function offer(client: Client, line: HolderLine): void {
  * @param sink - Where they go.
  */
 async function serve(feed: Feed, client: Client, history: AsyncIterable<HolderLine>, afterSeq: number, sink: Sink): Promise<void> {
-  let last = await sendLines(history, afterSeq, sink);
+  let last = await sendLines(history, afterSeq, sink, client);
   while (last !== undefined) {
     const lines = await next(client, () => feed.ended, sink.signal);
     if (lines === undefined) return;
-    last = await sendLines(lines, last, sink);
+    last = await sendLines(lines, last, sink, client);
   }
 }
 

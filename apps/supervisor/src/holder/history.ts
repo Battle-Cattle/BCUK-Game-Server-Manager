@@ -1,8 +1,8 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { parseHolderLine, type HolderLine } from '@gsm/contract/launch';
-import { lastEntry, SAFE } from './log-file.ts';
+import { SAFE, tail } from './log-file.ts';
 
 /**
  * Reading back a server's console log, by the holder that writes it and by the supervisor, which may only
@@ -14,6 +14,10 @@ const CHUNK_BYTES = 64 * 1024;
 const MAX_ENTRY_BYTES = 64 * 1024;
 /** More files than any policy allows are not looked for. */
 const MAX_FILES = 1000;
+/** Linux `O_PATH`, which Node does not export. Such a handle needs only search permission on the way. */
+const O_PATH = 0o10000000;
+/** A directory and nothing else: a link is not followed, and so is not a directory. */
+const DIRECTORY = O_PATH | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
 /** An open log file and how much of it was there when it was opened. */
 interface Opened {
@@ -54,16 +58,35 @@ function openFile(path: string): Opened | 'absent' | undefined {
 }
 
 /**
- * Whether neither level of a log directory is a link, which the game's user could put there.
+ * Holds a server's log directory open, with neither level of it a link. What is then opened below the
+ * handle stays in that directory, whatever the game's user puts at its path meanwhile.
  * @param directory - The server's log directory.
- * @returns False also when it is not there.
+ * @returns The handle, or undefined when there is no such directory.
  */
-function isLogDirectory(directory: string): boolean {
+function openDirectory(directory: string): number | undefined {
   try {
-    return [dirname(directory), directory].every((each) => lstatSync(each).isDirectory());
+    const logs = openSync(dirname(directory), DIRECTORY);
+    try {
+      // Node has no `openat`; the kernel resolves this link to the open directory itself.
+      return openSync(`/proc/self/fd/${String(logs)}/${basename(directory)}`, DIRECTORY);
+    } finally {
+      closeSync(logs);
+    }
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/**
+ * The number of a file's last line, as far as its end tells. Only the end is looked at, in one piece and a
+ * few lines of it: the game writes these files, and this runs before anything else can.
+ * @param file - The file.
+ * @returns The number, or undefined when the end does not tell.
+ */
+function endSeq(file: Opened): number | undefined {
+  // The very last line may still be being written.
+  const lines = tail(file.fd, file.size).toString('utf8').split('\n').slice(-3);
+  return lines.map(parseHolderLine).findLast((line) => line !== undefined)?.seq;
 }
 
 /**
@@ -76,7 +99,7 @@ function isLogDirectory(directory: string): boolean {
 function keepFile(files: Opened[], file: Opened, afterSeq: number): boolean {
   let wanted = false;
   try {
-    const last = lastEntry(file.fd, file.size)?.seq;
+    const last = endSeq(file);
     wanted = last === undefined || last > afterSeq;
   } finally {
     if (!wanted) closeSync(file.fd);
@@ -94,11 +117,13 @@ function keepFile(files: Opened[], file: Opened, afterSeq: number): boolean {
  * @returns The files, newest first.
  */
 function openFiles(directory: string, afterSeq: number): Opened[] {
+  const held = openDirectory(directory);
+  if (held === undefined) return [];
   const files: Opened[] = [];
   let missing = 0;
   try {
     for (let index = 0; index < MAX_FILES && missing < 2; index += 1) {
-      const file = openFile(join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`));
+      const file = openFile(join(`/proc/self/fd/${String(held)}`, index === 0 ? 'console.log' : `console.${String(index)}.log`));
       missing = file === 'absent' ? missing + 1 : 0;
       if (file === 'absent' || file === undefined) continue;
       if (!keepFile(files, file, afterSeq)) break;
@@ -106,6 +131,8 @@ function openFiles(directory: string, afterSeq: number): Opened[] {
   } catch (error) {
     for (const file of files) closeSync(file.fd);
     throw error;
+  } finally {
+    closeSync(held);
   }
   return files;
 }
@@ -185,5 +212,5 @@ async function* entries(files: Opened[], afterSeq: number): AsyncGenerator<Holde
  * @returns The lines, oldest first; none when there is no log.
  */
 export function readHistory(directory: string, afterSeq: number): AsyncGenerator<HolderLine, void> {
-  return entries(isLogDirectory(directory) ? openFiles(directory, afterSeq) : [], afterSeq);
+  return entries(openFiles(directory, afterSeq), afterSeq);
 }

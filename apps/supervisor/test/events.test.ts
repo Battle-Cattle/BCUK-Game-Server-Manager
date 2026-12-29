@@ -36,7 +36,7 @@ afterEach(() => {
 
 let starts = 0;
 const handlers = (change: Partial<EventDeps> = {}): ReturnType<typeof eventHandlers> =>
-  eventHandlers({ numbers: { first: (starts += 1) * 2 ** 32, resumable: true }, states: () => Promise.resolve(reports), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
+  eventHandlers({ numbers: { first: (starts += 1) * 2 ** 32, resumable: true }, states: () => Promise.resolve(reports), registrations: () => Promise.resolve(new Map()), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
 
 /**
  * Follows a stream, keeping what it is sent.
@@ -145,6 +145,24 @@ describe('streamEvents', () => {
   });
 });
 
+describe('a registration that replaces another between two looks', () => {
+  it('takes over none of its changes', async () => {
+    reports = [report('alpha', 'running')];
+    let registrationId = 'one';
+    const events = handlers({ registrations: () => Promise.resolve(new Map([['alpha', registrationId]])) });
+    const items = await follow(events);
+    await vi.waitFor(() => { expect(items).toHaveLength(1); });
+    reports = [report('alpha', 'stopped')];
+    await vi.waitFor(() => { expect(items).toHaveLength(2); });
+    registrationId = 'two';
+    // The same state, and still a first one of its own.
+    await vi.waitFor(() => { expect(items).toHaveLength(3); });
+    expect(items[2]?.at).toBe(SINCE);
+    const later = await follow(events, { afterSeq: items[0]?.seq });
+    await vi.waitFor(() => { expect(later.map((item) => item.seq)).toEqual([items[2]?.seq]); });
+  });
+});
+
 describe('eventNumbers', () => {
   const inStateDir = async (test: (dir: string) => Promise<void>): Promise<void> => {
     const dir = mkdtempSync(join(tmpdir(), 'gsm-epoch-'));
@@ -157,18 +175,23 @@ describe('eventNumbers', () => {
 
   it('takes the next count at each start, and begins again where none can be read', async () => {
     await inStateDir(async (dir) => {
+      // Nothing to follow on from, so no number from before is taken.
+      expect((await eventNumbers(dir, log)).resumable).toBe(false);
+      // A known count, away from where it comes round.
+      writeFileSync(join(dir, 'events-epoch'), '5');
       const { first, resumable } = await eventNumbers(dir, log);
       expect(resumable).toBe(true);
       expect(await eventNumbers(dir, log)).toEqual({ first: first + 2 ** 32, resumable: true });
       writeFileSync(join(dir, 'events-epoch'), String(2 ** 19 - 1));
       expect((await eventNumbers(dir, log)).first).toBe(2 ** 32);
       writeFileSync(join(dir, 'events-epoch'), 'nonsense');
-      expect((await eventNumbers(dir, log)).resumable).toBe(true);
+      expect((await eventNumbers(dir, log)).resumable).toBe(false);
     });
   });
 
   it('numbers a start whose count cannot be kept apart from every other, and takes no number back', async () => {
     await inStateDir(async (dir) => {
+      writeFileSync(join(dir, 'events-epoch'), '5');
       const { first } = await eventNumbers(dir, log);
       vi.mocked(files.writeFileAtomically).mockRejectedValueOnce(new Error('ENOSPC'));
       log.error.mockClear();

@@ -25,6 +25,8 @@ interface StateEvent {
 export interface EventDeps {
   /** Every server's state now, as `listStates` answers. */
   readonly states: () => Promise<readonly ServerStateReport[]>;
+  /** The registration each server has now; one whose record cannot be read is left out. */
+  readonly registrations: () => Promise<ReadonlyMap<string, string>>;
   /** Whether a server is registered. */
   readonly registered: (serverId: string) => Promise<boolean>;
   readonly log: Logger;
@@ -58,6 +60,8 @@ interface Missed {
 interface Seen {
   readonly latest: Map<string, StateEvent>;
   readonly recent: StateEvent[];
+  /** The registration each server was last seen with. */
+  readonly registrations: Map<string, string>;
   /** The number of this process's first change. */
   readonly first: number;
   next: number;
@@ -92,15 +96,31 @@ function note(seen: Seen, report: ServerStateReport, kept: number): void {
  */
 function retire(seen: Seen, serverId: string): void {
   seen.latest.delete(serverId);
+  seen.registrations.delete(serverId);
   seen.recent.splice(0, seen.recent.length, ...seen.recent.filter((event) => event.serverId !== serverId));
 }
 
 /**
- * Looks at every server's state, forgetting those that are gone.
+ * Forgets what was seen of a server's earlier registration: another one of the ID is another server.
+ * @param seen - What has been seen.
+ * @param registrations - The registrations now.
+ */
+function replaced(seen: Seen, registrations: ReadonlyMap<string, string>): void {
+  for (const [serverId, registrationId] of registrations) {
+    const before = seen.registrations.get(serverId);
+    if (before !== undefined && before !== registrationId) retire(seen, serverId);
+    seen.registrations.set(serverId, registrationId);
+  }
+}
+
+/**
+ * Looks at every server's state, forgetting those that are gone or replaced.
  * @param deps - What following states works with.
  * @param seen - What has been seen.
  */
 async function update(deps: EventDeps, seen: Seen): Promise<void> {
+  // Before the states: one replaced between the two is then forgotten at the next look.
+  replaced(seen, await deps.registrations());
   const reports = await deps.states();
   for (const report of reports) note(seen, report, deps.kept ?? KEPT);
   const present = new Set(reports.map((report) => report.serverId));
@@ -128,7 +148,7 @@ function since(seen: Seen, seq: number | undefined): Missed {
  */
 function createChanges(deps: EventDeps): Changes {
   const { first } = deps.numbers;
-  const seen: Seen = { latest: new Map(), recent: [], first, next: first, dropped: first - 1 };
+  const seen: Seen = { latest: new Map(), recent: [], registrations: new Map(), first, next: first, dropped: first - 1 };
   // A little under the poll, so a stream's own next look is not put off by a timer that fires early.
   const fresh = (deps.pollEventsMs ?? POLL_MS) * 0.9;
   let looked = -Infinity;
