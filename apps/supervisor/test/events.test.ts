@@ -142,14 +142,14 @@ describe('firstEventNumber', () => {
   it('takes the next count at each start, and begins again where none can be read', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsm-epoch-'));
     try {
-      const first = await firstEventNumber(dir, log as never);
-      expect(await firstEventNumber(dir, log as never)).toBe(first + 2 ** 32);
+      const first = await firstEventNumber(dir, log);
+      expect(await firstEventNumber(dir, log)).toBe(first + 2 ** 32);
       writeFileSync(join(dir, 'events-epoch'), String(2 ** 20 - 1));
-      expect(await firstEventNumber(dir, log as never)).toBe(2 ** 32);
+      expect(await firstEventNumber(dir, log)).toBe(2 ** 32);
       writeFileSync(join(dir, 'events-epoch'), 'nonsense');
-      expect(Number.isSafeInteger(await firstEventNumber(dir, log as never))).toBe(true);
+      expect(Number.isSafeInteger(await firstEventNumber(dir, log))).toBe(true);
       log.error.mockClear();
-      expect(Number.isSafeInteger(await firstEventNumber(join(dir, 'none'), log as never))).toBe(true);
+      expect(Number.isSafeInteger(await firstEventNumber(join(dir, 'none'), log))).toBe(true);
       expect(log.error).toHaveBeenCalled();
     } finally {
       rmSync(dir, { recursive: true, force: true });

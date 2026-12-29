@@ -17,7 +17,7 @@ const PER_EPOCH = 2 ** 32;
  * @param log - The logger.
  * @returns The number.
  */
-export async function firstEventNumber(stateDir: string, log: Logger): Promise<number> {
+export async function firstEventNumber(stateDir: string, log: Pick<Logger, 'error'>): Promise<number> {
   const path = join(stateDir, 'events-epoch');
   let epoch = randomInt(1, EPOCHS);
   try {
