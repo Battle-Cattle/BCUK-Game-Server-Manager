@@ -4,7 +4,7 @@ import type { HolderRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { identifyOwnProcess } from '../identity/proc.ts';
 import type { CheckedLaunch } from './launch.ts';
-import { readLines } from './lines.ts';
+import { readLines, type Scan } from './lines.ts';
 import type { RunLog } from './record.ts';
 
 type Exit = NonNullable<HolderRecord['exit']>;
@@ -139,7 +139,9 @@ async function drain(child: ChildProcess, read: Promise<unknown>): Promise<void>
  * @param record - The record of this start, already written.
  * @param onLine - Takes each line of the game's output; it must not throw.
  * @param log - The holder's logger.
- * @param onSpawn - Takes the process as soon as it is spawned, so a stop can reach it.
+ * @param watch - What else gets the game.
+ * @param watch.onSpawn - Takes the process as soon as it is spawned, so a stop can reach it.
+ * @param watch.scanner - Makes what takes all of one stream's output.
  * @returns How the game ended and whether that was recorded, or undefined when it could not be started.
  */
 export async function runGame(
@@ -147,16 +149,16 @@ export async function runGame(
   record: RunLog,
   onLine: (text: string) => void,
   log: Logger,
-  onSpawn?: (child: ChildProcess) => void,
+  watch: { readonly onSpawn?: (child: ChildProcess) => void; readonly scanner?: () => Scan } = {},
 ): Promise<{ exit: Exit; recorded: boolean } | undefined> {
   // Node adds this to every child's environment when its own process has it (ADR 0002 D5).
   delete process.env['NODE_V8_COVERAGE'];
   const child = startGame(launch, log);
   if (child === undefined) return undefined;
-  onSpawn?.(child);
+  watch.onSpawn?.(child);
   const ended = ending(child);
   // Read from the start, so a game that writes much is never left waiting on a full pipe.
-  const read = Promise.all([readLines(child.stdout, onLine), readLines(child.stderr, onLine)]);
+  const read = Promise.all([readLines(child.stdout, onLine, watch.scanner?.()), readLines(child.stderr, onLine, watch.scanner?.())]);
   // Its time starts when the game ends, however long a write to the record takes.
   const drained = ended.then(() => drain(child, read));
   // A game that exits closes its input; that is not the holder's failure.

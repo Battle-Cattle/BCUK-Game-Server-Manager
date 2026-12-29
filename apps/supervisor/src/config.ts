@@ -9,6 +9,7 @@ import {
   type ConfigValues,
   type Secret,
 } from '@gsm/contract/runtime';
+import { consoleSpec } from './holder/socket-path.ts';
 
 /**
  * Refuses a numeric group ID that cannot be one: 0xffffffff means "no change" to chown, and larger
@@ -34,6 +35,7 @@ export const sharedSpec = {
 const supervisorSpec = {
   ...permittedDirectories,
   ...sharedSpec,
+  ...consoleSpec,
   socketPath: socketPathField('GSM_SOCKET_PATH', '/run/gsm/supervisor.sock'),
   /** The group that may connect to the socket: a name from the group file or a numeric ID (ADR 0002 section 7). */
   socketGroup: {

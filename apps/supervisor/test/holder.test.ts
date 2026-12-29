@@ -338,6 +338,17 @@ describe('gsm-holder', () => {
     expect(record().exit).toMatchObject({ code: 8 });
   });
 
+  it('keeps the identity recorded with readiness over a late one from the spawn', async () => {
+    handOver(registration());
+    const start = { schemaVersion: 1, serverId: 'alpha', startId: FIRST, definitionHash: 'a'.repeat(64), applyUpdate: false } as const;
+    const directory = { path: install, device: '1', inode: '2' };
+    const log = await openRunLog(join(dir, 'game'), { ...start, directories: { install: directory, data: directory, working: directory } }, undefined);
+    const game = { pid: 11, startTicks: '1', executable: { device: '1', inode: '2' }, argv: ['ready'] };
+    await log.add({ game, readyAt: '2026-12-28T00:00:00.000Z' });
+    await log.add({ game: { ...game, argv: ['launcher'] } });
+    expect(record().game).toEqual(game);
+  });
+
   it('keeps holding the game, and says so, when the record can no longer be updated', async () => {
     // The game puts a directory where its own record is, so the exit cannot be written over it.
     const replace = `const fs = require('node:fs'); setTimeout(() => { fs.rmSync(process.argv[1]); fs.mkdirSync(process.argv[1]); }, 300)`;

@@ -1,0 +1,136 @@
+import type { ServerState } from '@gsm/contract';
+import type { RunRecord, StateRecord } from '@gsm/contract/launch';
+import { unitName } from '../identity/verify.ts';
+import type { DefinitionStore } from '../store/definitions.ts';
+import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
+import type { HolderRead } from './holder-record.ts';
+import type { Evidence } from './report.ts';
+
+/** A unit in one of these has ended. */
+export const ENDED: ReadonlySet<UnitShow['activeState']> = new Set<UnitShow['activeState']>(['inactive', 'failed']);
+
+/** A start whose intent is written and whose unit is about to be started. */
+export interface Attempt {
+  readonly serverId: string;
+  readonly registrationId: string;
+  readonly startId: string;
+  /** The command line the holder must have run. */
+  readonly argv: readonly string[];
+}
+
+/** What a look at a started unit changes, and whether there is more to wait for. */
+export interface Verdict {
+  readonly change?: Parameters<DefinitionStore['setProcessState']>[2];
+  readonly done: boolean;
+  /** The start is refused: the unit holds processes of an earlier run. */
+  readonly refused?: true;
+}
+
+export const WAIT: Verdict = { done: false };
+export const LEFT_OVER = 'processes of the last run are still there';
+
+/**
+ * Stores what is now known of a server's process.
+ * @param store - Where records are kept.
+ * @param record - The record the change was decided from, under the lock still held.
+ * @param change - The new process state.
+ */
+export async function save(store: DefinitionStore, record: StateRecord, change: NonNullable<Verdict['change']>): Promise<void> {
+  await store.setProcessState(record.serverId, record.registrationId, change);
+}
+
+/**
+ * A process state with another lifecycle, keeping the run and, unless it is over, the operation.
+ * @param record - The record.
+ * @param lifecycle - The new state.
+ * @param detail - Why.
+ * @returns The process state.
+ */
+export function marked(record: StateRecord, lifecycle: ServerState, detail: string): NonNullable<Verdict['change']> {
+  const { desired, run, op } = record;
+  return { lifecycle, desired, detail, ...(run === undefined ? {} : { run }), ...(op === undefined ? {} : { op }) };
+}
+
+/**
+ * A process state for a start that is over: no operation and no run.
+ * @param lifecycle - The state it ends in.
+ * @param desired - What is wanted of the server from now.
+ * @param detail - Why.
+ * @returns The process state.
+ */
+export function over(lifecycle: ServerState, desired: StateRecord['desired'], detail: string): NonNullable<Verdict['change']> {
+  return { lifecycle, desired, detail };
+}
+
+/**
+ * Whether the holder has recorded how the game ended.
+ * @param holder - The holder's record.
+ * @returns True when it has.
+ */
+export function hasExit(holder: HolderRead): boolean {
+  return typeof holder !== 'string' && holder.exit !== undefined;
+}
+
+/**
+ * The run the holder's record shows for this start.
+ * @param record - The record.
+ * @param unit - The live unit.
+ * @param holder - The holder's record of this start.
+ * @returns The run and the command it runs, or undefined while the record does not yet say.
+ */
+function runFrom(record: StateRecord, unit: UnitShow, holder: HolderRead): { run: RunRecord; argv: readonly string[] } | undefined {
+  if (typeof holder === 'string' || holder.game === undefined || holder.exit !== undefined) return undefined;
+  const runId = holder.runId ?? unit.invocationId;
+  if (runId === '' || (unit.invocationId !== '' && runId !== unit.invocationId)) return undefined;
+  const { argv, ...game } = holder.game;
+  const run: RunRecord = {
+    unit: unitName(record.serverId),
+    runId,
+    startId: holder.startId,
+    bootId: holder.bootId,
+    holder: holder.holder,
+    game,
+    workingDirectory: record.directories.working,
+    definitionHash: record.definitionHash,
+    startedAt: new Date().toISOString(),
+    supervisorUid: process.getuid?.() ?? 0,
+  };
+  return { run, argv };
+}
+
+/**
+ * Binds the run record to a live unit. A good start stays `starting`, with its operation, until it is
+ * ready. A game that runs another command line than the registered one is recorded, so that nothing
+ * is started beside it, but is `stale`: it is not managed.
+ * @param record - The record.
+ * @param unit - The live unit.
+ * @param holder - The holder's record.
+ * @param argv - The registered command line.
+ * @returns The verdict.
+ */
+export function bind(record: StateRecord, unit: UnitShow, holder: HolderRead, argv: readonly string[]): Verdict {
+  const found = runFrom(record, unit, holder);
+  const { op } = record;
+  if (found === undefined || op === undefined) return WAIT;
+  const { run } = found;
+  const same = found.argv.length === argv.length && argv.every((arg, index) => found.argv[index] === arg);
+  const lifecycle = same ? 'starting' : 'stale';
+  const detail = same ? {} : { detail: 'the running command is not the registered one' };
+  return { done: true, change: { lifecycle, desired: 'running', run, op: { ...op, phase: 'started', runId: run.runId }, ...detail } };
+}
+
+/**
+ * A unit that systemd started, or may have, and that has ended.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ * @param outcome - What `systemctl start` answered.
+ * @returns The verdict: over only when the holder recorded the exit, or systemd said it started the unit
+ * and the holder left no record. Anything else is left to reconciliation (#25).
+ */
+export function endedStart(record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome): Verdict {
+  const { holder, processes } = evidence;
+  if (processes) return WAIT;
+  if (hasExit(holder)) return { done: true, change: over('failed', record.desired, 'the game has exited') };
+  if (holder !== 'absent' || outcome !== 'done') return WAIT;
+  return { done: true, change: over('failed', record.desired, 'the unit ended before the start was recorded') };
+}

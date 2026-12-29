@@ -9,8 +9,9 @@ import {
   type SpawnSpec,
   type StartRequest,
 } from '@gsm/contract/launch';
-import type { ConsoleFilter, StopStrategy } from '@gsm/contract';
+import type { ConsoleFilter, LaunchDefinition, StopStrategy } from '@gsm/contract';
 import { readStoredFile } from '../store/files.ts';
+import { plain } from './redact.ts';
 import { LaunchRefused } from './refused.ts';
 
 /** A start that passed every check. */
@@ -22,6 +23,8 @@ export interface CheckedLaunch {
   readonly consoleFilter: ConsoleFilter;
   /** How the game is stopped gracefully, if it can be. */
   readonly stop: StopStrategy;
+  /** How the game shows it is ready. */
+  readonly definition: Pick<LaunchDefinition, 'readiness' | 'ports'>;
 }
 
 /**
@@ -64,11 +67,14 @@ export async function checkLaunch(stateDir: string, serverId: string, policy: Po
   // The copy action comes with #49; running without it would start on the old files, asked for or not.
   if (start.applyUpdate) throw new LaunchRefused('applying an update is not supported');
   if (registration.definition.preStart.kind !== 'none') throw new LaunchRefused('the pre-start action is not supported');
+  // Terminal sequences are removed before matching, and nothing at all would match every line.
+  const { readiness } = registration.definition;
+  if (readiness.kind === 'log-line' && plain(readiness.pattern) === '') throw new LaunchRefused('the readiness pattern has no visible text');
   const { install, data } = registration.directories;
   const named = start.directories;
   const working = resolve(install, result.spec.workingDirectory);
   if (named.install.path !== install || named.data.path !== data || named.working.path !== working) {
     throw new LaunchRefused('the start does not name the registered directories');
   }
-  return { start, spec: result.spec, consoleFilter: registration.consoleFilter, stop: registration.definition.stop };
+  return { start, spec: result.spec, consoleFilter: registration.consoleFilter, stop: registration.definition.stop, definition: registration.definition };
 }
