@@ -74,7 +74,7 @@ describe('per-event-type details schemas', () => {
     'server.stop': { reason: 'inactivity', graceful: true },
     'server.restart': { applyUpdate: false },
     'server.crash': { exitCode: 137, signal: 'SIGKILL' },
-    'server.forced_termination': { reason: 'stop_timeout', graceSeconds: 30 },
+    'server.forced_termination': { stage: 'confirmed', reason: 'stop_timeout', graceSeconds: 30, handoff: 'done' },
     'server.config_changed': { fields: ['max_players'] },
     'server.install_failed': { stage: 'download', cause: 'network' },
     'server.register': { definitionHash: 'a'.repeat(64) },

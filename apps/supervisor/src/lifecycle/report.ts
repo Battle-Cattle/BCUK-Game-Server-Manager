@@ -107,6 +107,8 @@ function ended(holder: HolderRead): Finding {
  * @returns The finding.
  */
 function endedUnit(record: StateRecord, holder: HolderRead): Finding {
+  // A forced termination kills the holder with the game, so it leaves no record of the exit.
+  if (record.op?.kind === 'forceKill') return { state: 'stopped' };
   // With no operation and no run claimed, the holder's record decides nothing.
   if (record.op === undefined && !UNDER_WAY.has(record.lifecycle)) return { state: record.lifecycle };
   if (holder === 'unusable') return UNUSABLE_HOLDER;
@@ -127,6 +129,16 @@ export function stopPastDeadline(record: StateRecord): boolean {
 }
 
 /**
+ * Whether a server's run is past being stopped gracefully: its stop missed the deadline, or a forced
+ * termination is on record.
+ * @param record - The stored record.
+ * @returns True when a `stopping` run is flagged as timed out (ADR 0002 sections 8 and 9).
+ */
+export function stopOverdue(record: StateRecord): boolean {
+  return record.op?.kind === 'forceKill' || stopPastDeadline(record);
+}
+
+/**
  * A server whose unit has ended with processes left. After a stop that timed out, systemd may give up on
  * the unit while the holder and game go on: that run is still being stopped (ADR 0002 section 16, G3).
  * @param record - The stored record.
@@ -136,7 +148,7 @@ export function stopPastDeadline(record: StateRecord): boolean {
 function leftOver(record: StateRecord, holder: HolderRead): Finding {
   // With no record to say the game has exited, the processes left may be it.
   const gone = typeof holder !== 'string' && holder.exit !== undefined;
-  if (!gone && record.lifecycle === 'stopping' && stopPastDeadline(record)) return { state: 'stopping', detail: record.detail ?? 'the stop timed out' };
+  if (!gone && record.lifecycle === 'stopping' && stopOverdue(record)) return { state: 'stopping', detail: record.detail ?? 'the stop timed out' };
   return { state: 'stale', detail: 'processes of the last run are still there' };
 }
 
@@ -170,7 +182,7 @@ export function reportOf(record: StateRecord, evidence: Evidence): ServerStateRe
     state: found.state,
     desired: record.desired,
     since: (same ? undefined : found.at) ?? record.stateSince,
-    stopTimedOut: found.state === 'stopping' && stopPastDeadline(record),
+    stopTimedOut: found.state === 'stopping' && stopOverdue(record),
     ...(runId === undefined ? {} : { runId }),
     ...(detail === undefined ? {} : { detail }),
   };

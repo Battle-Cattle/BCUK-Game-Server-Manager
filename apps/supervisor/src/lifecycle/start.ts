@@ -77,9 +77,22 @@ async function recordOf(deps: StartDeps, serverId: string): Promise<StateRecord>
 }
 
 /**
- * Refuses a start while an operation is left that could still start or stop something. Left-over processes
- * mark the server `stale`, unless a stop or restart is on record: that is its watcher's to finish, and the
- * mark would end the watch.
+ * Refuses a start of a server with processes left. They mark it `stale`, unless a stop, restart or forced
+ * termination is on record: that is its watcher's to finish, and the mark would end the watch.
+ * @param deps - What starting works with.
+ * @param record - The record, read under the lock still held.
+ * @param op - The operation still on record.
+ * @throws {RefusedError} `conflict`, always.
+ */
+async function refuseLeftOver(deps: StartDeps, record: StateRecord, op: OperationRecord | undefined): Promise<never> {
+  const watched = op?.kind === 'stop' || op?.kind === 'restart' || op?.kind === 'forceKill';
+  if (!watched) await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
+  throw new RefusedError('conflict');
+}
+
+/**
+ * Refuses a start while an operation is left that could still start or stop something. A forced termination
+ * with nothing left is over, though it killed the holder before an exit could be recorded (ADR 0002 section 9).
  * @param deps - What starting works with.
  * @param record - The record, read under the lock still held.
  * @param evidence - What can be seen, with the unit ended.
@@ -88,12 +101,9 @@ async function recordOf(deps: StartDeps, serverId: string): Promise<StateRecord>
  */
 async function requireNoOperation(deps: StartDeps, record: StateRecord, evidence: Evidence, replaces?: string): Promise<void> {
   const op = record.op?.attemptId === replaces ? undefined : record.op;
-  const stopping = op?.kind === 'stop' || op?.kind === 'restart';
-  if (evidence.processes) {
-    if (!stopping) await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
-    throw new RefusedError('conflict');
-  }
-  if (op === undefined) return;
+  if (evidence.processes) await refuseLeftOver(deps, record, op);
+  if (op === undefined || op.kind === 'forceKill') return;
+  const stopping = op.kind === 'stop' || op.kind === 'restart';
   // A stop or restart within its deadline keeps the server, though its game has exited.
   if ((stopping && !stopPastDeadline(record)) || !hasExit(evidence.holder)) throw new RefusedError('conflict');
 }
@@ -271,7 +281,8 @@ function verdictOf(record: StateRecord, evidence: Evidence, attempt: Attempt, ou
 async function look(deps: StartDeps, attempt: Attempt, outcome: SystemctlOutcome): Promise<{ report: ServerStateReport; done: boolean; refused: boolean }> {
   const record = await recordOf(deps, attempt.serverId);
   const evidence = await evidenceOf(deps, record);
-  const current = record.registrationId === attempt.registrationId && record.op?.startId === attempt.startId;
+  // A forced termination names the start whose run it ends, and is not this start's to settle.
+  const current = record.registrationId === attempt.registrationId && record.op?.kind === 'start' && record.op.startId === attempt.startId;
   const verdict = current ? verdictOf(record, evidence, attempt, outcome) : { done: true };
   const after = verdict.change === undefined ? record : (await save(deps.store, record, verdict.change), await recordOf(deps, attempt.serverId));
   return { report: reportOf(after, evidence), done: verdict.done, refused: verdict.refused === true };
