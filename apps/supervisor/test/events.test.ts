@@ -4,9 +4,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { firstEventNumber } from '../src/lifecycle/epoch.ts';
+import { eventNumbers } from '../src/lifecycle/epoch.ts';
 import type { Sink, StreamSource } from '../src/ipc/stream.ts';
 import { eventHandlers, type EventDeps } from '../src/lifecycle/events.ts';
+import * as files from '../src/store/files.ts';
+import type * as Files from '../src/store/files.ts';
+
+vi.mock('../src/store/files.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof Files>();
+  return { ...original, writeFileAtomically: vi.fn(original.writeFileAtomically) };
+});
 
 const SINCE = '2026-12-29T10:00:00.000Z';
 const report = (serverId: string, state: ServerStateReport['state'], stopTimedOut = false): ServerStateReport => ({ serverId, state, desired: 'running', since: SINCE, stopTimedOut });
@@ -29,7 +36,7 @@ afterEach(() => {
 
 let starts = 0;
 const handlers = (change: Partial<EventDeps> = {}): ReturnType<typeof eventHandlers> =>
-  eventHandlers({ first: (starts += 1) * 2 ** 32, states: () => Promise.resolve(reports), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
+  eventHandlers({ numbers: { first: (starts += 1) * 2 ** 32, resumable: true }, states: () => Promise.resolve(reports), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
 
 /**
  * Follows a stream, keeping what it is sent.
@@ -138,21 +145,45 @@ describe('streamEvents', () => {
   });
 });
 
-describe('firstEventNumber', () => {
-  it('takes the next count at each start, and begins again where none can be read', async () => {
+describe('eventNumbers', () => {
+  const inStateDir = async (test: (dir: string) => Promise<void>): Promise<void> => {
     const dir = mkdtempSync(join(tmpdir(), 'gsm-epoch-'));
     try {
-      const first = await firstEventNumber(dir, log);
-      expect(await firstEventNumber(dir, log)).toBe(first + 2 ** 32);
-      writeFileSync(join(dir, 'events-epoch'), String(2 ** 20 - 1));
-      expect(await firstEventNumber(dir, log)).toBe(2 ** 32);
-      writeFileSync(join(dir, 'events-epoch'), 'nonsense');
-      expect(Number.isSafeInteger(await firstEventNumber(dir, log))).toBe(true);
-      log.error.mockClear();
-      expect(Number.isSafeInteger(await firstEventNumber(join(dir, 'none'), log))).toBe(true);
-      expect(log.error).toHaveBeenCalled();
+      await test(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  it('takes the next count at each start, and begins again where none can be read', async () => {
+    await inStateDir(async (dir) => {
+      const { first, resumable } = await eventNumbers(dir, log);
+      expect(resumable).toBe(true);
+      expect(await eventNumbers(dir, log)).toEqual({ first: first + 2 ** 32, resumable: true });
+      writeFileSync(join(dir, 'events-epoch'), String(2 ** 19 - 1));
+      expect((await eventNumbers(dir, log)).first).toBe(2 ** 32);
+      writeFileSync(join(dir, 'events-epoch'), 'nonsense');
+      expect((await eventNumbers(dir, log)).resumable).toBe(true);
+    });
+  });
+
+  it('numbers a start whose count cannot be kept apart from every other, and takes no number back', async () => {
+    await inStateDir(async (dir) => {
+      const { first } = await eventNumbers(dir, log);
+      vi.mocked(files.writeFileAtomically).mockRejectedValueOnce(new Error('ENOSPC'));
+      log.error.mockClear();
+      const unkept = await eventNumbers(dir, log);
+      expect(log.error).toHaveBeenCalled();
+      expect(unkept.resumable).toBe(false);
+      expect(unkept.first).toBeGreaterThanOrEqual(2 ** 51);
+      // The next start takes the count the failed one could not keep, never its numbers.
+      expect((await eventNumbers(dir, log)).first).toBe(first + 2 ** 32);
+      reports = [report('alpha', 'running')];
+      const events = handlers({ numbers: unkept });
+      const items = await follow(events);
+      await vi.waitFor(() => { expect(items).toHaveLength(1); });
+      const again = await follow(events, { afterSeq: items[0]?.seq });
+      await vi.waitFor(() => { expect(states(again)).toEqual([['alpha', 'running', false]]); });
+    });
   });
 });

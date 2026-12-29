@@ -4,6 +4,7 @@ import type { Logger } from '@gsm/contract/runtime';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import type { Sink, StreamSource } from '../ipc/stream.ts';
+import type { EventNumbers } from './epoch.ts';
 
 /** How often states are looked at while anyone listens. */
 const POLL_MS = 1000;
@@ -27,8 +28,8 @@ export interface EventDeps {
   /** Whether a server is registered. */
   readonly registered: (serverId: string) => Promise<boolean>;
   readonly log: Logger;
-  /** The number of this start's first change, from `firstEventNumber`. */
-  readonly first: number;
+  /** How this start numbers its changes, from `eventNumbers`. */
+  readonly numbers: EventNumbers;
   /** Only tests change them. */
   readonly pollEventsMs?: number;
   readonly kept?: number;
@@ -126,7 +127,7 @@ function since(seen: Seen, seq: number | undefined): Missed {
  * @returns The changes, with none seen yet.
  */
 function createChanges(deps: EventDeps): Changes {
-  const { first } = deps;
+  const { first } = deps.numbers;
   const seen: Seen = { latest: new Map(), recent: [], first, next: first, dropped: first - 1 };
   // A little under the poll, so a stream's own next look is not put off by a timer that fires early.
   const fresh = (deps.pollEventsMs ?? POLL_MS) * 0.9;
@@ -195,7 +196,8 @@ export function eventHandlers(deps: EventDeps): Readonly<Partial<Record<Operatio
   const changes = createChanges(deps);
   const streamEvents = async (serverId: string | undefined, afterSeq: number | undefined): Promise<StreamSource> => {
     if (serverId !== undefined && !(await deps.registered(serverId))) throw new RefusedError('unknown-server');
-    return (sink) => follow(deps, changes, { serverId, afterSeq }, sink);
+    const resumeAfter = deps.numbers.resumable ? afterSeq : undefined;
+    return (sink) => follow(deps, changes, { serverId, afterSeq: resumeAfter }, sink);
   };
   // The router has checked the request against the operation's schema before a handler sees it.
   return { streamEvents: (request) => streamEvents(request['serverId'] as string | undefined, request['afterSeq'] as number | undefined) };

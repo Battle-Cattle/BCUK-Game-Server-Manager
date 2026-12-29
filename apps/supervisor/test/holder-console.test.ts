@@ -433,13 +433,13 @@ describe('the console log', () => {
 });
 
 describe('a history that cannot be scanned', () => {
-  it('closes every file it had opened', () => {
+  it('closes every file it had opened', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsm-scan-'));
     const logs = join(dir, 'logs', 'alpha');
     try {
       mkdirSync(logs, { recursive: true });
       for (const [name, seq] of [['console.1.log', 0], ['console.log', 1]] as const) writeFileSync(join(logs, name), `${JSON.stringify({ seq, at: '2026-12-29T10:00:00.000Z', text: 'a' })}\n`);
-      const read = vi.mocked(readSync).getMockImplementation() as typeof readSync;
+      const { readSync: read } = await vi.importActual<typeof Fs>('node:fs');
       vi.mocked(readSync)
         .mockImplementationOnce(read)
         .mockImplementationOnce(() => {
