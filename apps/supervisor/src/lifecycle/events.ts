@@ -1,4 +1,3 @@
-import { randomInt } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { OperationName, ServerState, ServerStateReport } from '@gsm/contract';
 import type { Logger } from '@gsm/contract/runtime';
@@ -28,6 +27,8 @@ export interface EventDeps {
   /** Whether a server is registered. */
   readonly registered: (serverId: string) => Promise<boolean>;
   readonly log: Logger;
+  /** The number of this start's first change, from `firstEventNumber`. */
+  readonly first: number;
   /** Only tests change them. */
   readonly pollEventsMs?: number;
   readonly kept?: number;
@@ -120,14 +121,12 @@ function since(seen: Seen, seq: number | undefined): Missed {
 }
 
 /**
- * Keeps the latest state of each server and the recent changes. Numbers begin at a random place, so those of
- * an earlier supervisor are not taken for this one's, whatever its clock said.
+ * Keeps the latest state of each server and the recent changes, numbered from this start's own first one.
  * @param deps - What following states works with.
  * @returns The changes, with none seen yet.
  */
 function createChanges(deps: EventDeps): Changes {
-  // At most 2^52, so every later number is still exact.
-  const first = randomInt(1, 2 ** 20) * 2 ** 32;
+  const { first } = deps;
   const seen: Seen = { latest: new Map(), recent: [], first, next: first, dropped: first - 1 };
   // A little under the poll, so a stream's own next look is not put off by a timer that fires early.
   const fresh = (deps.pollEventsMs ?? POLL_MS) * 0.9;

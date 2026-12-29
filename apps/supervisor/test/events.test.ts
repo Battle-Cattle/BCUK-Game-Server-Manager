@@ -1,6 +1,10 @@
 import type { ServerStateReport } from '@gsm/contract';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { firstEventNumber } from '../src/lifecycle/epoch.ts';
 import type { Sink, StreamSource } from '../src/ipc/stream.ts';
 import { eventHandlers, type EventDeps } from '../src/lifecycle/events.ts';
 
@@ -23,8 +27,9 @@ afterEach(() => {
   for (const leave of leaving.splice(0)) leave();
 });
 
+let starts = 0;
 const handlers = (change: Partial<EventDeps> = {}): ReturnType<typeof eventHandlers> =>
-  eventHandlers({ states: () => Promise.resolve(reports), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
+  eventHandlers({ first: (starts += 1) * 2 ** 32, states: () => Promise.resolve(reports), registered: (id) => Promise.resolve(id !== 'nobody'), log: log as never, pollEventsMs: 10, ...change });
 
 /**
  * Follows a stream, keeping what it is sent.
@@ -129,6 +134,25 @@ describe('streamEvents', () => {
     for (const request of [{}, { afterSeq: seen }]) {
       const later = await follow(events, request);
       await vi.waitFor(() => { expect(states(later)).toEqual([['beta', 'stopped', false]]); });
+    }
+  });
+});
+
+describe('firstEventNumber', () => {
+  it('takes the next count at each start, and begins again where none can be read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsm-epoch-'));
+    try {
+      const first = await firstEventNumber(dir, log as never);
+      expect(await firstEventNumber(dir, log as never)).toBe(first + 2 ** 32);
+      writeFileSync(join(dir, 'events-epoch'), String(2 ** 20 - 1));
+      expect(await firstEventNumber(dir, log as never)).toBe(2 ** 32);
+      writeFileSync(join(dir, 'events-epoch'), 'nonsense');
+      expect(Number.isSafeInteger(await firstEventNumber(dir, log as never))).toBe(true);
+      log.error.mockClear();
+      expect(Number.isSafeInteger(await firstEventNumber(join(dir, 'none'), log as never))).toBe(true);
+      expect(log.error).toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

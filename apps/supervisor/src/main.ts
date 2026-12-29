@@ -9,6 +9,7 @@ import { startIpcServer } from './ipc/server.ts';
 import { SocketError } from './ipc/socket.ts';
 import { holdHandlers } from './inactivity/hold.ts';
 import { jobHandlers } from './jobs/handlers.ts';
+import { firstEventNumber } from './lifecycle/epoch.ts';
 import { forceKillHandlers } from './lifecycle/force-kill.ts';
 import { eventHandlers } from './lifecycle/events.ts';
 import { listStates, stateHandlers, type StateDeps } from './lifecycle/handlers.ts';
@@ -41,16 +42,17 @@ function stopped(signal: AbortSignal): Promise<void> {
 
 /**
  * The handlers that report on servers: their states, the changes of them and their consoles.
- * @param deps - What reporting works with, and where the holders' sockets are.
+ * @param deps - What reporting works with, where the holders' sockets are, and where the changes' numbers begin.
  * @returns The handlers.
  */
-function reportingHandlers(deps: StateDeps & { readonly consoleDir: string }): Parameters<typeof startIpcServer>[0]['handlers'] {
+function reportingHandlers(deps: StateDeps & { readonly consoleDir: string; readonly first: number }): Parameters<typeof startIpcServer>[0]['handlers'] {
   return {
     ...stateHandlers(deps),
     ...eventHandlers({
       states: async () => (await listStates(deps)).servers,
       registered: async (serverId) => (await deps.store.read(serverId)) !== undefined,
       log: deps.log,
+      first: deps.first,
     }),
     ...consoleHandlers(deps),
   };
@@ -79,6 +81,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const tools = createToolRegistry(policy.tools);
     const systemctl = createSystemctlClient({ timeoutMs: SYSTEMCTL_MS });
     const lifecycle = { store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal };
+    const first = await firstEventNumber(config.stateDir, log);
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
@@ -90,7 +93,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
         ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
-        ...reportingHandlers({ store, systemctl, gameStateDir: config.gameStateDir, consoleDir: config.consoleDir, log, serverLock }),
+        ...reportingHandlers({ store, systemctl, gameStateDir: config.gameStateDir, consoleDir: config.consoleDir, log, serverLock, first }),
         ...startHandlers(lifecycle),
         ...stopHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
         ...forceKillHandlers({ ...lifecycle, consoleDir: config.consoleDir }),
