@@ -14,7 +14,7 @@ import { evidenceOf } from './evidence.ts';
 import { reportOf, stopPastDeadline } from './report.ts';
 import { marked, save, type Attempt, type Verdict } from './settle.ts';
 import { launch, prepare } from './start.ts';
-import { audit, follow, nothingLeft, saveStopped, type Kind, type StopBody, type StopDeps } from './stop-watch.ts';
+import { audit, auditTimeout, follow, nothingLeft, saveStopped, type Kind, type StopBody, type StopDeps } from './stop-watch.ts';
 
 /** How long a stop is watched before it is answered. */
 const WATCH_MS = 2000;
@@ -101,8 +101,8 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
   } else if (answer.kind === 'no-answer') {
     audit(deps, kind, request, { outcome: 'success', handoff: 'unknown' });
   } else {
-    await restore(deps, record);
     audit(deps, kind, request, { outcome: 'failure', handoff: 'failed' });
+    await restore(deps, record);
     throw new RefusedError(refusalOf(answer));
   }
   return op.attemptId;
@@ -166,9 +166,18 @@ function requireFree(record: StateRecord): void {
  */
 async function alreadyStopped(deps: StopDeps, kind: Kind, request: StopBody, record: StateRecord): Promise<Begun> {
   if (kind === 'stop') await saveStopped(deps, record);
-  const attempt = kind === 'restart' ? await prepare(deps, request, record.op?.attemptId) : undefined;
-  audit(deps, kind, request, { outcome: 'success' });
-  return attempt === undefined ? { over: true } : { start: attempt };
+  if (kind === 'stop') {
+    audit(deps, kind, request, { outcome: 'success' });
+    return { over: true };
+  }
+  try {
+    const start = await prepare(deps, request, record.op?.attemptId);
+    audit(deps, kind, request, { outcome: 'success' });
+    return { start };
+  } catch (error) {
+    audit(deps, kind, request, { outcome: 'failure' });
+    throw error;
+  }
 }
 
 /**
@@ -189,6 +198,8 @@ async function begin(deps: StopDeps, kind: Kind, request: StopBody): Promise<Beg
   requireFree(record);
   const evidence = await evidenceOf(deps, record);
   if (evidence.unit === undefined) throw new RefusedError('busy');
+  // A stop past its deadline is about to be replaced, maybe before its watcher has looked.
+  auditTimeout(deps, record, evidence);
   if (nothingLeft(evidence)) return alreadyStopped(deps, kind, request, record);
   if (record.run === undefined) throw new RefusedError('conflict');
   return { watch: await send(deps, kind, request, record) };

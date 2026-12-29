@@ -1,11 +1,13 @@
 import { mkdirSync, renameSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ServerStateReport, StopStrategy } from '@gsm/contract';
 import type { StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
+import { reportOf } from '../src/lifecycle/report.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
 import type { StopDeps } from '../src/lifecycle/stop-watch.ts';
 import { createToolRegistry } from '../src/jobs/registry.ts';
@@ -94,7 +96,6 @@ describe('gracefulStop', () => {
   it('reports a hung stop as timed out and leaves the game running, until it ends', async () => {
     await running(DEAF, command(400));
     expect(await ask('gracefulStop')).toMatchObject({ state: 'stopping', desired: 'stopped', stopTimedOut: false });
-    await expect(ask('gracefulStop')).rejects.toMatchObject(refused('conflict'));
     await vi.waitFor(async () => { expect((await stored()).op?.phase).toBe('timed-out'); }, { timeout: 5000 });
     expect(await state()).toMatchObject({ state: 'stopping', stopTimedOut: true, detail: 'the stop timed out' });
     expect(await alive()).toBe(true);
@@ -106,6 +107,12 @@ describe('gracefulStop', () => {
     await fake.kill(UNIT);
     await settled('stopped');
     expect(isIdle(await stored())).toBe(true);
+  });
+
+  it('refuses a second stop within the first one\'s deadline', async () => {
+    await running(DEAF);
+    await ask('gracefulStop');
+    await expect(ask('gracefulStop')).rejects.toMatchObject(refused('conflict'));
   });
 
   it('refuses a server with no graceful stop, and changes nothing', async () => {
@@ -321,6 +328,104 @@ describe('safety', () => {
     };
     await ask('gracefulStop', stopDeps({ store: failing }));
     await vi.waitFor(() => { expect(audited('server.stop')).toMatchObject([{ outcome: 'success' }, { details: { timedOut: true } }]); }, { timeout: 5000 });
+  });
+});
+
+/** Exits half a second after it is told to stop. */
+const SLOW = "console.log('ready'); process.stdin.on('data', () => setTimeout(() => process.exit(0), 500));";
+
+const timeouts = (kind: 'stop' | 'restart'): unknown[] => audited(`server.${kind}`).filter((event) => JSON.stringify(event).includes('"timedOut":true'));
+
+const failingAfter = (lifecycle: string): DefinitionStore => ({
+  ...store,
+  setProcessState: async (...call) => {
+    const saved = await store.setProcessState(...call);
+    if (call[2].lifecycle === lifecycle) throw new Error('EIO');
+    return saved;
+  },
+});
+
+/** Moves the install directory away, so that no start is allowed. */
+function breakInstall(): void {
+  renameSync(install(), join(dir, 'roots', 'moved'));
+  mkdirSync(install());
+}
+
+describe('audit', () => {
+  it.each(['gracefulStop', 'restart'] as const)('records the timeout of a %s whose game exited late, before it was looked at', async (operation) => {
+    await running(SLOW, command(200));
+    await ask(operation, stopDeps({ pollStopMs: 1500 }));
+    await settled(operation === 'restart' ? 'running' : 'stopped');
+    expect(timeouts(operation === 'restart' ? 'restart' : 'stop')).toHaveLength(1);
+  });
+
+  it('records the timeout of a stop that another takes the place of', async () => {
+    await running(OBEDIENT);
+    const { run, registrationId } = await stored();
+    if (run === undefined) throw new Error('no run');
+    const past = new Date(Date.now() - 1000).toISOString();
+    const op = { kind: 'stop' as const, attemptId: randomUUID(), runId: run.runId, startId: run.startId, actor, requestedAt: past, deadline: past, phase: 'requested', prevDesired: 'running' as const, applyUpdate: false };
+    await store.setProcessState('alpha', registrationId, { lifecycle: 'stopping', desired: 'stopped', run, op });
+    await ask('gracefulStop');
+    await settled('stopped');
+    expect(timeouts('stop')).toHaveLength(1);
+  });
+
+  it('records no timeout while the unit cannot be read', async () => {
+    await running(DEAF, command(300));
+    let blind = false;
+    const { systemctl } = depsOf();
+    await ask('gracefulStop', stopDeps({ systemctl: { ...systemctl, show: (name) => (blind ? Promise.resolve(undefined) : systemctl.show(name)) } }));
+    blind = true;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(timeouts('stop')).toHaveLength(0);
+    blind = false;
+    await vi.waitFor(() => { expect(timeouts('stop')).toHaveLength(1); }, { timeout: 5000 });
+  });
+
+  it('records a refused handoff though the record cannot be put back', async () => {
+    await running(CLOSED);
+    await expect(ask('gracefulStop', stopDeps({ store: failingAfter('running') }))).rejects.toThrow('EIO');
+    expect(audited('server.stop')).toMatchObject([{ outcome: 'failure', details: { handoff: 'failed' } }]);
+  });
+
+  it('records a restart of a stopped server that must not be started', async () => {
+    await register({ stop: command() });
+    breakInstall();
+    await expect(ask('restart')).rejects.toMatchObject(refused('refused'));
+    expect(audited('server.restart')).toMatchObject([{ outcome: 'failure' }]);
+  });
+
+  it('records a refused start half though storing it fails', async () => {
+    await running(SLOW);
+    await ask('restart', stopDeps({ store: failingAfter('failed') }));
+    breakInstall();
+    await settled('failed');
+    await vi.waitFor(() => { expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]); });
+  });
+
+  it('records a start half that cannot be written and is given up', async () => {
+    await running(OBEDIENT);
+    await ask('restart', stopDeps({ store: { ...store, writeStartRequest: () => Promise.reject(new Error('EIO')) } }));
+    await settled('failed');
+    await vi.waitFor(() => { expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]); });
+  });
+
+  it('refuses a start while a restart within its deadline has yet to start the server', async () => {
+    await running(OBEDIENT);
+    await ask('restart', stopDeps({ pollStopMs: 60_000 }));
+    await vi.waitFor(async () => { expect(await alive()).toBe(false); });
+    await expect(start()).rejects.toMatchObject(refused('conflict'));
+    expect((await stored()).op?.kind).toBe('restart');
+  });
+
+  it.each(['absent', 'unusable'] as const)('reports a timed-out stop with processes left as stopping when the holder record is %s', async (holder) => {
+    await register({ stop: command() });
+    const past = new Date(Date.now() - 1000).toISOString();
+    const op = { kind: 'stop' as const, attemptId: OTHER, actor, requestedAt: past, deadline: past, phase: 'timed-out', prevDesired: 'running' as const, applyUpdate: false };
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'stopping', desired: 'stopped', op });
+    const gone = unit({ activeState: 'failed' });
+    expect(reportOf(await stored(), { unit: gone, holder, processes: true })).toMatchObject({ state: 'stopping', stopTimedOut: true });
   });
 });
 

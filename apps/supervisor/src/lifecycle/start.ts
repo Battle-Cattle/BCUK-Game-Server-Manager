@@ -16,7 +16,7 @@ import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import { watchReadiness } from './ready.ts';
-import { reportOf, type Evidence } from './report.ts';
+import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
 import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
 
 /** How long a start is watched after systemd has answered, and how often. */
@@ -91,7 +91,11 @@ async function requireIdleUnit(deps: StartDeps, record: StateRecord, replaces?: 
     await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
     throw new RefusedError('conflict');
   }
-  if (record.op !== undefined && record.op.attemptId !== replaces && !hasExit(holder)) throw new RefusedError('conflict');
+  const { op } = record;
+  if (op === undefined || op.attemptId === replaces) return;
+  // A stop or restart within its deadline keeps the server, though its game has exited.
+  const reserved = (op.kind === 'stop' || op.kind === 'restart') && !stopPastDeadline(record);
+  if (reserved || !hasExit(holder)) throw new RefusedError('conflict');
 }
 
 /**

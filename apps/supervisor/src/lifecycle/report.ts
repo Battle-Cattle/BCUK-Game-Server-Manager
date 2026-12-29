@@ -134,8 +134,9 @@ export function stopPastDeadline(record: StateRecord): boolean {
  * @returns The finding.
  */
 function leftOver(record: StateRecord, holder: HolderRead): Finding {
-  const running = typeof holder !== 'string' && holder.exit === undefined;
-  if (running && record.lifecycle === 'stopping' && stopPastDeadline(record)) return { state: 'stopping', detail: record.detail ?? 'the stop timed out' };
+  // With no record to say the game has exited, the processes left may be it.
+  const gone = typeof holder !== 'string' && holder.exit !== undefined;
+  if (!gone && record.lifecycle === 'stopping' && stopPastDeadline(record)) return { state: 'stopping', detail: record.detail ?? 'the stop timed out' };
   return { state: 'stale', detail: 'processes of the last run are still there' };
 }
 

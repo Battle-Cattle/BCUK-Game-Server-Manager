@@ -5,7 +5,7 @@ import type { StopRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
 import { stopPastDeadline, type Evidence } from './report.ts';
-import { ENDED, marked, save, type Attempt, type Verdict } from './settle.ts';
+import { ENDED, marked, save, type Attempt } from './settle.ts';
 import { launch, prepare, type StartDeps } from './start.ts';
 
 /** How often a stop is looked at, before and after its deadline. */
@@ -65,27 +65,48 @@ export function nothingLeft(evidence: Evidence): boolean {
 }
 
 /**
- * What the deadline settles for a stop whose game is still there: it is reported once, and nothing is killed.
+ * Whether a stop's game had not ended by its deadline, as far as can be seen: a unit that cannot be read
+ * says nothing, and a game found ended is judged by when the holder saw it exit.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ * @returns True when the deadline was missed.
+ */
+function missedDeadline(record: StateRecord, evidence: Evidence): boolean {
+  const { unit, holder } = evidence;
+  if (unit === undefined || !stopPastDeadline(record)) return false;
+  if (!nothingLeft(evidence)) return true;
+  return typeof holder !== 'string' && holder.exit !== undefined && Date.parse(holder.exit.at) > Date.parse(record.op?.deadline ?? '');
+}
+
+/** The stops whose timeout line this process has written. */
+const timeoutsAudited = new Set<string>();
+
+/**
+ * Writes the audit line of a stop that missed its deadline, once. It comes before the record is changed,
+ * so that neither a failed write nor another operation taking the record can lose it.
+ * @param deps - What stopping works with.
+ * @param record - The record, with its stop.
+ * @param evidence - What can be seen.
+ */
+export function auditTimeout(deps: StopDeps, record: StateRecord, evidence: Evidence): void {
+  const { op, serverId } = record;
+  // A `timed-out` phase was stored after its line, by this process or an earlier one.
+  if (op === undefined || op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId) || !missedDeadline(record, evidence)) return;
+  timeoutsAudited.add(op.attemptId);
+  const kind = op.kind === 'restart' ? 'restart' : 'stop';
+  audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true });
+}
+
+/**
+ * What the deadline settles for a stop whose game is still there: the record says so, and nothing is killed.
  * @param deps - What stopping works with.
  * @param record - The record.
  * @param op - Its stop.
+ * @param evidence - What can be seen.
  */
-async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord): Promise<void> {
-  if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !stopPastDeadline(record)) return;
-  const change: NonNullable<Verdict['change']> = { ...marked(record, 'stopping', 'the stop timed out'), op: { ...op, phase: 'timed-out' } };
-  const line = (): void => {
-    const kind = op.kind === 'restart' ? 'restart' : 'stop';
-    audit(deps, kind, { serverId: record.serverId, actor: op.actor }, { outcome: 'failure', timedOut: true });
-  };
-  try {
-    await save(deps.store, record, change);
-  } catch (error) {
-    // In place although the write failed, so no later look would write the line.
-    const now = await deps.store.read(record.serverId);
-    if (now?.op?.attemptId === op.attemptId && now.op.phase === 'timed-out') line();
-    throw error;
-  }
-  line();
+async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord, evidence: Evidence): Promise<void> {
+  if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !missedDeadline(record, evidence)) return;
+  await save(deps.store, record, { ...marked(record, 'stopping', 'the stop timed out'), op: { ...op, phase: 'timed-out' } });
 }
 
 /** What one look at a stop leaves to do. */
@@ -103,14 +124,17 @@ async function startAgain(deps: StopDeps, record: StateRecord, op: OperationReco
   try {
     return { start: await prepare(deps, request, op.attemptId), request };
   } catch (error) {
-    if (!(error instanceof RefusedError)) throw error;
-    // Left-over processes marked it `stale`: that mark, the run and the operation stay for reconciliation.
-    if ((await deps.store.read(record.serverId))?.lifecycle === 'stale') {
-      audit(deps, 'restart', request, { outcome: 'failure' });
-      return 'done';
+    const left = await deps.store.read(record.serverId).catch(() => undefined);
+    if (!(error instanceof RefusedError)) {
+      // A restart still on record is tried again at the next look.
+      if (left?.op?.attemptId !== op.attemptId) audit(deps, 'restart', request, { outcome: 'failure' });
+      throw error;
     }
-    await save(deps.store, record, { lifecycle: 'failed', desired: 'running', detail: 'the server was stopped but could not be started again' });
     audit(deps, 'restart', request, { outcome: 'failure' });
+    // Left-over processes marked it `stale`: that mark, the run and the operation stay for reconciliation.
+    if (left?.lifecycle !== 'stale') {
+      await save(deps.store, record, { lifecycle: 'failed', desired: 'running', detail: 'the server was stopped but could not be started again' });
+    }
     return 'done';
   }
 }
@@ -128,8 +152,10 @@ async function look(deps: StopDeps, serverId: string, attemptId: string): Promis
   const record = await deps.store.read(serverId);
   const op = record?.op;
   if (record === undefined || op?.attemptId !== attemptId || record.lifecycle === 'stale') return 'done';
-  if (!nothingLeft(await evidenceOf(deps, record))) {
-    await overdue(deps, record, op);
+  const evidence = await evidenceOf(deps, record);
+  auditTimeout(deps, record, evidence);
+  if (!nothingLeft(evidence)) {
+    await overdue(deps, record, op, evidence);
     return stopPastDeadline(record) ? 'overdue' : 'waiting';
   }
   if (op.kind === 'restart') return startAgain(deps, record, op);
