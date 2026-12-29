@@ -5,6 +5,8 @@ import { readHistory } from './history.ts';
 
 /** How much new output may wait for one client before it is dropped. */
 const MAX_QUEUED_CHARS = 1024 * 1024;
+/** What a waiting line counts beside its text, so that empty lines are bounded too. */
+const LINE_CHARS = 128;
 /** The most clients of the console at once, well below the socket's connections, so a stop can still be asked. */
 const MAX_CLIENTS = 4;
 
@@ -70,9 +72,9 @@ async function next(client: Client, ended: () => boolean, signal: AbortSignal): 
  * @param sink - Where they go.
  * @returns The last number sent now, or undefined when the client has gone.
  */
-async function sendLines(lines: Iterable<HolderLine>, after: number, sink: Sink): Promise<number | undefined> {
+async function sendLines(lines: Iterable<HolderLine> | AsyncIterable<HolderLine>, after: number, sink: Sink): Promise<number | undefined> {
   let last = after;
-  for (const line of lines) {
+  for await (const line of lines) {
     if (line.seq <= last) continue;
     if (!(await sink.send(line))) return undefined;
     last = line.seq;
@@ -103,7 +105,7 @@ function wakeAll(feed: Feed): void {
 function offer(client: Client, line: HolderLine): void {
   if (client.dropped) return;
   client.queue.push(line);
-  client.chars += line.text.length;
+  client.chars += line.text.length + LINE_CHARS;
   if (client.chars <= MAX_QUEUED_CHARS) return;
   client.dropped = true;
   client.queue = [];
@@ -118,7 +120,7 @@ function offer(client: Client, line: HolderLine): void {
  * @param afterSeq - That number.
  * @param sink - Where they go.
  */
-async function serve(feed: Feed, client: Client, history: Iterable<HolderLine>, afterSeq: number, sink: Sink): Promise<void> {
+async function serve(feed: Feed, client: Client, history: AsyncIterable<HolderLine>, afterSeq: number, sink: Sink): Promise<void> {
   let last = await sendLines(history, afterSeq, sink);
   while (last !== undefined) {
     const lines = await next(client, () => feed.ended, sink.signal);

@@ -1,4 +1,5 @@
 import type { ServerStateReport } from '@gsm/contract';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Sink, StreamSource } from '../src/ipc/stream.ts';
 import { eventHandlers, type EventDeps } from '../src/lifecycle/events.ts';
@@ -95,6 +96,24 @@ describe('streamEvents', () => {
     }
   });
 
+  it('does not repeat states when the changes after them are gone', async () => {
+    reports = [report('alpha', 'running'), report('beta', 'running')];
+    const events = handlers({ kept: 1 });
+    const items = await follow(events);
+    await vi.waitFor(() => { expect(items).toHaveLength(2); });
+    reports = [report('alpha', 'running')];
+    await sleep(60);
+    expect(items).toHaveLength(2);
+  });
+
+  it('gives every state for a number of another supervisor', async () => {
+    reports = [report('alpha', 'running')];
+    const first = await follow(handlers());
+    await vi.waitFor(() => { expect(first).toHaveLength(1); });
+    const other = await follow(handlers(), { afterSeq: first[0]?.seq });
+    await vi.waitFor(() => { expect(states(other)).toEqual([['alpha', 'running', false]]); });
+  });
+
   it('forgets a removed server and goes on after the states cannot be read', async () => {
     reports = [report('alpha', 'running')];
     let failing = true;
@@ -103,7 +122,13 @@ describe('streamEvents', () => {
     await vi.waitFor(() => { expect(log.error).toHaveBeenCalled(); });
     failing = false;
     await vi.waitFor(() => { expect(items).toHaveLength(1); });
-    reports = [];
-    await vi.waitFor(async () => { expect(await follow(events)).toEqual([]); });
+    const seen = (items[0] as Event).seq;
+    reports = [report('beta', 'stopped')];
+    await vi.waitFor(() => { expect(states(items).at(-1)).toEqual(['beta', 'stopped', false]); });
+    // Its changes go with it, for one that comes back too.
+    for (const request of [{}, { afterSeq: seen }]) {
+      const later = await follow(events, request);
+      await vi.waitFor(() => { expect(states(later)).toEqual([['beta', 'stopped', false]]); });
+    }
   });
 });

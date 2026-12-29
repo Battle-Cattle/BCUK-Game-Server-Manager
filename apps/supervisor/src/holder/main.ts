@@ -66,7 +66,10 @@ async function runRecorded(
     if (control.stopRequested()) return 'stopped';
     const { redactOutput } = launch.consoleFilter;
     // The only way from the game's output to the log, so nothing is stored unredacted.
-    const keep = (text: string): void => { feed.publish(consoleLog.append(redactLine(text, redactOutput))); };
+    const keep = (text: string): void => {
+      const line = consoleLog.append(redactLine(text, redactOutput));
+      if (line !== undefined) feed.publish(line);
+    };
     const onSpawn = (child: ChildProcess): void => {
       control.attach(child, record);
       readiness.attach(child, record);

@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { parseHolderLine, type HolderLine } from '@gsm/contract/launch';
 import { lastEntry, SAFE } from './log-file.ts';
 
@@ -42,10 +43,14 @@ function openFile(path: string): Opened | 'absent' | undefined {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : undefined;
   }
-  const stats = fstatSync(fd);
-  if (stats.isFile()) return { fd, size: stats.size };
-  closeSync(fd);
-  return undefined;
+  let size: number | undefined;
+  try {
+    const stats = fstatSync(fd);
+    size = stats.isFile() ? stats.size : undefined;
+  } finally {
+    if (size === undefined) closeSync(fd);
+  }
+  return size === undefined ? undefined : { fd, size };
 }
 
 /**
@@ -62,35 +67,56 @@ function isLogDirectory(directory: string): boolean {
 }
 
 /**
+ * Adds a file to those to be read, unless it and so every older one holds nothing wanted.
+ * @param files - The files to be read, newest first.
+ * @param file - The next older file, closed here when it is not kept.
+ * @param afterSeq - Lines up to this number are not wanted.
+ * @returns False when no older file is wanted.
+ */
+function keepFile(files: Opened[], file: Opened, afterSeq: number): boolean {
+  let wanted = false;
+  try {
+    const last = lastEntry(file.fd, file.size)?.seq;
+    wanted = last === undefined || last > afterSeq;
+  } finally {
+    if (!wanted) closeSync(file.fd);
+  }
+  if (wanted) files.push(file);
+  return wanted;
+}
+
+/**
  * Opens the files that may hold lines after a number, the newest first, so that a rotation meanwhile
- * shows a file twice rather than not at all.
+ * shows a file twice rather than not at all. A rotation moves one file at a time, so one missing name is
+ * passed over and only two in a row end the search.
  * @param directory - The server's log directory.
  * @param afterSeq - Lines up to this number are not wanted.
  * @returns The files, newest first.
  */
 function openFiles(directory: string, afterSeq: number): Opened[] {
   const files: Opened[] = [];
-  for (let index = 0; index < MAX_FILES; index += 1) {
-    const file = openFile(join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`));
-    // `console.log` is briefly not there during a rotation; the older ones are still wanted.
-    if (file === 'absent' && index > 0) break;
-    if (file === 'absent' || file === undefined) continue;
-    const last = lastEntry(file.fd, file.size)?.seq;
-    if (last !== undefined && last <= afterSeq) {
-      closeSync(file.fd);
-      break;
+  let missing = 0;
+  try {
+    for (let index = 0; index < MAX_FILES && missing < 2; index += 1) {
+      const file = openFile(join(directory, index === 0 ? 'console.log' : `console.${String(index)}.log`));
+      missing = file === 'absent' ? missing + 1 : 0;
+      if (file === 'absent' || file === undefined) continue;
+      if (!keepFile(files, file, afterSeq)) break;
     }
-    files.push(file);
+  } catch (error) {
+    for (const file of files) closeSync(file.fd);
+    throw error;
   }
   return files;
 }
 
 /**
- * The lines of one open file, as far as it went when it was opened.
+ * The lines of one open file, as far as it went when it was opened. Other work of the process runs between
+ * two chunks: the game writes these files, so how long reading them takes is not ours to say.
  * @param file - The file.
  * @yields Each line's text, without its line break.
  */
-function* textLines(file: Opened): Generator<string> {
+async function* textLines(file: Opened): AsyncGenerator<string> {
   let held: Buffer = Buffer.alloc(0);
   for (let position = 0; position < file.size; ) {
     const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, file.size - position));
@@ -103,6 +129,7 @@ function* textLines(file: Opened): Generator<string> {
       data = data.subarray(end + 1);
     }
     held = data.length > MAX_ENTRY_BYTES ? Buffer.alloc(0) : data;
+    await yieldToLoop();
   }
 }
 
@@ -111,9 +138,9 @@ function* textLines(file: Opened): Generator<string> {
  * @param file - The file.
  * @yields Each entry.
  */
-function* entriesOf(file: Opened): Generator<HolderLine, void> {
+async function* entriesOf(file: Opened): AsyncGenerator<HolderLine, void> {
   try {
-    for (const text of textLines(file)) {
+    for await (const text of textLines(file)) {
       const line = parseHolderLine(text);
       if (line !== undefined) yield line;
     }
@@ -127,7 +154,7 @@ function* entriesOf(file: Opened): Generator<HolderLine, void> {
  * @param files - The files, newest first.
  * @yields Each entry, oldest first.
  */
-function* allEntries(files: Opened[]): Generator<HolderLine, void> {
+async function* allEntries(files: Opened[]): AsyncGenerator<HolderLine, void> {
   try {
     for (let file = files.pop(); file !== undefined; file = files.pop()) yield* entriesOf(file);
   } finally {
@@ -141,9 +168,9 @@ function* allEntries(files: Opened[]): Generator<HolderLine, void> {
  * @param afterSeq - Only later entries are given.
  * @yields Each entry once, oldest first.
  */
-function* entries(files: Opened[], afterSeq: number): Generator<HolderLine, void> {
+async function* entries(files: Opened[], afterSeq: number): AsyncGenerator<HolderLine, void> {
   let seq = afterSeq;
-  for (const line of allEntries(files)) {
+  for await (const line of allEntries(files)) {
     if (line.seq <= seq) continue;
     seq = line.seq;
     yield line;
@@ -157,6 +184,6 @@ function* entries(files: Opened[], afterSeq: number): Generator<HolderLine, void
  * @param afterSeq - Lines up to this number are left out; -1 for all.
  * @returns The lines, oldest first; none when there is no log.
  */
-export function readHistory(directory: string, afterSeq: number): Generator<HolderLine, void> {
+export function readHistory(directory: string, afterSeq: number): AsyncGenerator<HolderLine, void> {
   return entries(isLogDirectory(directory) ? openFiles(directory, afterSeq) : [], afterSeq);
 }

@@ -33,18 +33,35 @@ interface Following {
   readonly sink: Sink;
   /** The last number sent. */
   last: number;
+  /** When the registration was last seen to be there, as `performance.now` counts. */
+  checked: number;
+}
+
+/**
+ * Whether the registration the stream was opened for is still there. Another registration of the ID is
+ * another server, whose output is not this client's.
+ * @param deps - What streaming works with.
+ * @param following - The stream.
+ * @returns False when it is gone.
+ */
+async function registered(deps: ConsoleDeps, following: Following): Promise<boolean> {
+  following.checked = performance.now();
+  return (await deps.store.read(following.serverId))?.registrationId === following.registrationId;
 }
 
 /**
  * Sends the lines the client has not had.
+ * @param deps - What streaming works with.
  * @param following - The stream.
  * @param lines - Lines in order.
- * @returns False when the client has gone.
+ * @returns False when the client has gone, or the registration has.
  */
-async function forward(following: Following, lines: Iterable<HolderLine> | AsyncIterable<HolderLine>): Promise<boolean> {
+async function forward(deps: ConsoleDeps, following: Following, lines: Iterable<HolderLine> | AsyncIterable<HolderLine>): Promise<boolean> {
   const { serverId, sink } = following;
   for await (const { seq, at, text } of lines) {
     if (seq <= following.last) continue;
+    // Looked at during the lines too, which may go on for as long as the holder serves.
+    if (performance.now() - following.checked >= (deps.pollConsoleMs ?? POLL_MS) && !(await registered(deps, following))) return false;
     if (!(await sink.send({ serverId, seq, at, text }))) return false;
     following.last = seq;
   }
@@ -63,7 +80,7 @@ async function pass(deps: ConsoleDeps, following: Following): Promise<boolean> {
   const { serverId, sink } = following;
   const holder = await openHolderConsole(holderSocketPath(deps.consoleDir, serverId), following.last, sink.signal);
   if (holder === undefined) return true;
-  return forward(following, holder === 'gone' ? readHistory(logDirectory(deps.gameStateDir, serverId), following.last) : holderLines(holder));
+  return forward(deps, following, holder === 'gone' ? readHistory(logDirectory(deps.gameStateDir, serverId), following.last) : holderLines(holder));
 }
 
 /**
@@ -73,10 +90,9 @@ async function pass(deps: ConsoleDeps, following: Following): Promise<boolean> {
  * @param following - The stream.
  */
 async function follow(deps: ConsoleDeps, following: Following): Promise<void> {
-  const { serverId, registrationId, sink } = following;
+  const { sink } = following;
   while (!sink.signal.aborted) {
-    // Another registration of the ID is another server, whose output is not this client's.
-    if ((await deps.store.read(serverId))?.registrationId !== registrationId) return;
+    if (!(await registered(deps, following))) return;
     if (!(await pass(deps, following))) return;
     await sleep(deps.pollConsoleMs ?? POLL_MS, undefined, { signal: sink.signal }).catch(() => undefined);
   }
@@ -94,7 +110,7 @@ async function streamConsole(deps: ConsoleDeps, serverId: string, afterSeq = -1)
   const record = await stored(deps.log, serverId, () => deps.store.read(serverId));
   if (record === undefined) throw new RefusedError('unknown-server');
   const { registrationId } = record;
-  return (sink) => follow(deps, { serverId, registrationId, sink, last: afterSeq });
+  return (sink) => follow(deps, { serverId, registrationId, sink, last: afterSeq, checked: 0 });
 }
 
 /**

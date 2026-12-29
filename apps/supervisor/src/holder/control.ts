@@ -55,7 +55,7 @@ export interface RunControl {
    * @throws {RefusedError} `refused` by the filter, `busy` when the game is not reading, `conflict` for
    *   another start or when there is no game to take it.
    */
-  input(request: HolderRequest<'input'>): void;
+  input(request: HolderRequest<'input'>): Promise<void>;
   /** @returns True once systemd has asked for a stop. */
   stopRequested(): boolean;
 }
@@ -140,9 +140,9 @@ export function createRunControl(subject: RunSubject): RunControl {
     },
     stopRequested: () => systemAsked,
     console: (request) => subject.feed.stream(request.afterSeq ?? -1),
-    input: (request) => {
+    input: async (request) => {
       if (request.startId !== startId || !running(game?.child)) throw new RefusedError('conflict');
-      const sent = consoleInput(game.child.stdin, subject.refuseInput)(request.text);
+      const sent = await consoleInput(game.child.stdin, subject.refuseInput)(request.text);
       if (sent !== 'sent') throw new RefusedError(NOT_SENT[sent]);
     },
   };

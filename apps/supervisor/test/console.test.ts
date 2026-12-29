@@ -35,7 +35,11 @@ afterEach(() => {
 });
 
 const write = (name: string, text: string): void => { writeFileSync(join(logs, name), text); };
-const seqs = (afterSeq: number, directory = logs): number[] => [...readHistory(directory, afterSeq)].map((entry) => entry.seq);
+async function seqs(afterSeq: number, directory = logs): Promise<number[]> {
+  const found: number[] = [];
+  for await (const entry of readHistory(directory, afterSeq)) found.push(entry.seq);
+  return found;
+}
 
 /**
  * A sink that keeps what it is sent, and whose client can be made to leave.
@@ -72,35 +76,41 @@ async function serve(name: string, handle: Parameters<typeof createServer>[1]): 
 }
 
 describe('reading a log back', () => {
-  it('gives the lines of every file after a number, oldest first, once', () => {
+  it('gives the lines of every file after a number, oldest first, once', async () => {
     write('console.2.log', entries(0, 1));
     write('console.1.log', `${entries(2, 3)}not an entry\n${entries(3)}`);
     write('console.log', `${entries(4, 5)}{"seq":6`);
-    expect(seqs(-1)).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(seqs(3)).toEqual([4, 5]);
-    expect(seqs(5)).toEqual([]);
+    expect(await seqs(-1)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(await seqs(3)).toEqual([4, 5]);
+    expect(await seqs(5)).toEqual([]);
   });
 
-  it('keeps the older files when the current one is between two, and copes with a huge broken line', () => {
+  it('keeps the older files when the current one is between two, and copes with a huge broken line', async () => {
     write('console.1.log', `${'x'.repeat(200_000)}\n${entries(1)}`);
-    expect(seqs(-1)).toEqual([1]);
+    expect(await seqs(-1)).toEqual([1]);
   });
 
-  it('can be left part of the way', () => {
+  it('passes over a name that a rotation has left free', async () => {
+    write('console.2.log', entries(0, 1));
+    write('console.log', entries(2));
+    expect(await seqs(-1)).toEqual([0, 1, 2]);
+  });
+
+  it('can be left part of the way', async () => {
     write('console.1.log', entries(0, 1));
     write('console.log', entries(2));
     const history = readHistory(logs, -1);
-    expect(history.next().value).toMatchObject({ seq: 0 });
-    expect(history.return().done).toBe(true);
+    expect((await history.next()).value).toMatchObject({ seq: 0 });
+    expect((await history.return()).done).toBe(true);
   });
 
-  it('reads nothing through a linked directory or a file that is not one', () => {
+  it('reads nothing through a linked directory or a file that is not one', async () => {
     write('console.log', entries(0));
     symlinkSync(logs, join(dir, 'logs', 'beta'));
-    expect(seqs(-1, join(dir, 'logs', 'beta'))).toEqual([]);
-    expect(seqs(-1, join(dir, 'logs', 'gamma'))).toEqual([]);
+    expect(await seqs(-1, join(dir, 'logs', 'beta'))).toEqual([]);
+    expect(await seqs(-1, join(dir, 'logs', 'gamma'))).toEqual([]);
     mkdirSync(join(logs, 'console.1.log'));
-    expect(seqs(-1)).toEqual([0]);
+    expect(await seqs(-1)).toEqual([0]);
   });
 });
 
@@ -119,6 +129,16 @@ describe('the console feed', () => {
     await vi.waitFor(() => { expect(items.map((item) => item.seq)).toEqual([1, 2]); });
     feed.close();
     await done;
+  });
+
+  it('drops a client with too many empty lines waiting', async () => {
+    const feed = createConsoleFeed();
+    feed.open(logs);
+    const source = feed.stream(-1);
+    for (let seq = 0; seq <= 9000; seq += 1) feed.publish(line(seq, ''));
+    const { sink, items } = collector();
+    await source(sink);
+    expect(items).toEqual([]);
   });
 
   it('refuses before there is a log and beyond its clients, and frees a place when one leaves', async () => {
@@ -253,6 +273,19 @@ describe('streamConsole', () => {
     registrationId = 'two';
     await done;
     expect(items).toHaveLength(3);
+  });
+
+  it('stops in the middle of a holder’s lines once the registration is gone', async () => {
+    let seq = 0;
+    await serve('alpha.sock', (_request, response) => {
+      const timer = setInterval(() => { response.write(entries(seq++)); }, 5);
+      response.on('close', () => { clearInterval(timer); });
+    });
+    const { sink, items } = collector();
+    const done = (await open())(sink);
+    await vi.waitFor(() => { expect(items.length).toBeGreaterThan(2); });
+    registrationId = undefined;
+    await done;
   });
 
   it('ends when its client leaves', async () => {

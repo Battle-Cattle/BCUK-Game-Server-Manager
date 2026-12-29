@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { OperationName, ServerState, ServerStateReport } from '@gsm/contract';
 import type { Logger } from '@gsm/contract/runtime';
@@ -34,14 +35,21 @@ export interface EventDeps {
 
 /** The changes seen, shared by every stream. */
 interface Changes {
-  /** Looks at the states now; calls made while a look is under way share it. */
+  /** Looks at the states, unless that was just done; calls made while a look is under way share it. */
   look(): Promise<void>;
   /**
    * What a client has not had.
    * @param seq - The last number it got, or undefined when it has none.
-   * @returns The changes since, or, when they are not all kept, each server's latest.
+   * @returns The changes since, or, when they are not all kept, each server's latest, and the number the
+   *   client is up to date with once it has them.
    */
-  since(seq: number | undefined): readonly StateEvent[];
+  since(seq: number | undefined): Missed;
+}
+
+/** What a client has not had. */
+interface Missed {
+  readonly events: readonly StateEvent[];
+  readonly upTo: number;
 }
 
 /** What has been seen so far. */
@@ -51,6 +59,8 @@ interface Seen {
   /** The number of this process's first change. */
   readonly first: number;
   next: number;
+  /** The newest number no longer kept for want of room. */
+  dropped: number;
 }
 
 /**
@@ -69,7 +79,18 @@ function note(seen: Seen, report: ServerStateReport, kept: number): void {
   seen.next += 1;
   seen.latest.set(serverId, event);
   seen.recent.push(event);
-  if (seen.recent.length > kept) seen.recent.shift();
+  if (seen.recent.length > kept) seen.dropped = seen.recent.shift()?.seq ?? seen.dropped;
+}
+
+/**
+ * Forgets a server that is gone, its kept changes too, so they are not taken for those of one registered
+ * under the ID later.
+ * @param seen - What has been seen.
+ * @param serverId - The server.
+ */
+function retire(seen: Seen, serverId: string): void {
+  seen.latest.delete(serverId);
+  seen.recent.splice(0, seen.recent.length, ...seen.recent.filter((event) => event.serverId !== serverId));
 }
 
 /**
@@ -81,7 +102,7 @@ async function update(deps: EventDeps, seen: Seen): Promise<void> {
   const reports = await deps.states();
   for (const report of reports) note(seen, report, deps.kept ?? KEPT);
   const present = new Set(reports.map((report) => report.serverId));
-  for (const serverId of seen.latest.keys()) if (!present.has(serverId)) seen.latest.delete(serverId);
+  for (const serverId of seen.latest.keys()) if (!present.has(serverId)) retire(seen, serverId);
 }
 
 /**
@@ -90,28 +111,35 @@ async function update(deps: EventDeps, seen: Seen): Promise<void> {
  * @param seq - The last number it got, or undefined when it has none.
  * @returns The changes since, or, when they are not all kept, each server's latest.
  */
-function since(seen: Seen, seq: number | undefined): readonly StateEvent[] {
-  const { latest, recent, first, next } = seen;
+function since(seen: Seen, seq: number | undefined): Missed {
+  const { latest, recent, first, next, dropped } = seen;
+  const upTo = next - 1;
   // Every change after `seq` is still kept, and `seq` is one of this process's.
-  const oldest = recent[0]?.seq ?? next;
-  if (seq !== undefined && seq >= first && seq >= oldest - 1 && seq < next) return recent.filter((event) => event.seq > seq);
-  return [...latest.values()].sort((a, b) => a.seq - b.seq);
+  if (seq !== undefined && seq >= first && seq >= dropped && seq < next) return { events: recent.filter((event) => event.seq > seq), upTo };
+  return { events: [...latest.values()].sort((a, b) => a.seq - b.seq), upTo };
 }
 
 /**
- * Keeps the latest state of each server and the recent changes. Numbers begin at the time of the start in
- * milliseconds, so those of an earlier supervisor are older than any kept and are not taken for this one's.
+ * Keeps the latest state of each server and the recent changes. Numbers begin at a random place, so those of
+ * an earlier supervisor are not taken for this one's, whatever its clock said.
  * @param deps - What following states works with.
  * @returns The changes, with none seen yet.
  */
 function createChanges(deps: EventDeps): Changes {
-  const first = Date.now();
-  const seen: Seen = { latest: new Map(), recent: [], first, next: first };
+  // At most 2^52, so every later number is still exact.
+  const first = randomInt(1, 2 ** 20) * 2 ** 32;
+  const seen: Seen = { latest: new Map(), recent: [], first, next: first, dropped: first - 1 };
+  // A little under the poll, so a stream's own next look is not put off by a timer that fires early.
+  const fresh = (deps.pollEventsMs ?? POLL_MS) * 0.9;
+  let looked = -Infinity;
   let looking: Promise<void> | undefined;
   return {
     look: () => {
-      looking ??= update(deps, seen).finally(() => { looking = undefined; });
-      return looking;
+      if (looking === undefined && performance.now() - looked >= fresh) {
+        looked = performance.now();
+        looking = update(deps, seen).finally(() => { looking = undefined; });
+      }
+      return looking ?? Promise.resolve();
     },
     since: (seq) => since(seen, seq),
   };
@@ -126,16 +154,17 @@ interface Wanted {
 /**
  * Sends the changes a client has not had.
  * @param wanted - The server, or all, and the last number the client got, which is brought up to date.
- * @param events - What the changes hold since that number.
+ * @param missed - What the client has not had since that number.
  * @param sink - Where they go.
  * @returns False when the client has gone.
  */
-async function sendChanges(wanted: Wanted, events: readonly StateEvent[], sink: Sink): Promise<boolean> {
+async function sendChanges(wanted: Wanted, missed: Missed, sink: Sink): Promise<boolean> {
+  const { events, upTo } = missed;
   for (const event of events) {
-    wanted.afterSeq = event.seq;
     if (wanted.serverId !== undefined && event.serverId !== wanted.serverId) continue;
     if (!(await sink.send(event))) return false;
   }
+  wanted.afterSeq = upTo;
   return true;
 }
 

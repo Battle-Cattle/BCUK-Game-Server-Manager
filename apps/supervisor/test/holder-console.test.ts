@@ -92,10 +92,10 @@ describe('console input', () => {
     typed = '';
   });
 
-  it('writes an allowed line to the game', () => {
+  it('writes an allowed line to the game', async () => {
     const send = consoleInput(stdin(), [...rules]);
-    expect(send('say hello')).toBe('sent');
-    expect(send('/update apply')).toBe('sent');
+    await expect(send('say hello')).resolves.toBe('sent');
+    await expect(send('/update apply')).resolves.toBe('sent');
     expect(typed).toBe('say hello\n/update apply\n');
   });
 
@@ -111,19 +111,26 @@ describe('console input', () => {
     '/auth',
     '\u200B/update apply --confirm',
     '/update\u200B apply --confirm',
-  ])('refuses %j', (line) => {
-    expect(consoleInput(stdin(), [...rules])(line)).toBe('refused');
+  ])('refuses %j', async (line) => {
+    await expect(consoleInput(stdin(), [...rules])(line)).resolves.toBe('refused');
     expect(typed).toBe('');
   });
 
-  it('says when the game has no input, or is not reading it', () => {
-    expect(consoleInput(undefined, [])('a')).toBe('closed');
+  it('says when the game has no input, or is not reading it', async () => {
+    await expect(consoleInput(undefined, [])('a')).resolves.toBe('closed');
     const ended = stdin();
     ended.end();
-    expect(consoleInput(ended, [])('a')).toBe('closed');
+    await expect(consoleInput(ended, [])('a')).resolves.toBe('closed');
     const stuck = new Writable({ write: () => undefined });
     stuck.write('x'.repeat(70_000));
-    expect(consoleInput(stuck, [])('a')).toBe('busy');
+    await expect(consoleInput(stuck, [])('a')).resolves.toBe('busy');
+  });
+
+  it('says when a write fails, and takes one still waiting as sent', async () => {
+    const broken = new Writable({ write: (_chunk, _encoding, done) => { done(new Error('EPIPE')); } });
+    broken.on('error', () => undefined);
+    await expect(consoleInput(broken, [])('a')).resolves.toBe('closed');
+    await expect(consoleInput(new Writable({ write: () => undefined }), [])('a')).resolves.toBe('sent');
   });
 });
 
