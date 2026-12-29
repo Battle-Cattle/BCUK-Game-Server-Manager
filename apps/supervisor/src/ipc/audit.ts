@@ -62,6 +62,23 @@ export interface StartRecord {
   readonly handoff?: 'done' | 'failed' | 'unknown';
 }
 
+/** A graceful stop or restart that was asked for, or a stop that ran past its deadline. */
+export interface StopRecord {
+  readonly type: 'server.stop' | 'server.restart';
+  readonly serverId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly requestId: string;
+  /** For a restart. */
+  readonly applyUpdate?: boolean;
+  /** `success` says the stop was handed over, not that the game has ended. */
+  readonly outcome: 'success' | 'failure' | 'denied';
+  /** What the holder answered; absent when it was not asked. */
+  readonly handoff?: 'done' | 'failed' | 'unknown';
+  /** The game had not ended by the stop's deadline. */
+  readonly timedOut?: true;
+}
+
 /** A registered job that was asked for and passed every check. */
 interface JobRecord {
   readonly serverId: string;
@@ -111,6 +128,12 @@ export interface AuditSink {
    * @param record - The start.
    */
   started(record: StartRecord): void;
+  /**
+   * Writes one audit line for a graceful stop or restart. A failed write is logged and remembered,
+   * never thrown: a stop that the holder was sent stands.
+   * @param record - The stop.
+   */
+  stopped(record: StopRecord): void;
   /**
    * Writes one audit line for a job request that passed every check. Its outcome is `failure` while
    * nothing runs a job (#155). A failed write is logged and remembered, never thrown.
@@ -215,6 +238,19 @@ export function createAuditSink(auditDir: string, log: Logger): AuditSink {
         { ...event, type: 'server.start', outcome: record.outcome, details: { reason: 'user', applyUpdate: record.applyUpdate, ...(record.handoff === undefined ? {} : { handoff: record.handoff }), ...role } },
         { type: 'server.start', serverId: record.serverId },
       );
+    },
+    stopped: (record) => {
+      const { event, role } = requested(record);
+      const { type, applyUpdate, handoff, timedOut } = record;
+      const details = {
+        reason: 'user',
+        ...(type === 'server.stop' ? { graceful: true } : {}),
+        ...(applyUpdate === undefined ? {} : { applyUpdate }),
+        ...(handoff === undefined ? {} : { handoff }),
+        ...(timedOut === undefined ? {} : { timedOut }),
+        ...role,
+      };
+      append({ ...event, type, outcome: record.outcome, details }, { type, serverId: record.serverId });
     },
     jobRequested: (record) => {
       const { event, role } = requested(record);

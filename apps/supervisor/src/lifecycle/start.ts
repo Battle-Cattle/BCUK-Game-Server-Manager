@@ -8,22 +8,20 @@ import { DirectoryError, verifyDirectoryIdentity } from '../directories/verify.t
 import { unitName, type IdentitySources } from '../identity/verify.ts';
 import type { AuditSink, StartRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
-import { STATUS } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import { stored } from '../ipc/stored.ts';
 import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
+import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import { watchReadiness } from './ready.ts';
-import { reportOf, unreadableReport, type Evidence } from './report.ts';
+import { reportOf, type Evidence } from './report.ts';
 import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
 
 /** How long a start is watched after systemd has answered, and how often. */
 const WATCH_MS = 2000;
 const POLL_MS = 100;
-/** The latest a start is answered, from when it was asked for: before the API stops waiting. */
-const ANSWER_MS = 7000;
 
 /** What starting works with. */
 export interface StartDeps extends EvidenceDeps {
@@ -46,8 +44,8 @@ export interface StartDeps extends EvidenceDeps {
   readonly answerMs?: number;
 }
 
-/** A `start` request that passed its schema. */
-interface StartBody {
+/** A `start` request that passed its schema, or the start half of a restart. */
+export interface StartBody {
   readonly serverId: string;
   readonly actor: Actor;
   readonly applyUpdate?: true;
@@ -83,16 +81,17 @@ async function recordOf(deps: StartDeps, serverId: string): Promise<StateRecord>
  * operation is over only when the unit has ended with nothing left and the holder recorded the exit.
  * @param deps - What starting works with.
  * @param record - The record, read under the lock still held.
+ * @param replaces - The `attemptId` of a restart whose stop is over, which this start takes the place of.
  * @throws {RefusedError} `conflict`. Left-over processes mark the server `stale` first.
  */
-async function requireIdleUnit(deps: StartDeps, record: StateRecord): Promise<void> {
+async function requireIdleUnit(deps: StartDeps, record: StateRecord, replaces?: string): Promise<void> {
   const { unit, holder, processes } = await evidenceOf(deps, record);
   if (unit === undefined || !ENDED.has(unit.activeState)) throw new RefusedError('conflict');
   if (processes) {
     await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
     throw new RefusedError('conflict');
   }
-  if (record.op !== undefined && !hasExit(holder)) throw new RefusedError('conflict');
+  if (record.op !== undefined && record.op.attemptId !== replaces && !hasExit(holder)) throw new RefusedError('conflict');
 }
 
 /**
@@ -183,14 +182,15 @@ async function abandon(deps: StartDeps, before: StateRecord, startId: string): P
  * Checks a start and writes its intent. The caller holds the server's lock.
  * @param deps - What starting works with.
  * @param request - The request.
+ * @param replaces - See {@link requireIdleUnit}.
  * @returns The attempt.
  * @throws {RefusedError} `unknown-server`, `conflict` while anything of the server may run, or `refused`
  * for a definition, directory or runtime that must not be started.
  */
-async function prepare(deps: StartDeps, request: StartBody): Promise<Attempt> {
+export async function prepare(deps: StartDeps, request: StartBody, replaces?: string): Promise<Attempt> {
   const { serverId, actor } = request;
   const record = await recordOf(deps, serverId);
-  await requireIdleUnit(deps, record);
+  await requireIdleUnit(deps, record, replaces);
   const loaded = await deps.store.loadForStart(serverId);
   if (!loaded.ok) throw new RefusedError('refused');
   await requireDirectories(deps, record);
@@ -287,7 +287,18 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
     deps.audit.started(auditOf(request, 'denied'));
     throw new RefusedError('refused');
   }
-  const attempt = await deps.serverLock(request.serverId, () => prepare(deps, request));
+  return launch(deps, request, await deps.serverLock(request.serverId, () => prepare(deps, request)));
+}
+
+/**
+ * Starts the unit of a prepared start and watches it, without the server's lock.
+ * @param deps - What starting works with.
+ * @param request - The request.
+ * @param attempt - What {@link prepare} wrote.
+ * @returns The state of the server.
+ * @throws {RefusedError} `conflict` when systemd refused the start over left-over processes.
+ */
+export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt): Promise<ServerStateReport> {
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
   deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
   try {
@@ -301,48 +312,18 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
 }
 
 /**
- * A start that failed after it was answered. The interface audits a refusal it answers with, so one
- * that comes too late for that is audited here.
- * @param deps - What starting works with.
- * @param request - The request.
- * @param error - What was thrown.
- */
-function lateFailure(deps: StartDeps, request: StartBody, error: unknown): void {
-  const { serverId, actor } = request;
-  deps.log.warn({ serverId, err: error }, 'a start failed after it was answered');
-  // `refused` for an update was already audited as a start.
-  if (!(error instanceof RefusedError) || request.applyUpdate === true) return;
-  deps.audit.refused({ code: error.code, status: STATUS[error.code], operation: 'start', serverId, requestId: actor.requestId });
-}
-
-/**
- * `start`, answered before the API stops waiting. Preparing and starting can each wait for `systemctl`,
- * so the answer may have to be `unknown`: the start goes on, and settles the record as it would have.
- * @param deps - What starting works with.
- * @param request - The request.
- * @returns As {@link start}, or `unknown` when it has not finished in time.
- */
-async function startWithin(deps: StartDeps, request: StartBody): Promise<ServerStateReport> {
-  const { serverId } = request;
-  const timer = new AbortController();
-  const work = start(deps, request);
-  const late = sleep(deps.answerMs ?? ANSWER_MS, undefined, { signal: timer.signal }).then(() => {
-    work.catch((error: unknown) => { lateFailure(deps, request, error); });
-    return unreadableReport(serverId, 'the start had not finished in time');
-  });
-  try {
-    return await Promise.race([work, late]);
-  } finally {
-    timer.abort();
-  }
-}
-
-/**
  * The handler for starting a server.
  * @param deps - Store, systemctl client, the holders' records, policy, audit sink, logger and the per-server lock.
  * @returns The handler, for the local interface.
  */
 export function startHandlers(deps: StartDeps): Readonly<Partial<Record<OperationName, Handler>>> {
   // The router has checked the request against the operation's schema before a handler sees it.
-  return { start: (request) => startWithin(deps, request as unknown as StartBody) };
+  return {
+    start: (request) => {
+      const body = request as unknown as StartBody;
+      const { serverId, actor, applyUpdate } = body;
+      const answered = { operation: 'start' as const, serverId, requestId: actor.requestId, audited: applyUpdate === true };
+      return answerWithin(deps, answered, start(deps, body));
+    },
+  };
 }
