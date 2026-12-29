@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration, ServerStateReport } from '@gsm/contract';
@@ -9,6 +9,7 @@ import { identifyOwnProcess, readBootId } from '../src/identity/proc.ts';
 import { createIdentitySources } from '../src/identity/sources.ts';
 import { createAuditSink, type AuditSink } from '../src/ipc/audit.ts';
 import { stateHandlers } from '../src/lifecycle/handlers.ts';
+import { isIdle } from '../src/lifecycle/idle.ts';
 import { startHandlers, type StartDeps } from '../src/lifecycle/start.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import { createDefinitionStore, type DefinitionStore } from '../src/store/definitions.ts';
@@ -471,10 +472,50 @@ describe('readiness', () => {
   it('keeps the operation when the timeout comes before there is a run', async () => {
     await register(readiness(100));
     const shown = script();
-    shown.onStart = () => { shown.shown = active; };
+    // The holder never got as far as recording the game.
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      await holderRecord(startId);
+    };
     await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
     await settled('failed');
     expect(await record()).toHaveProperty('op');
+    const stored = await store.read('alpha');
+    expect(stored !== undefined && isIdle(stored)).toBe(false);
+  });
+
+  it('watches on past the deadline while an ended unit has a holder record that cannot be read', async () => {
+    await register(readiness(200));
+    const shown = script();
+    let started = '';
+    shown.onStart = async (startId) => {
+      started = startId;
+      await holderRecord(startId);
+      writeFileSync(join(dir, 'game/runs/alpha', `${startId}.json`), 'not a record');
+      shown.shown = unit();
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    await holderRecord(started, { exit: EXIT });
+    await settled('failed');
+    expect(await record()).toMatchObject({ detail: 'the game has exited' });
+    expect(await record()).not.toHaveProperty('op');
+  });
+
+  it('does not call a ready game stale while its executable cannot be looked at', async () => {
+    symlinkSync(process.execPath, join(dir, 'gone'));
+    await register({ ...readiness(1500), executable: 'gone' });
+    const shown = script();
+    shown.onStart = async (startId) => {
+      shown.shown = active;
+      // The registered executable is checked before the unit is started, and gone when it is next looked at.
+      rmSync(join(dir, 'gone'));
+      await holderRecord(startId, { game: goneGame([join(dir, 'gone'), '-e', RUNNING_GAME]), readyAt: new Date().toISOString() });
+    };
+    await start(depsOf({ systemctl: scripted(shown), watchMs: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
   });
 
   it('is never running when a launcher execs another program before it is ready', async () => {

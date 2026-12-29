@@ -52,15 +52,15 @@ function timedOut(record: StateRecord): Verdict {
  * Whether the game the holder says is ready runs the registered executable.
  * @param argv - The registered command line, whose first entry is the executable.
  * @param game - The game as the holder recorded it at readiness.
- * @returns False also when the file cannot be read.
+ * @returns Undefined when the file cannot be read, which says nothing of what runs.
  */
-async function runsRegistered(argv: readonly string[], game: Ready['game']): Promise<boolean> {
+async function runsRegistered(argv: readonly string[], game: Ready['game']): Promise<boolean | undefined> {
   const [executable = ''] = argv;
   try {
     const { dev, ino } = await stat(executable, { bigint: true });
     return String(dev) === game.executable.device && String(ino) === game.executable.inode;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -84,10 +84,10 @@ async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, ar
   const gameUid = (await stat(deps.gameStateDir)).uid;
   const found: Verification = await verifyRun(state, deps.sources, { argv, gameUid, supervisorUid: process.getuid?.() ?? 0, stopTimedOut: false });
   const registered = await runsRegistered(argv, ready.game);
-  if (!registered || (!found.ok && NOT_THE_REGISTERED.has(found.reason))) {
+  if (registered === false || (!found.ok && NOT_THE_REGISTERED.has(found.reason))) {
     return { done: true, change: marked(state, 'stale', 'the ready game is not the registered one') };
   }
-  if (!found.ok) return WAIT;
+  if (registered === undefined || !found.ok) return WAIT;
   return { done: true, change: { lifecycle: 'running', desired: 'running', run: found.run } };
 }
 
@@ -152,7 +152,8 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   if (ENDED.has(unit.activeState)) {
     const settled = endedStart(record, evidence, outcome);
     // While something of it is left, its going can still settle the start.
-    return settled.done ? settled : { done: late && !evidence.processes };
+    // Nor is a record that cannot be used given up on: it may be read at the next look.
+    return settled.done ? settled : { done: late && !evidence.processes && evidence.holder !== 'unusable' };
   }
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
