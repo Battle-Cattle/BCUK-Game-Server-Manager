@@ -314,6 +314,58 @@ describe('safety', () => {
     expect(await stored()).toMatchObject({ lifecycle: 'running' });
     expect(await stored()).not.toHaveProperty('op');
     expect(await alive()).toBe(true);
+    expect(audited('server.stop')).toMatchObject([{ outcome: 'failure' }]);
+  });
+
+  it('keeps the stale mark when it cannot be read back after the start half is refused', async () => {
+    await running(OBEDIENT);
+    const own = identifyOwnProcess(process.pid);
+    if (own === undefined) throw new Error('nothing to record');
+    const { pid, startTicks, executable } = own;
+    let looks = 0;
+    let broken = false;
+    const flaky: DefinitionStore = {
+      ...store,
+      setProcessState: async (...call) => {
+        const saved = await store.setProcessState(...call);
+        if (call[2].lifecycle === 'stale') broken = true;
+        return saved;
+      },
+      read: async (serverId) => {
+        if (broken) {
+          broken = false;
+          throw new Error('EIO');
+        }
+        const found = await store.read(serverId);
+        if (found?.op?.kind !== 'restart' || found.run === undefined || (await alive()) || ++looks < 2) return found;
+        return { ...found, run: { ...found.run, game: { pid, startTicks, executable } } };
+      },
+    };
+    await ask('restart', stopDeps({ store: flaky }));
+    await settled('stale');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await stored()).toMatchObject({ lifecycle: 'stale', op: { kind: 'restart' } });
+  });
+
+  it('records a stop of a server with nothing left whose state cannot be saved', async () => {
+    await register({ stop: command() });
+    await expect(ask('gracefulStop', stopDeps({ store: failingAfter('stopped') }))).rejects.toThrow('EIO');
+    expect(audited('server.stop')).toMatchObject([{ outcome: 'failure' }]);
+  });
+
+  it('records the timeout of a stop that an ordinary start takes the place of', async () => {
+    await running(SLOW, command(200));
+    await ask('gracefulStop', stopDeps({ pollStopMs: 60_000 }));
+    await vi.waitFor(async () => { expect(await alive()).toBe(false); });
+    await start();
+    expect(timeouts('stop')).toHaveLength(1);
+  });
+
+  it('records a restart whose new launch systemd refuses', async () => {
+    await register({ stop: command() });
+    const { systemctl } = depsOf();
+    await ask('restart', stopDeps({ systemctl: { ...systemctl, start: () => Promise.resolve('failed') } }));
+    expect(audited('server.restart')).toMatchObject([{ outcome: 'success' }, { outcome: 'failure' }]);
   });
 
   it('audits a timeout whose write fails although it is in place', async () => {
@@ -372,15 +424,21 @@ describe('audit', () => {
   });
 
   it('records no timeout while the unit cannot be read', async () => {
-    await running(DEAF, command(300));
+    await running(DEAF, command(60_000));
     let blind = false;
     const { systemctl } = depsOf();
     await ask('gracefulStop', stopDeps({ systemctl: { ...systemctl, show: (name) => (blind ? Promise.resolve(undefined) : systemctl.show(name)) } }));
     blind = true;
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(timeouts('stop')).toHaveLength(0);
-    blind = false;
-    await vi.waitFor(() => { expect(timeouts('stop')).toHaveLength(1); }, { timeout: 5000 });
+    const later = Date.now() + 120_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(timeouts('stop')).toHaveLength(0);
+      blind = false;
+      await vi.waitFor(() => { expect(timeouts('stop')).toHaveLength(1); }, { timeout: 5000 });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('records a refused handoff though the record cannot be put back', async () => {

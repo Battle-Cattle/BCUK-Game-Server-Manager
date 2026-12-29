@@ -18,6 +18,7 @@ import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import { watchReadiness } from './ready.ts';
 import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
 import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
+import { auditTimeout } from './stop-audit.ts';
 
 /** How long a start is watched after systemd has answered, and how often. */
 const WATCH_MS = 2000;
@@ -85,8 +86,11 @@ async function recordOf(deps: StartDeps, serverId: string): Promise<StateRecord>
  * @throws {RefusedError} `conflict`. Left-over processes mark the server `stale` first.
  */
 async function requireIdleUnit(deps: StartDeps, record: StateRecord, replaces?: string): Promise<void> {
-  const { unit, holder, processes } = await evidenceOf(deps, record);
+  const evidence = await evidenceOf(deps, record);
+  const { unit, holder, processes } = evidence;
   if (unit === undefined || !ENDED.has(unit.activeState)) throw new RefusedError('conflict');
+  // A stop past its deadline is about to be replaced or marked `stale`, maybe before its watcher has looked.
+  auditTimeout(deps, record, evidence);
   if (processes) {
     await save(deps.store, record, marked(record, 'stale', LEFT_OVER));
     throw new RefusedError('conflict');
@@ -299,12 +303,14 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
  * @param deps - What starting works with.
  * @param request - The request.
  * @param attempt - What {@link prepare} wrote.
+ * @param handed - Told what `systemctl start` answered.
  * @returns The state of the server.
  * @throws {RefusedError} `conflict` when systemd refused the start over left-over processes.
  */
-export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt): Promise<ServerStateReport> {
+export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt, handed?: (outcome: SystemctlOutcome) => void): Promise<ServerStateReport> {
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
   deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
+  handed?.(outcome);
   try {
     return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
   } finally {

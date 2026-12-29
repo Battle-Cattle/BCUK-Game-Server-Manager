@@ -13,8 +13,9 @@ import { answerWithin } from './answer.ts';
 import { evidenceOf } from './evidence.ts';
 import { reportOf, stopPastDeadline } from './report.ts';
 import { marked, save, type Attempt, type Verdict } from './settle.ts';
-import { launch, prepare } from './start.ts';
-import { audit, auditTimeout, follow, nothingLeft, saveStopped, type Kind, type StopBody, type StopDeps } from './stop-watch.ts';
+import { prepare } from './start.ts';
+import { audit, auditTimeout, nothingLeft, type Kind, type StopBody } from './stop-audit.ts';
+import { follow, launchAgain, saveStopped, type StopDeps } from './stop-watch.ts';
 
 /** How long a stop is watched before it is answered. */
 const WATCH_MS = 2000;
@@ -93,7 +94,12 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
     prevDesired: record.desired,
     applyUpdate: false,
   };
-  await writeStop(deps, record, { lifecycle: 'stopping', desired: kind === 'restart' ? 'running' : 'stopped', run, op });
+  try {
+    await writeStop(deps, record, { lifecycle: 'stopping', desired: kind === 'restart' ? 'running' : 'stopped', run, op });
+  } catch (error) {
+    audit(deps, kind, request, { outcome: 'failure' });
+    throw error;
+  }
   const path = holderSocketPath(deps.consoleDir, serverId);
   const answer = await askHolder(path, 'stop', { startId: run.startId, attemptId: op.attemptId, actor }, STOP_MS);
   if (answer.kind === 'ok') {
@@ -165,19 +171,16 @@ function requireFree(record: StateRecord): void {
  * @returns What there is left to do.
  */
 async function alreadyStopped(deps: StopDeps, kind: Kind, request: StopBody, record: StateRecord): Promise<Begun> {
-  if (kind === 'stop') await saveStopped(deps, record);
-  if (kind === 'stop') {
-    audit(deps, kind, request, { outcome: 'success' });
-    return { over: true };
-  }
+  let start: Attempt | undefined;
   try {
-    const start = await prepare(deps, request, record.op?.attemptId);
-    audit(deps, kind, request, { outcome: 'success' });
-    return { start };
+    if (kind === 'stop') await saveStopped(deps, record);
+    else start = await prepare(deps, request, record.op?.attemptId);
   } catch (error) {
     audit(deps, kind, request, { outcome: 'failure' });
     throw error;
   }
+  audit(deps, kind, request, { outcome: 'success' });
+  return start === undefined ? { over: true } : { start };
 }
 
 /**
@@ -235,7 +238,7 @@ async function stopOrRestart(deps: StopDeps, kind: Kind, request: StopBody): Pro
   }
   const { serverId } = request;
   const begun = await deps.serverLock(serverId, () => begin(deps, kind, request));
-  if ('start' in begun) return launch(deps, request, begun.start);
+  if ('start' in begun) return launchAgain(deps, request, begun.start);
   if ('watch' in begun) {
     const following = follow(deps, serverId, begun.watch).catch((error: unknown) => {
       deps.log.error({ serverId, err: error }, 'a stop could not be followed to its end');
