@@ -11,6 +11,7 @@ import {
   depsOf,
   dir,
   fake,
+  OTHER,
   refused,
   register,
   script,
@@ -231,6 +232,57 @@ describe('forced termination', () => {
     expect(kill).toHaveBeenCalledTimes(2);
     expect((await stored()).op?.attemptId).not.toBe(first);
     await expect(start()).rejects.toMatchObject(refused('conflict'));
+  });
+
+  it('watches the server although the outcome of the kill cannot be stored', async () => {
+    await running();
+    const systemctl = killing(async (name) => {
+      await fake.kill(name);
+      return 'unknown';
+    });
+    const setProcessState = vi.fn((...args: Parameters<typeof store.setProcessState>) =>
+      args[2].op?.phase === 'unknown' ? Promise.reject(new Error('disk full')) : store.setProcessState(...args));
+    const { request, confirm } = handlers(depsFor({ systemctl, store: { ...store, setProcessState } }));
+    await confirm((await request()).confirmation);
+    await settled('stopped');
+  });
+
+  it('keeps watching when a start is refused over processes the kill left', async () => {
+    await running();
+    const { systemctl } = deafSystemd('unknown');
+    const deps = depsFor({ systemctl });
+    const { request, confirm } = handlers(deps);
+    await confirm((await request()).confirmation);
+    await expect(start(deps)).rejects.toMatchObject(refused('conflict'));
+    expect(await stored()).toMatchObject({ lifecycle: 'stopping', op: { kind: 'forceKill' } });
+    await fake.kill(UNIT);
+    await settled('stopped');
+  });
+
+  it('can be started again once nothing is left, although no watcher settled the kill', async () => {
+    await running();
+    const ended = new AbortController();
+    ended.abort();
+    // As after a restart of the supervisor: the intent is stored and nothing follows it.
+    const { request, confirm } = handlers(depsFor({ signal: ended.signal }));
+    await confirm((await request()).confirmation);
+    await vi.waitFor(async () => { expect(await state()).toMatchObject({ state: 'stopped' }); });
+    await vi.waitFor(async () => { await start(); });
+    await settled('running');
+    expect(fake.launches(UNIT)).toBe(2);
+  });
+
+  it('is not undone by the watch of the start whose run it ends', async () => {
+    await register({ stop: { kind: 'none' } });
+    const systemctl = scripted(script({
+      onStart: async (startId) => {
+        const { registrationId } = await stored();
+        const op = { kind: 'forceKill' as const, attemptId: OTHER, startId, actor, requestedAt: new Date().toISOString(), phase: 'requested', prevDesired: 'running' as const, applyUpdate: false };
+        await store.setProcessState('alpha', registrationId, { lifecycle: 'stopping', desired: 'stopped', op });
+      },
+    }));
+    await start(depsOf({ systemctl }));
+    expect(await stored()).toMatchObject({ lifecycle: 'stopping', desired: 'stopped', op: { kind: 'forceKill' } });
   });
 
   it('signals nothing when the intent cannot be written', async () => {

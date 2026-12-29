@@ -186,7 +186,12 @@ async function signal(deps: ForceKillDeps, request: ConfirmBody, record: StateRe
   }
   const outcome = await deps.systemctl.kill(unitName(serverId));
   audit(deps, request, { stage: 'confirmed', reason, outcome: outcome === 'failed' ? 'failure' : 'success', handoff: outcome });
-  if (outcome !== 'done') await recordDoubt(deps, serverId, outcome);
+  if (outcome !== 'done') {
+    // The signal may have been sent, so the server is watched whether or not this can be stored.
+    await recordDoubt(deps, serverId, outcome).catch((error: unknown) => {
+      deps.log.error({ serverId, err: error }, 'the outcome of a forced termination cannot be recorded');
+    });
+  }
   return op.attemptId;
 }
 
