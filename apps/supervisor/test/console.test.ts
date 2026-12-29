@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, get, type IncomingMessage, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,6 +117,16 @@ describe('reading a log back', () => {
     const gone = new AbortController();
     gone.abort();
     expect(await read({ signal: gone.signal })).toEqual([]);
+  });
+
+  it('closes its files when it is returned before a line was asked for', async () => {
+    write('console.log', entries(0));
+    const open = (): number => readdirSync('/proc/self/fd').length;
+    const before = open();
+    const history = readHistory(logs, -1);
+    expect(open()).toBe(before + 1);
+    await history.return();
+    expect(open()).toBe(before);
   });
 
   it('can be left part of the way', async () => {

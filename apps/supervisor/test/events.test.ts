@@ -168,6 +168,26 @@ describe('a registration that replaces another between two looks', () => {
   });
 });
 
+describe('a registration that cannot be read between two looks', () => {
+  it("keeps none of the earlier one's changes", async () => {
+    reports = [report('alpha', 'running')];
+    let registrationId: string | undefined = 'one';
+    const events = handlers({ states: () => listed(registrationId) });
+    const items = await follow(events);
+    await vi.waitFor(() => { expect(items).toHaveLength(1); });
+    reports = [report('alpha', 'stopped')];
+    await vi.waitFor(() => { expect(items).toHaveLength(2); });
+    reports = [report('alpha', 'unknown')];
+    registrationId = undefined;
+    await vi.waitFor(() => { expect(states(items).at(-1)).toEqual(['alpha', 'unknown', false]); });
+    const later = await follow(events, { afterSeq: items[0]?.seq });
+    await vi.waitFor(() => { expect(states(later)).toEqual([['alpha', 'unknown', false]]); });
+    // Looks that still cannot read it send nothing again.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(items).toHaveLength(3);
+  });
+});
+
 describe('whether an ID is registered', () => {
   const store = (read: () => Promise<unknown>): DefinitionStore => ({ read }) as unknown as DefinitionStore;
 

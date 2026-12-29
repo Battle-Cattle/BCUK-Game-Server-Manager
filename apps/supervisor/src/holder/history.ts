@@ -204,32 +204,35 @@ async function* entriesOf(file: Opened, limits: HistoryLimits): AsyncGenerator<H
 }
 
 /**
- * The entries of some files, one file after another, closing those not reached too.
+ * The entries of some files, one file after another.
  * @param files - The files, newest first.
  * @param limits - How much is read, and for how long.
  * @yields Each entry, oldest first.
  */
 async function* allEntries(files: Opened[], limits: HistoryLimits): AsyncGenerator<HolderLine, void> {
-  try {
-    for (let file = files.pop(); file !== undefined; file = files.pop()) yield* entriesOf(file, limits);
-  } finally {
-    for (const file of files.splice(0)) closeSync(file.fd);
-  }
+  for (let file = files.pop(); file !== undefined; file = files.pop()) yield* entriesOf(file, limits);
 }
 
 /**
- * The entries of some files with rising numbers.
+ * The entries of some files with rising numbers. Its first value is nothing, and `readHistory` takes it:
+ * a generator returned before it has started would run no `finally`.
  * @param files - The files, newest first.
  * @param afterSeq - Only later entries are given.
  * @param limits - How much is read, and for how long.
- * @yields Each entry once, oldest first.
+ * @yields Nothing once, then each entry once, oldest first.
  */
-async function* entries(files: Opened[], afterSeq: number, limits: HistoryLimits): AsyncGenerator<HolderLine, void> {
-  let seq = afterSeq;
-  for await (const line of allEntries(files, limits)) {
-    if (line.seq <= seq) continue;
-    seq = line.seq;
-    yield line;
+async function* entries(files: Opened[], afterSeq: number, limits: HistoryLimits): AsyncGenerator<HolderLine | undefined, void> {
+  try {
+    yield undefined;
+    let seq = afterSeq;
+    for await (const line of allEntries(files, limits)) {
+      if (line.seq <= seq) continue;
+      seq = line.seq;
+      yield line;
+    }
+  } finally {
+    // Those not reached.
+    for (const file of files.splice(0)) closeSync(file.fd);
   }
 }
 
@@ -242,5 +245,8 @@ async function* entries(files: Opened[], afterSeq: number, limits: HistoryLimits
  * @returns The lines, oldest first; none when there is no log.
  */
 export function readHistory(directory: string, afterSeq: number, limits: HistoryLimits = {}): AsyncGenerator<HolderLine, void> {
-  return entries(openFiles(directory, afterSeq, limits.files ?? MAX_FILES), afterSeq, limits);
+  const lines = entries(openFiles(directory, afterSeq, limits.files ?? MAX_FILES), afterSeq, limits);
+  // Runs as far as the first value before this returns; what the caller asks for comes after it.
+  void lines.next();
+  return lines as AsyncGenerator<HolderLine, void>;
 }

@@ -100,16 +100,16 @@ function retire(seen: Seen, serverId: string): void {
 }
 
 /**
- * Forgets what was seen of a server's earlier registration: another one of the ID is another server.
+ * Forgets what was seen of a server's earlier registration: another one of the ID is another server, and so
+ * may be one whose registration cannot be read.
  * @param seen - What has been seen.
  * @param listed - The server now.
  */
 function replaced(seen: Seen, listed: Listed): void {
   const { registrationId, report: { serverId } } = listed;
-  if (registrationId === undefined) return;
   const before = seen.registrations.get(serverId);
   if (before !== undefined && before !== registrationId) retire(seen, serverId);
-  seen.registrations.set(serverId, registrationId);
+  if (registrationId !== undefined) seen.registrations.set(serverId, registrationId);
 }
 
 /**
