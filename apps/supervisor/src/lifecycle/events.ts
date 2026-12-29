@@ -44,6 +44,60 @@ interface Changes {
   since(seq: number | undefined): readonly StateEvent[];
 }
 
+/** What has been seen so far. */
+interface Seen {
+  readonly latest: Map<string, StateEvent>;
+  readonly recent: StateEvent[];
+  /** The number of this process's first change. */
+  readonly first: number;
+  next: number;
+}
+
+/**
+ * Records a server's state when it differs from the last one seen.
+ * @param seen - What has been seen.
+ * @param report - The server's state now.
+ * @param kept - How many changes to keep.
+ */
+function note(seen: Seen, report: ServerStateReport, kept: number): void {
+  const { serverId, state, stopTimedOut } = report;
+  const before = seen.latest.get(serverId);
+  if (before?.state === state && before.stopTimedOut === stopTimedOut) return;
+  // The first look at a server is no change of it, so it says since when the state holds.
+  const at = before === undefined ? report.since : new Date().toISOString();
+  const event: StateEvent = { serverId, state, stopTimedOut, at, seq: seen.next };
+  seen.next += 1;
+  seen.latest.set(serverId, event);
+  seen.recent.push(event);
+  if (seen.recent.length > kept) seen.recent.shift();
+}
+
+/**
+ * Looks at every server's state, forgetting those that are gone.
+ * @param deps - What following states works with.
+ * @param seen - What has been seen.
+ */
+async function update(deps: EventDeps, seen: Seen): Promise<void> {
+  const reports = await deps.states();
+  for (const report of reports) note(seen, report, deps.kept ?? KEPT);
+  const present = new Set(reports.map((report) => report.serverId));
+  for (const serverId of seen.latest.keys()) if (!present.has(serverId)) seen.latest.delete(serverId);
+}
+
+/**
+ * What a client has not had.
+ * @param seen - What has been seen.
+ * @param seq - The last number it got, or undefined when it has none.
+ * @returns The changes since, or, when they are not all kept, each server's latest.
+ */
+function since(seen: Seen, seq: number | undefined): readonly StateEvent[] {
+  const { latest, recent, first, next } = seen;
+  // Every change after `seq` is still kept, and `seq` is one of this process's.
+  const oldest = recent[0]?.seq ?? next;
+  if (seq !== undefined && seq >= first && seq >= oldest - 1 && seq < next) return recent.filter((event) => event.seq > seq);
+  return [...latest.values()].sort((a, b) => a.seq - b.seq);
+}
+
 /**
  * Keeps the latest state of each server and the recent changes. Numbers begin at the time of the start in
  * milliseconds, so those of an earlier supervisor are older than any kept and are not taken for this one's.
@@ -51,40 +105,15 @@ interface Changes {
  * @returns The changes, with none seen yet.
  */
 function createChanges(deps: EventDeps): Changes {
-  const latest = new Map<string, StateEvent>();
-  const recent: StateEvent[] = [];
   const first = Date.now();
-  let next = first;
+  const seen: Seen = { latest: new Map(), recent: [], first, next: first };
   let looking: Promise<void> | undefined;
-  const note = (report: ServerStateReport): void => {
-    const { serverId, state, stopTimedOut } = report;
-    const before = latest.get(serverId);
-    if (before?.state === state && before.stopTimedOut === stopTimedOut) return;
-    // The first look at a server is no change of it, so it says since when the state holds.
-    const at = before === undefined ? report.since : new Date().toISOString();
-    const event: StateEvent = { serverId, state, stopTimedOut, at, seq: next };
-    next += 1;
-    latest.set(serverId, event);
-    recent.push(event);
-    if (recent.length > (deps.kept ?? KEPT)) recent.shift();
-  };
-  const update = async (): Promise<void> => {
-    const reports = await deps.states();
-    for (const report of reports) note(report);
-    const present = new Set(reports.map((report) => report.serverId));
-    for (const serverId of latest.keys()) if (!present.has(serverId)) latest.delete(serverId);
-  };
   return {
     look: () => {
-      looking ??= update().finally(() => { looking = undefined; });
+      looking ??= update(deps, seen).finally(() => { looking = undefined; });
       return looking;
     },
-    since: (seq) => {
-      // Every change after `seq` is still kept, and `seq` is one of this process's.
-      const oldest = recent[0]?.seq ?? next;
-      if (seq !== undefined && seq >= first && seq >= oldest - 1 && seq < next) return recent.filter((event) => event.seq > seq);
-      return [...latest.values()].sort((a, b) => a.seq - b.seq);
-    },
+    since: (seq) => since(seen, seq),
   };
 }
 
