@@ -88,7 +88,8 @@ async function look(deps: ForceKillDeps, serverId: string): Promise<{ record: St
  * that failed, or one running with no graceful stop, and only with a recorded run and something left of it.
  * @param record - The record.
  * @param evidence - What can be seen.
- * @returns The run that would be terminated, and why it may be.
+ * @returns The run that would be terminated, and why it may be: for one already on record, what was first
+ *   said, as the record alone then counts as a timed-out stop.
  * @throws {RefusedError} `conflict`.
  */
 function requireEligible(record: StateRecord, evidence: Evidence): { run: RunRecord; reason: Reason } {
@@ -98,7 +99,7 @@ function requireEligible(record: StateRecord, evidence: Evidence): { run: RunRec
   const unstoppable = state === 'running' && record.registration.definition.stop.kind === 'none';
   const eligible = timedOut || unstoppable || state === 'failed';
   if (run === undefined || lifecycle === 'stale' || !eligible || nothingLeft(evidence)) throw new RefusedError('conflict');
-  return { run, reason: timedOut ? 'stop_timeout' : 'user_requested' };
+  return { run, reason: record.op?.reason ?? (timedOut ? 'stop_timeout' : 'user_requested') };
 }
 
 /**
@@ -177,6 +178,7 @@ async function signal(deps: ForceKillDeps, request: ConfirmBody, record: StateRe
     phase: 'requested',
     prevDesired: record.desired,
     applyUpdate: false,
+    reason,
   };
   try {
     await writeStop(deps, record, { lifecycle: 'stopping', desired: 'stopped', run, op });

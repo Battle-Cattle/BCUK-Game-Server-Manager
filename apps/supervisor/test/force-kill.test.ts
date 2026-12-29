@@ -231,6 +231,8 @@ describe('forced termination', () => {
     await confirm((await request()).confirmation);
     expect(kill).toHaveBeenCalledTimes(2);
     expect((await stored()).op?.attemptId).not.toBe(first);
+    // The retry is not taken for a timed-out stop.
+    expect(lines().map((line) => (line['details'] as { reason: string }).reason)).toEqual(Array(4).fill('user_requested'));
     await expect(start()).rejects.toMatchObject(refused('conflict'));
   });
 

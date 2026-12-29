@@ -64,6 +64,8 @@ const OperationRecordSchema = Type.Object(
     phase: Type.String({ minLength: 1, maxLength: 32 }),
     prevDesired: Desired,
     applyUpdate: Type.Boolean(),
+    /** For a forced termination, why it was first allowed: a later one records the same. */
+    reason: Type.Optional(Type.Enum(['stop_timeout', 'user_requested'])),
   },
   { additionalProperties: false },
 );
