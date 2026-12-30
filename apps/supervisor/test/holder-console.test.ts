@@ -1,5 +1,5 @@
 import type * as Fs from 'node:fs';
-import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -7,15 +7,16 @@ import { parseHolderLine, type HolderLine } from '@gsm/contract/launch';
 import { createLogger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prepareConsoleLog, type ConsoleLog } from '../src/holder/console-log.ts';
+import { readHistory } from '../src/holder/history.ts';
 import { consoleInput } from '../src/holder/input.ts';
 import { MAX_LINE, readLines } from '../src/holder/lines.ts';
 import { redactLine, REDACTED } from '../src/holder/redact.ts';
 
-// The real `writeSync`, `closeSync`, `ftruncateSync` and `rmSync`, watched, so a test can fail a write part of
-// the way, or its clean-up.
+// The real `writeSync`, `readSync`, `closeSync`, `ftruncateSync` and `rmSync`, watched, so a test can fail a
+// read, or a write part of the way, or its clean-up.
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof Fs>();
-  return { ...original, writeSync: vi.fn(original.writeSync), closeSync: vi.fn(original.closeSync), ftruncateSync: vi.fn(original.ftruncateSync), rmSync: vi.fn(original.rmSync) };
+  return { ...original, writeSync: vi.fn(original.writeSync), readSync: vi.fn(original.readSync), closeSync: vi.fn(original.closeSync), ftruncateSync: vi.fn(original.ftruncateSync), rmSync: vi.fn(original.rmSync) };
 });
 
 describe('reading output by line', () => {
@@ -92,10 +93,10 @@ describe('console input', () => {
     typed = '';
   });
 
-  it('writes an allowed line to the game', () => {
+  it('writes an allowed line to the game', async () => {
     const send = consoleInput(stdin(), [...rules]);
-    expect(send('say hello')).toBe('sent');
-    expect(send('/update apply')).toBe('sent');
+    await expect(send('say hello')).resolves.toBe('sent');
+    await expect(send('/update apply')).resolves.toBe('sent');
     expect(typed).toBe('say hello\n/update apply\n');
   });
 
@@ -111,19 +112,26 @@ describe('console input', () => {
     '/auth',
     '\u200B/update apply --confirm',
     '/update\u200B apply --confirm',
-  ])('refuses %j', (line) => {
-    expect(consoleInput(stdin(), [...rules])(line)).toBe('refused');
+  ])('refuses %j', async (line) => {
+    await expect(consoleInput(stdin(), [...rules])(line)).resolves.toBe('refused');
     expect(typed).toBe('');
   });
 
-  it('says when the game has no input, or is not reading it', () => {
-    expect(consoleInput(undefined, [])('a')).toBe('closed');
+  it('says when the game has no input, or is not reading it', async () => {
+    await expect(consoleInput(undefined, [])('a')).resolves.toBe('closed');
     const ended = stdin();
     ended.end();
-    expect(consoleInput(ended, [])('a')).toBe('closed');
+    await expect(consoleInput(ended, [])('a')).resolves.toBe('closed');
     const stuck = new Writable({ write: () => undefined });
     stuck.write('x'.repeat(70_000));
-    expect(consoleInput(stuck, [])('a')).toBe('busy');
+    await expect(consoleInput(stuck, [])('a')).resolves.toBe('busy');
+  });
+
+  it('says when a write fails, and when it is still waiting', async () => {
+    const broken = new Writable({ write: (_chunk, _encoding, done) => { done(new Error('EPIPE')); } });
+    broken.on('error', () => undefined);
+    await expect(consoleInput(broken, [])('a')).resolves.toBe('closed');
+    await expect(consoleInput(new Writable({ write: () => undefined }), [])('a')).resolves.toBe('pending');
   });
 });
 
@@ -421,5 +429,28 @@ describe('the console log', () => {
     log.close();
     expect(entries().map((entry) => entry.seq)).toEqual([3]);
     expect(entries('console.1.log').map((entry) => entry.seq)).toEqual([0]);
+  });
+});
+
+describe('a history that cannot be scanned', () => {
+  it('closes every file it had opened', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsm-scan-'));
+    const logs = join(dir, 'logs', 'alpha');
+    try {
+      mkdirSync(logs, { recursive: true });
+      for (const [name, seq] of [['console.1.log', 0], ['console.log', 1]] as const) writeFileSync(join(logs, name), `${JSON.stringify({ seq, at: '2026-12-29T10:00:00.000Z', text: 'a' })}\n`);
+      const { readSync: read } = await vi.importActual<typeof Fs>('node:fs');
+      vi.mocked(readSync)
+        .mockImplementationOnce(read)
+        .mockImplementationOnce(() => {
+          throw new Error('EIO');
+        });
+      vi.mocked(closeSync).mockClear();
+      expect(() => readHistory(logs, -1)).toThrow('EIO');
+      // The two files and the two directory handles.
+      expect(closeSync).toHaveBeenCalledTimes(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

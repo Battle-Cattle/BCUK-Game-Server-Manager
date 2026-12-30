@@ -14,8 +14,10 @@ export interface ConsoleLog {
    * Adds a line. A failure is reported to the holder's log and the line dropped, never thrown: the game
    * must not lose its holder because a disk is full.
    * @param text - A redacted line of at most 4096 characters.
+   * @returns The line with its number and time, or undefined when it could not be written: its number may
+   *   then be given again by a later holder, so it must not reach a client.
    */
-  append(text: string): void;
+  append(text: string): HolderLine | undefined;
   close(): void;
 }
 
@@ -94,7 +96,9 @@ function openLog(directory: string, caps: Pick<Caps, 'logFileBytes' | 'logFiles'
         // Once per failure, not once per line.
         if (!failing) log.error({ err: error }, 'console output cannot be logged');
         failing = true;
+        return undefined;
       }
+      return entry;
     },
     close: file.close,
   };

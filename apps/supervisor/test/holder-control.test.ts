@@ -14,6 +14,8 @@ import { createLogger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { askHolder } from '../src/holder/client.ts';
 import { createRunControl, type RunControl } from '../src/holder/control.ts';
+import { createConsoleFeed } from '../src/holder/feed.ts';
+import { holderLines, openHolderConsole } from '../src/console/holder-stream.ts';
 import { run } from '../src/holder/main.ts';
 import { openRunLog, type RunLog } from '../src/holder/record.ts';
 import { holderSocketPath } from '../src/holder/socket-path.ts';
@@ -48,7 +50,7 @@ const { appendFileSync, writeFileSync } = require('node:fs');
 const obey = process.argv[1] === 'obey';
 const note = (what) => appendFileSync('got.log', what + '\\n');
 const quit = () => { if (obey) setTimeout(() => { writeFileSync('saved', ''); process.exit(0); }, 600); };
-require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => { note(line); if (line === 'save-and-quit') quit(); });
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => { note(line); if (line.startsWith('say ')) console.log(line.slice(4)); if (line === 'save-and-quit') quit(); });
 process.on('SIGINT', () => { note('SIGINT'); quit(); });
 process.on('SIGTERM', () => note('SIGTERM'));
 writeFileSync('up', '');
@@ -281,7 +283,9 @@ describe('the holder socket', () => {
     expect((await post('/v1/stop', JSON.stringify({ ...stop, extra: true }))).status).toBe(400);
     expect((await post('/v1/stop', '{')).status).toBe(400);
     expect((await post('/v1/stop', 'null')).status).toBe(400);
-    expect((await post('/v1/stop', 'x'.repeat(5000))).status).toBe(413);
+    // Room for the longest input written as escapes, and no more.
+    expect((await post('/v1/stop', 'x'.repeat(13_000))).status).toBe(400);
+    expect((await post('/v1/stop', 'x'.repeat(17_000))).status).toBe(413);
     expect((await post('/v1/restart', '{}')).status).toBe(404);
     expect((await post('/v1/constructor', '{}')).status).toBe(404);
     expect(record().stopAccepted).toBeUndefined();
@@ -451,6 +455,44 @@ describe('the holder socket', () => {
     expect(await helper).toBe(69);
   });
 
+  const say = (text: string, startId = START): ReturnType<typeof askHolder> => askHolder(socket, 'input', { startId, text }, 5000);
+
+  /**
+   * Reads the console until it ends.
+   * @param afterSeq - Lines up to this number are left out.
+   * @param into - Takes each line as it arrives.
+   */
+  const read = async (afterSeq: number, into: string[]): Promise<void> => {
+    const answer = await openHolderConsole(socket, afterSeq, new AbortController().signal);
+    if (answer === undefined || answer === 'gone') throw new Error('no console');
+    for await (const line of holderLines(answer)) into.push(`${String(line.seq)} ${line.text}`);
+  };
+
+  it('types a line for the game, and keeps a refused one from it', async () => {
+    await start(byCommand);
+    for (const text of ['save-and-quit', 'SAVE-AND-QUIT ', 'say\u0007']) expect(await say(text)).toEqual({ kind: 'refused', code: 'refused' });
+    expect(await say('say hello', OTHER)).toEqual({ kind: 'refused', code: 'conflict' });
+    expect(await say('two\nlines')).toEqual({ kind: 'refused', code: 'bad-request' });
+    expect(await say('say hello')).toEqual({ kind: 'ok', body: { accepted: true, written: true } });
+    await vi.waitFor(() => { expect(got()).toEqual(['say hello']); });
+  });
+
+  it('streams what the log holds and then each new line, until the game ends', async () => {
+    await start(byCommand);
+    await say('say one');
+    await vi.waitFor(() => { expect(readFileSync(join(dir, 'game/logs/alpha/console.log'), 'utf8')).toContain('one'); });
+    const all: string[] = [];
+    const later: string[] = [];
+    const reading = [read(-1, all), read(0, later)];
+    await vi.waitFor(() => { expect(all).toEqual(['0 one']); });
+    await say('say two');
+    await vi.waitFor(() => { expect(later).toEqual(['1 two']); });
+    await stopRun();
+    await Promise.all(reading);
+    expect(all).toEqual(['0 one', '1 two']);
+    expect(await holding).toBe(0);
+  });
+
   describe('with something already at the socket', () => {
     let other: Server;
     afterEach(async () => {
@@ -505,7 +547,7 @@ describe('the holder socket', () => {
 });
 
 describe('a control with no game to reach', () => {
-  const control = (stop: Stop = byCommand): RunControl => createRunControl({ startId: START, strategy: stop, log: createLogger('test', 'error') });
+  const control = (stop: Stop = byCommand): RunControl => createRunControl({ startId: START, strategy: stop, log: createLogger('test', 'error'), feed: createConsoleFeed(), refuseInput: [] });
   const stop = { protocol: PROTOCOL, startId: START, attemptId: ATTEMPT, actor: ACTOR };
   let children: ChildProcess[] = [];
   const confirm = vi.fn(() => Promise.resolve());

@@ -9,6 +9,7 @@ import { errorBody, RefusedError, STATUS } from './refusal.ts';
 import { namedOperation, route, type Handler, type Known } from './router.ts';
 import { listenOnSocket, resolveGroup } from './socket.ts';
 import { healthReport } from './health.ts';
+import { sendStream, type StreamSource } from './stream.ts';
 
 /** What the local interface needs to start. */
 export interface IpcOptions {
@@ -28,6 +29,8 @@ export interface IpcOptions {
   readonly serverCount?: () => number | undefined;
   /** The group file, replaceable in tests. */
   readonly groupFile?: string;
+  /** How long a stream's client may take to read; only tests shorten it. */
+  readonly streamStallMs?: number;
 }
 
 /** A running local interface. */
@@ -53,6 +56,20 @@ function send(res: ServerResponse, status: number, body: unknown): void {
     ...(status >= 400 ? { connection: 'close' } : {}),
   });
   res.end(text);
+}
+
+/**
+ * Answers a request that was carried out: a streaming operation's handler gives what to stream.
+ * @param res - The response.
+ * @param result - What the handler gave.
+ * @param stallMs - How long a stream's client may take to read.
+ */
+async function reply(res: ServerResponse, result: unknown, stallMs: number | undefined): Promise<void> {
+  if (typeof result !== 'function') {
+    send(res, 200, result);
+    return;
+  }
+  await sendStream(res, { [PROTOCOL_HEADER]: formatProtocol(PROTOCOL_VERSION) }, result as StreamSource, stallMs);
 }
 
 /**
@@ -115,8 +132,14 @@ async function handle(options: IpcOptions, audit: AuditSink, deps: Parameters<ty
     for (const release of releases) release();
   });
   try {
-    send(res, 200, await route(req, deps, known, (release) => releases.push(release)));
+    await reply(res, await route(req, deps, known, (release) => releases.push(release)), options.streamStallMs);
   } catch (error) {
+    // A stream that failed part of the way has been answered: it is cut off, not refused.
+    if (res.headersSent) {
+      options.log.error({ operation: known.operation, serverId: known.serverId, errno: errnoOf(error) }, 'a stream failed');
+      res.destroy();
+      return;
+    }
     const code = codeOf(error);
     // A parse-level refusal already answered and audited this request; a peer that hung up mid-body is not an internal fault.
     if (audited.has(known) || (code === 'internal' && req.socket.destroyed && !req.complete)) return;

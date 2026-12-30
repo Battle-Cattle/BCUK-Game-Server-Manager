@@ -31,7 +31,11 @@ export const ServerStateSchema = Type.Object(
 );
 export type ServerStateReport = Static<typeof ServerStateSchema>;
 
-const StateChange = Type.Object({ serverId: ServerIdSchema, state: Type.Enum(SERVER_STATES), at: Timestamp, seq: Type.Integer({ minimum: 0 }) }, strict);
+/** A change of a server's state, or of whether its stop has timed out (`streamEvents`). */
+const StateChange = Type.Object(
+  { serverId: ServerIdSchema, state: Type.Enum(SERVER_STATES), stopTimedOut: Type.Boolean(), at: Timestamp, seq: Type.Integer({ minimum: 0 }) },
+  strict,
+);
 const ConsoleLine = Type.Object({ serverId: ServerIdSchema, seq: Type.Integer({ minimum: 0 }), at: Timestamp, text: Type.String({ maxLength: 4096 }) }, strict);
 
 /** Policy data for inactivity shutdown (ADR 0002 section 8, ADR 0005 section 6); the engine is #61 and #62. */

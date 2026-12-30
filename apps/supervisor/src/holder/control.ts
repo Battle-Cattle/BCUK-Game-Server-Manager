@@ -1,10 +1,13 @@
 import type { ChildProcess } from 'node:child_process';
 import { PROTOCOL_VERSION } from '@gsm/contract';
-import type { StopStrategy } from '@gsm/contract';
+import type { ConsoleFilter, StopStrategy } from '@gsm/contract';
 import { isHolderResponse, type HolderRequest, type HolderResponse } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { identifyOwnProcess } from '../identity/proc.ts';
 import { RefusedError } from '../ipc/refusal.ts';
+import type { StreamSource } from '../ipc/stream.ts';
+import type { ConsoleFeed } from './feed.ts';
+import { consoleInput, type Sent } from './input.ts';
 import type { RunLog } from './record.ts';
 import { createStops, running, type SpawnedGame } from './stops.ts';
 
@@ -39,6 +42,20 @@ export interface RunControl {
    * @throws {RefusedError} When the strategy is `none`, for which nothing is done.
    */
   shutdown(): Promise<{ childPid?: number }>;
+  /**
+   * The console's output.
+   * @param request - A request that matches the contract.
+   * @returns The stream.
+   * @throws {RefusedError} `busy` before there is a log, or with too many clients.
+   */
+  console(request: HolderRequest<'console'>): StreamSource;
+  /**
+   * A line for the game's input, through the registered filter. `written` is false while the write waits.
+   * @param request - A request that matches the contract.
+   * @throws {RefusedError} `refused` by the filter, `busy` when the game is not reading, `conflict` for
+   *   another start or when there is no game to take it.
+   */
+  input(request: HolderRequest<'input'>): Promise<{ written: boolean }>;
   /** @returns True once systemd has asked for a stop. */
   stopRequested(): boolean;
 }
@@ -50,7 +67,14 @@ export interface RunSubject {
   readonly log: Logger;
   /** When the game was seen to be ready. */
   readonly readyAt?: () => string | undefined;
+  /** The console's output. */
+  readonly feed: ConsoleFeed;
+  /** What console input is refused. */
+  readonly refuseInput: ConsoleFilter['refuseInput'];
 }
+
+/** The code each way a line was not typed is answered with. */
+const NOT_SENT = { refused: 'refused', closed: 'conflict', busy: 'busy' } as const satisfies Record<Exclude<Sent, 'sent' | 'pending'>, string>;
 
 /**
  * The game as it is now.
@@ -115,5 +139,12 @@ export function createRunControl(subject: RunSubject): RunControl {
       return running(child) ? { childPid: child.pid } : {};
     },
     stopRequested: () => systemAsked,
+    console: (request) => subject.feed.stream(request.afterSeq ?? -1),
+    input: async (request) => {
+      if (request.startId !== startId || !running(game?.child)) throw new RefusedError('conflict');
+      const sent = await consoleInput(game.child.stdin, subject.refuseInput)(request.text);
+      if (sent !== 'sent' && sent !== 'pending') throw new RefusedError(NOT_SENT[sent]);
+      return { written: sent === 'sent' };
+    },
   };
 }

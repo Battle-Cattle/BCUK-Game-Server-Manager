@@ -7,7 +7,10 @@ import type { RateLimiter, StreamLimiter} from './limits.ts';
 import { type IpcLimits } from './limits.ts';
 import { RefusedError } from './refusal.ts';
 
-/** Runs one operation. A later part registers the real handlers; the others are `not-implemented`. */
+/**
+ * Runs one operation: it gives the response body, or for a streaming operation a `StreamSource`. The
+ * operations without one are `not-implemented`.
+ */
 export type Handler = (request: Readonly<Record<string, unknown>>) => unknown;
 
 /** What the pipeline learned about a request, kept for the audit line of a refusal. */

@@ -72,6 +72,38 @@ describe('supervisor startup', () => {
       });
     // The registration handlers are wired: an unregistered server is unknown rather than not implemented.
     expect((await send('removeDefinition', { serverId: 'alpha', registrationId: '11111111-1111-4111-8111-111111111111', actor: { userId: 'u1', role: 'admin', requestId: 'req-1' } })).status).toBe(404);
+    // So are the streams: the console refuses an unknown server, and the events follow the store.
+    expect((await send('streamConsole', { serverId: 'alpha' })).status).toBe(404);
+    expect((await send('streamEvents', { serverId: 'alpha' })).status).toBe(404);
+    mkdirSync(join(dir, 'servers'), { recursive: true });
+    writeFileSync(join(dir, 'servers', 'gamma.json'), '{}');
+    const first = await new Promise<string>((resolve) => {
+      const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: 'Bearer bearer' };
+      const sent = request({ socketPath: env.GSM_SOCKET_PATH, path: '/v1/streamEvents', method: 'POST', headers }, (res) => {
+        let text = '';
+        res.on('data', (chunk: Buffer) => {
+          text += chunk.toString('utf8');
+          if (!text.includes('\n')) return;
+          resolve(text);
+          sent.destroy();
+        });
+      });
+      sent.on('error', () => undefined);
+      sent.end('{}');
+    });
+    expect(JSON.parse(first.split('\n')[0] ?? '')).toMatchObject({ serverId: 'gamma', state: 'unknown' });
+    // Asked for by name, a record that cannot be read is streamed too, not refused.
+    const named = await new Promise<number | undefined>((resolve) => {
+      const headers = { 'content-type': 'application/json', 'x-gsm-protocol': '1.0', authorization: 'Bearer bearer' };
+      const sent = request({ socketPath: env.GSM_SOCKET_PATH, path: '/v1/streamEvents', method: 'POST', headers }, (res) => {
+        resolve(res.statusCode);
+        sent.destroy();
+      });
+      sent.on('error', () => undefined);
+      sent.end(JSON.stringify({ serverId: 'gamma' }));
+    });
+    expect(named).toBe(200);
+    rmSync(join(dir, 'servers', 'gamma.json'));
     // And `health` counts the store's records.
     mkdirSync(join(dir, 'servers'), { recursive: true });
     writeFileSync(join(dir, 'servers', 'beta.json'), '{}');

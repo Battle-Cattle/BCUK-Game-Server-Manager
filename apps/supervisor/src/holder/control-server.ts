@@ -4,10 +4,11 @@ import { HOLDER_OPERATIONS, isHolderRequest, type HolderOperation, type HolderRe
 import type { Logger } from '@gsm/contract/runtime';
 import { errorBody, RefusedError, STATUS } from '../ipc/refusal.ts';
 import { listenOnSocket } from '../ipc/socket.ts';
+import { sendStream, type StreamSource } from '../ipc/stream.ts';
 import type { RunControl } from './control.ts';
 
-/** Far above the largest request, a `stop` with its actor. */
-const MAX_BODY_BYTES = 4096;
+/** Above the largest request, an `input` of 1024 characters written as escapes, up to 12 bytes each. */
+const MAX_BODY_BYTES = 16 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_CONNECTIONS = 16;
 /** How long closing waits for an answer still being sent. */
@@ -67,22 +68,22 @@ function operationOf(request: IncomingMessage): HolderOperation {
  * Checks a request and carries it out.
  * @param request - The request.
  * @param control - The run's control.
- * @returns The response body.
+ * @returns The response body, or what to stream.
  * @throws {RefusedError} When the request is refused.
  */
-async function answer(request: IncomingMessage, control: RunControl): Promise<unknown> {
+async function answer(request: IncomingMessage, control: RunControl): Promise<{ body: unknown } | { stream: StreamSource }> {
   const operation = operationOf(request);
   const body = await readBody(request);
   // Before anything is acted on: the holder can be older than whoever asks (ADR 0002 section 7).
   if (otherMajor(body)) throw new RefusedError('unsupported-version');
   if (!isHolderRequest(operation, body)) throw new RefusedError('bad-request');
-  if (operation === 'attest') return control.attest();
-  // The guard cannot narrow by the operation's name, but `stop` is checked against its own schema.
-  if (operation === 'stop') {
-    await control.stop(body as HolderRequest<'stop'>);
-    return { accepted: true };
-  }
-  return { accepted: true, ...(await control.shutdown()) };
+  if (operation === 'attest') return { body: control.attest() };
+  // The guard cannot narrow by the operation's name, but each is checked against its own schema.
+  if (operation === 'console') return { stream: control.console(body) };
+  if (operation === 'shutdown') return { body: { accepted: true, ...(await control.shutdown()) } };
+  if (operation === 'input') return { body: { accepted: true, ...(await control.input(body as HolderRequest<'input'>)) } };
+  await control.stop(body as HolderRequest<'stop'>);
+  return { body: { accepted: true } };
 }
 
 /**
@@ -105,12 +106,16 @@ function send(response: ServerResponse, status: number, body: unknown): void {
  */
 async function handle(request: IncomingMessage, response: ServerResponse, control: RunControl, log: Logger): Promise<void> {
   try {
-    send(response, 200, await answer(request, control));
+    const answered = await answer(request, control);
+    if ('stream' in answered) await sendStream(response, {}, answered.stream);
+    else send(response, 200, answered.body);
   } catch (error) {
     const code = error instanceof RefusedError ? error.code : 'internal';
     if (code === 'internal') log.error({ err: error }, 'the request failed');
     else log.warn({ code }, 'a request was refused');
-    send(response, STATUS[code], errorBody(code));
+    // A stream that failed part of the way is cut off, so it is not taken for a whole one.
+    if (response.headersSent) response.destroy();
+    else send(response, STATUS[code], errorBody(code));
   }
 }
 
