@@ -64,7 +64,7 @@ function allowedNames(environment: LaunchDefinition['environment'], policy: Poli
  * @returns True when none is above its cap.
  */
 function withinCaps(limits: LaunchDefinition['limits'], caps: Caps): boolean {
-  return !above(limits.memoryMb, caps.memoryMb) && !above(limits.tasks, caps.tasks) && !above(limits.cpuWeight, caps.cpuWeight);
+  return !above(limits.memoryMb, caps.memoryMb) && !above(limits.tasks, caps.tasks);
 }
 
 /**

@@ -85,7 +85,7 @@ export const LaunchDefinitionSchema = Type.Object(
     workingDirectory: RelativePath,
     environment: Type.Record(Type.String({ pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$' }), NoNul, { maxProperties: 128, additionalProperties: false }),
     limits: Type.Object(
-      { memoryMb: Type.Optional(Type.Integer({ minimum: 1 })), tasks: Type.Optional(Type.Integer({ minimum: 1 })), cpuWeight: Type.Optional(Type.Integer({ minimum: 1 })) },
+      { memoryMb: Type.Optional(Type.Integer({ minimum: 1 })), tasks: Type.Optional(Type.Integer({ minimum: 1 })) },
       { additionalProperties: false },
     ),
     ports: Type.Array(PortDefinitionSchema, { maxItems: 32 }),

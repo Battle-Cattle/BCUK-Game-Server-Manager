@@ -8,7 +8,7 @@ import { REFUSALS, loadPolicy, validateRegistration, type Policy, type Refusal }
 const policy: Policy = {
   runtimes: { java: '/usr/lib/jvm/bin/java' },
   environment: ['TZ'],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
+  caps: { memoryMb: 100, tasks: 10, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const port = { name: 'rcon', protocol: 'tcp', purpose: 'management', exposure: 'loopback', default: 25575 };
 const probe = { kind: 'http-json', port: 'rcon', request: '/players', extractor: 'number-field', requestTimeoutMs: 200, maxAgeMs: 300, cacheAllowanceMs: 0 };
@@ -17,7 +17,7 @@ const definition = {
   arguments: ['-jar', 'server.jar'],
   workingDirectory: 'alpha',
   environment: { TZ: 'UTC' },
-  limits: { memoryMb: 100, tasks: 10, cpuWeight: 50 },
+  limits: { memoryMb: 100, tasks: 10 },
   ports: [port],
   readiness: { kind: 'port-listening', port: 'rcon', timeoutMs: 60_000 },
   stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 1000 },
@@ -70,7 +70,6 @@ describe('validateRegistration', () => {
   it.each([
     [{ limits: { memoryMb: 101 } }, REFUSALS.limits],
     [{ limits: { tasks: 11 } }, REFUSALS.limits],
-    [{ limits: { cpuWeight: 51 } }, REFUSALS.limits],
     [{ stop: { kind: 'signal', signal: 'SIGTERM', timeoutMs: 1001 } }, REFUSALS.stopTimeout],
     [{ stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 1001 } }, REFUSALS.stopTimeout],
     [{ probe: { ...probe, requestTimeoutMs: 201 } }, REFUSALS.probeTiming],
@@ -142,7 +141,7 @@ describe('loadPolicy', () => {
     expect(load()).toEqual({
       runtimes: {},
       environment: [],
-      caps: { memoryMb: 8192, tasks: 1024, cpuWeight: 1000, stopTimeoutMs: 600000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 30000, probeMaxAgeMs: 600000, probeCacheAllowanceMs: 600000, holdMs: 600_000 },
+      caps: { memoryMb: 8192, tasks: 1024, stopTimeoutMs: 600000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 30000, probeMaxAgeMs: 600000, probeCacheAllowanceMs: 600000, holdMs: 600_000 },
     });
   });
 
@@ -160,7 +159,7 @@ describe('loadPolicy', () => {
     ['an unknown cap', '{"caps":{"memory":1}}', /schema/],
     ['a zero cap', '{"caps":{"tasks":0}}', /schema/],
     ['a time cap no timer can hold', '{"caps":{"stopTimeoutMs":2147483648}}', /schema/],
-    ['a CPU weight cap the kernel cannot apply', '{"caps":{"cpuWeight":10001}}', /schema/],
+    ['a CPU weight cap, which no limit uses', '{"caps":{"cpuWeight":100}}', /schema/],
     ['the root as a runtime', '{"runtimes":{"java":"/"}}', /schema/],
     ['a directory as a runtime', '{"runtimes":{"java":"/usr/bin/"}}', /schema/],
     ['a relative runtime path', '{"runtimes":{"java":"bin/java"}}', /schema/],
