@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isRecordableRole, type ActivityEvent, type ErrorCode, type OperationName } from '@gsm/contract';
 import { appendAuditLine, confirmAuditLine, type Logger } from '@gsm/contract/runtime';
 import type { OwedStore } from '../store/owed.ts';
+import { timeoutLines } from './timeout-lines.ts';
 
 /** What is known about a refused request. Fixed values, plus the server and request IDs of a validated body (schema-limited identifiers kept for attribution): never a header, path or body text. */
 interface RefusalRecord {
@@ -238,84 +239,6 @@ export function changeEvent(record: ChangeRecord): ActivityEvent {
   const { event, role } = requested(record);
   const details = { definitionHash: record.definitionHash, ...role };
   return { id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type: record.type, outcome: record.outcome, details };
-}
-
-/**
- * Keeps a line that could not be written, to be written later.
- * @param owed - Where it is kept.
- * @param event - The event.
- * @param log - The logger.
- * @returns False when it could not be kept either.
- */
-function keep(owed: OwedStore, event: ActivityEvent, log: Logger): boolean {
-  try {
-    owed.put(event.id, { serverId: event.serverId as string, event });
-    return true;
-  } catch (error) {
-    log.error({ serverId: event.serverId, type: event.type, err: error }, 'an owed audit line cannot be kept');
-    return false;
-  }
-}
-
-/** What placing a line of a missed deadline works with. */
-interface TimeoutLines {
-  readonly auditDir: string;
-  readonly log: Logger;
-  readonly owed: OwedStore | undefined;
-  /** The keys `failing` counts. */
-  readonly owing: Set<string>;
-  readonly write: (event: ActivityEvent) => boolean;
-}
-
-/**
- * The lines of missed deadlines. One that can be neither written nor kept is held for as long as this
- * process runs, and tried again as it was, so that it is not written twice.
- * @param lines - What it works with.
- * @returns `add`, which answers false when the line is neither written nor kept, and `flush`.
- */
-function timeoutLines(lines: TimeoutLines): { readonly add: (line: ActivityEvent) => boolean; readonly flush: () => void } {
-  const { auditDir, log, owed, owing, write } = lines;
-  const held = new Map<string, ActivityEvent>();
-  // Held lines that have since been written: their watcher may not have asked again yet.
-  const placed = new Set<string>();
-  const settle = (id: string): void => {
-    held.delete(id);
-    owing.delete(id);
-  };
-  // An earlier try may have left the whole line and then failed, so it is looked for first.
-  const place = (line: ActivityEvent): boolean => {
-    try {
-      if (!confirmAuditLine(auditDir, line) && !write(line)) return false;
-    } catch {
-      return false;
-    }
-    settle(line.id);
-    placed.add(line.id);
-    return true;
-  };
-  const flush = (): void => { for (const line of held.values()) place(line); };
-  // Whether the line reached the file, now or since it was held.
-  const reached = (line: ActivityEvent, before: ActivityEvent | undefined): boolean => {
-    if (placed.has(line.id)) return true;
-    if (before !== undefined) return place(before);
-    if (!write(line)) return false;
-    flush();
-    return true;
-  };
-  return {
-    add: (line) => {
-      const before = held.get(line.id);
-      // No record of it can be kept without somewhere to keep it, as in a sink that only writes.
-      if (reached(line, before) || owed === undefined) return true;
-      const pending = before ?? line;
-      owing.add(pending.id);
-      const kept = keep(owed, pending, log);
-      if (kept) held.delete(pending.id);
-      else held.set(pending.id, pending);
-      return kept;
-    },
-    flush,
-  };
 }
 
 /**

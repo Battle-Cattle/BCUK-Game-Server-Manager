@@ -1,0 +1,109 @@
+import type { ActivityEvent } from '@gsm/contract';
+import { confirmAuditLine, type Logger } from '@gsm/contract/runtime';
+import type { OwedStore } from '../store/owed.ts';
+
+/** What placing a line of a missed deadline works with. */
+interface TimeoutLinesDeps {
+  readonly auditDir: string;
+  readonly log: Logger;
+  readonly owed: OwedStore | undefined;
+  /** The keys `failing` counts. */
+  readonly owing: Set<string>;
+  readonly write: (event: ActivityEvent) => boolean;
+}
+
+/** The dependencies, with what is remembered of the lines. */
+interface Lines extends TimeoutLinesDeps {
+  /** Lines neither written nor kept. */
+  readonly held: Map<string, ActivityEvent>;
+  /** Held lines since written: their watcher may not have asked again yet. */
+  readonly placed: Set<string>;
+}
+
+/**
+ * Keeps a line that could not be written, to be written later.
+ * @param owed - Where it is kept.
+ * @param event - The event.
+ * @param log - The logger.
+ * @returns False when it could not be kept either.
+ */
+function keep(owed: OwedStore, event: ActivityEvent, log: Logger): boolean {
+  try {
+    owed.put(event.id, { serverId: event.serverId as string, event });
+    return true;
+  } catch (error) {
+    log.error({ serverId: event.serverId, type: event.type, err: error }, 'an owed audit line cannot be kept');
+    return false;
+  }
+}
+
+/**
+ * Writes a held line. An earlier try may have left the whole line and then failed, so it is looked for
+ * first.
+ * @param lines - What it works with.
+ * @param line - The line.
+ * @returns False when it is still not written.
+ */
+function place(lines: Lines, line: ActivityEvent): boolean {
+  try {
+    if (!confirmAuditLine(lines.auditDir, line) && !lines.write(line)) return false;
+  } catch {
+    return false;
+  }
+  lines.held.delete(line.id);
+  lines.owing.delete(line.id);
+  lines.placed.add(line.id);
+  return true;
+}
+
+/**
+ * Tries every held line again.
+ * @param lines - What it works with.
+ */
+function flush(lines: Lines): void {
+  for (const line of lines.held.values()) place(lines, line);
+}
+
+/**
+ * Whether the line reached the file, now or since it was held.
+ * @param lines - What it works with.
+ * @param line - The line.
+ * @param before - The line as it was held, if it is.
+ * @returns False when it did not.
+ */
+function reached(lines: Lines, line: ActivityEvent, before: ActivityEvent | undefined): boolean {
+  if (lines.placed.has(line.id)) return true;
+  if (before !== undefined) return place(lines, before);
+  if (!lines.write(line)) return false;
+  flush(lines);
+  return true;
+}
+
+/**
+ * Writes the line of a missed deadline, or keeps it, or holds it.
+ * @param lines - What it works with.
+ * @param line - The line.
+ * @returns False when it is neither written nor kept.
+ */
+function add(lines: Lines, line: ActivityEvent): boolean {
+  const before = lines.held.get(line.id);
+  // No record of it can be kept without somewhere to keep it, as in a sink that only writes.
+  if (reached(lines, line, before) || lines.owed === undefined) return true;
+  const pending = before ?? line;
+  lines.owing.add(pending.id);
+  const kept = keep(lines.owed, pending, lines.log);
+  if (kept) lines.held.delete(pending.id);
+  else lines.held.set(pending.id, pending);
+  return kept;
+}
+
+/**
+ * The lines of missed deadlines. One that can be neither written nor kept is held for as long as this
+ * process runs, and tried again as it was, so that it is not written twice.
+ * @param deps - What it works with.
+ * @returns `add`, which answers false when the line is neither written nor kept, and `flush`.
+ */
+export function timeoutLines(deps: TimeoutLinesDeps): { readonly add: (line: ActivityEvent) => boolean; readonly flush: () => void } {
+  const lines: Lines = { ...deps, held: new Map(), placed: new Set() };
+  return { add: (line) => add(lines, line), flush: () => { flush(lines); } };
+}
