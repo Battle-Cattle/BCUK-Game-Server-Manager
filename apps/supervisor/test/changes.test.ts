@@ -229,6 +229,20 @@ describe('a change that could not be made durable', () => {
     expect(owedFiles()).toEqual([]);
   });
 
+  it('writes no line about a failed change before it has kept what the line is about', async () => {
+    const change = await ledger.begin(registered, registrationId, { ...none, secrets: true });
+    await secrets.write('alpha', new Map([['rcon', new Secret('hunter2')]]));
+    owed.put = () => { throw new Error('injected'); };
+    await change.done('failure');
+    expect(lines()).toEqual([]);
+    expect(audit.failing()).toBe(true);
+    await restart();
+    await restart();
+    expect(lines()).toMatchObject([{ type: 'server.register', outcome: 'failure' }]);
+    expect(lines()).toHaveLength(1);
+    expect(JSON.stringify(lines())).not.toContain('lost');
+  });
+
   it('refuses the next change while a written line cannot be retired', async () => {
     const change = await ledger.begin(registered, registrationId, none);
     await save(change.id);

@@ -99,12 +99,15 @@ function settled(deps: ChangeLedgerDeps, serverId: string, key: string): void {
  * @param deps - What the ledger works with.
  * @param key - The entry.
  * @param line - What it is to hold.
+ * @returns False when the entry is as it was.
  */
-function rewrite(deps: ChangeLedgerDeps, key: string, line: OwedLine): void {
+function rewrite(deps: ChangeLedgerDeps, key: string, line: OwedLine): boolean {
   try {
     deps.owed.put(key, line);
+    return true;
   } catch (error) {
     deps.log.error({ serverId: line.serverId, err: error }, 'an owed audit line cannot be kept');
+    return false;
   }
 }
 
@@ -234,8 +237,12 @@ async function finish(deps: ChangeLedgerDeps, key: string, line: OwedLine, chang
   const { serverId, event } = line;
   const failed = event.outcome === 'failure';
   const seen: OwedLine = { serverId, event, change: { ...change, effect: failed ? await effectOf(deps, serverId, change, key) : 'state' } };
-  // Kept before the line is written: a restart must know what the line was about.
-  if (failed) rewrite(deps, key, seen);
+  // Kept before the line is written: a restart must know what the line was about. Without that no line is
+  // written yet, and recovery decides from the entry as it was first kept.
+  if (failed && !rewrite(deps, key, seen)) {
+    deps.audit.owing(key);
+    return;
+  }
   if (!deps.audit.write(event)) {
     deps.audit.owing(key);
     if (!failed) rewrite(deps, key, seen);
