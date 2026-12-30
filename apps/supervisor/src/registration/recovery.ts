@@ -22,6 +22,35 @@ async function tookEffect(deps: ChangeLedgerDeps, serverId: string, change: Owed
 }
 
 /**
+ * Whether the line of a change is in the spool. Once seen there it stays written, which is noted in the
+ * entry, as the API may later take the file away.
+ * @param deps - What the ledger works with.
+ * @param key - The change.
+ * @param line - Its entry.
+ * @param change - The change.
+ * @returns True when it was written.
+ */
+function wasWritten(deps: ChangeLedgerDeps, key: string, line: OwedLine, change: OwedChange): boolean {
+  if (change.written === true) return true;
+  if (!deps.audit.confirm(line.event)) return false;
+  deps.owed.put(key, { ...line, change: { ...change, written: true } });
+  return true;
+}
+
+/**
+ * Whether what an already written line says took effect is still there, though the state record does
+ * not show it: a line about other files says nothing of the record, unless it was a repair.
+ * @param deps - What the ledger works with.
+ * @param serverId - The server.
+ * @param change - The change.
+ * @returns False when it was lost with the power before it was durable.
+ */
+async function survived(deps: ChangeLedgerDeps, serverId: string, change: OwedChange): Promise<boolean> {
+  if (change.effect !== 'files') return false;
+  return change.repairs !== true || (await deps.store.loadForStart(serverId)).ok;
+}
+
+/**
  * The line a change interrupted or left unconfirmed still owes, decided from what survived.
  * @param deps - What the ledger works with.
  * @param key - The change.
@@ -33,13 +62,12 @@ async function decide(deps: ChangeLedgerDeps, key: string, line: OwedLine, chang
   const { serverId, event } = line;
   // Saving the same definition again changes nothing, unless its call was seen to.
   if (change.unchanged === true && change.effect === undefined) return undefined;
-  const written = deps.audit.confirm(event);
+  const written = wasWritten(deps, key, line, change);
   const inState = committed(await deps.store.read(serverId), change, key);
-  if (inState || change.repairs === true) await confirm(deps, serverId, change, key);
+  if (inState || change.repairs === true || change.secretsBefore !== undefined) await confirm(deps, serverId, change, key);
   if (!written) return inState || (await tookEffect(deps, serverId, change)) ? event : undefined;
-  // A line about other files says nothing of the state record. One about the record, then lost with the
-  // power before it was durable, is corrected.
-  if (inState || change.effect === 'files') return undefined;
+  // One that did not survive is corrected.
+  if (inState || (await survived(deps, serverId, change))) return undefined;
   return { ...event, id: randomUUID(), occurredAt: new Date().toISOString(), outcome: 'failure', details: { ...event.details, lost: true } };
 }
 

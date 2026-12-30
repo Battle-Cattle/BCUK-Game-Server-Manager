@@ -333,9 +333,64 @@ describe('a line that cannot be written', () => {
     audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
     mend();
     audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' });
-    expect(lines()).toHaveLength(1);
-    audit.jobRequested({ ...actor, job: 'update', toolId: 'steamcmd' });
+    expect(lines()).toHaveLength(2);
     expect(lines().filter((line) => (line['details'] as { timedOut?: true }).timedOut === true)).toHaveLength(1);
+    expect(audit.failing()).toBe(false);
+  });
+
+  it('writes a flushed deadline line once, whenever its watcher asks again', () => {
+    const line = { type: 'server.stop', ...actor, outcome: 'failure', timedOut: true, id: '44444444-4444-4444-8444-444444444444' } as const;
+    breakAudit();
+    writeFileSync(join(dir, 'state/owed'), 'not a directory');
+    expect(audit.stopped(line)).toBe(false);
+    mend();
+    audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' });
+    expect(audit.stopped(line)).toBe(true);
+    expect(lines().filter(({ id }) => id === line.id)).toHaveLength(1);
+  });
+
+  it('keeps a secret change owed until its directory is flushed', async () => {
+    const change = await ledger.begin(registered, registrationId, { ...none, secrets: true });
+    await secrets.write('alpha', new Map([['rcon', new Secret('hunter2')]]));
+    const flush = vi.spyOn(secrets, 'confirm').mockRejectedValueOnce(new Error('injected'));
+    await change.done('failure');
+    expect(owedFiles()).toHaveLength(1);
+    await ledger.recover('alpha');
+    expect(flush).toHaveBeenCalledTimes(2);
+    expect(owedFiles()).toEqual([]);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('says that a launch repair was lost', async () => {
+    await save((await ledger.begin(registered, registrationId, none)).id);
+    await restart();
+    const change = await ledger.begin(registered, registrationId, { ...none, repairs: true });
+    vi.spyOn(store, 'confirmLaunch').mockRejectedValueOnce(new Error('injected'));
+    await change.done('failure');
+    rmSync(join(dir, 'state/launch/alpha'), { force: true });
+    rmSync(join(dir, 'state/launch/alpha.json'), { force: true });
+    await restart();
+    expect(lines().at(-1)).toMatchObject({ details: { lost: true } });
+  });
+
+  it('knows a line was written although the spool file has since gone', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    fault.serversSync = true;
+    await change.done('failure');
+    fault.serversSync = false;
+    rmSync(join(dir, 'audit'), { recursive: true });
+    rmSync(join(dir, 'state/servers'), { recursive: true });
+    await restart();
+    expect(lines()).toMatchObject([{ details: { lost: true } }]);
+  });
+
+  it('clears the health of an entry that becomes readable again', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    const [name] = owedFiles();
+    audit.owing(name as string);
+    await ledger.recover('alpha');
     expect(audit.failing()).toBe(false);
   });
 

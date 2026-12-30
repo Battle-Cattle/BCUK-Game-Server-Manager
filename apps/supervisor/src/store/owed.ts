@@ -14,6 +14,8 @@ export interface OwedChange {
   readonly unchanged?: true;
   /** Set once the change is known to have taken effect: whether the state record showed it, or only other files. */
   readonly effect?: 'state' | 'files';
+  /** Set once the line is in the spool, while the change is not yet known to be durable. */
+  readonly written?: true;
 }
 
 /** An audit line that is still owed. Without `change`, the event happened and only has to be written. */

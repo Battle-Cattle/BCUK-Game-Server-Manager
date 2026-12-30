@@ -34,6 +34,8 @@ export function retire(deps: Ledger, serverId: string, key: string): void {
   deps.owed.drop(serverId, key);
   deps.unretired.delete(key);
   deps.audit.paid(key);
+  // The key of an entry that could not be read for a while.
+  deps.audit.paid(`${serverId}.${key}.json`);
 }
 
 /**
@@ -56,6 +58,7 @@ export function committed(state: StateRecord | undefined, change: OwedChange, ke
  * @param key - Its ID.
  */
 export async function confirm(deps: ChangeLedgerDeps, serverId: string, change: OwedChange, key: string): Promise<void> {
+  if (change.secretsBefore !== undefined) await deps.secrets.confirm(serverId);
   if (change.type === 'server.register') {
     if (change.repairs === true) await deps.store.confirmLaunch(serverId);
     await deps.store.confirm(serverId, key);

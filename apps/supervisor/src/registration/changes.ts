@@ -134,6 +134,7 @@ async function finish(deps: Ledger, key: string, line: OwedLine, change: OwedCha
       await confirm(deps, serverId, change, key);
     } catch (error) {
       // The entry stays, so that a restart can say whether the change survived.
+      rewrite(deps, key, { ...seen, change: { ...change, ...seen.change, written: true } });
       deps.audit.owing(key);
       deps.log.warn({ serverId, err: error }, 'a recorded change is not known to be durable');
       return true;

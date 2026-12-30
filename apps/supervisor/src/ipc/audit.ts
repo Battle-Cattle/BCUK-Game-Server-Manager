@@ -276,6 +276,8 @@ interface TimeoutLines {
 function timeoutLines(lines: TimeoutLines): { readonly add: (line: ActivityEvent) => boolean; readonly flush: () => void } {
   const { auditDir, log, owed, owing, write } = lines;
   const held = new Map<string, ActivityEvent>();
+  // Held lines that have since been written: their watcher may not have asked again yet.
+  const placed = new Set<string>();
   const settle = (id: string): void => {
     held.delete(id);
     owing.delete(id);
@@ -288,12 +290,19 @@ function timeoutLines(lines: TimeoutLines): { readonly add: (line: ActivityEvent
       return false;
     }
     settle(line.id);
+    placed.add(line.id);
     return true;
   };
+  const flush = (): void => { for (const line of held.values()) place(line); };
   return {
     add: (line) => {
+      if (placed.has(line.id)) return true;
       const before = held.get(line.id);
-      if (before === undefined ? write(line) : place(before)) return true;
+      if (before !== undefined && place(before)) return true;
+      if (before === undefined && write(line)) {
+        flush();
+        return true;
+      }
       // No record of it can be kept without somewhere to keep it, as in a sink that only writes.
       if (owed === undefined) return true;
       const pending = before ?? line;
@@ -305,7 +314,7 @@ function timeoutLines(lines: TimeoutLines): { readonly add: (line: ActivityEvent
       held.set(pending.id, pending);
       return false;
     },
-    flush: () => { for (const line of held.values()) place(line); },
+    flush,
   };
 }
 
@@ -343,11 +352,17 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
   const owing = new Set<string>();
   const { write, failed } = writerFor(auditDir, log);
   const timeouts = timeoutLines({ auditDir, log, owed, owing, write: (event) => write(event) });
+  // Every other line that gets through is the sign to try the held ones.
+  const put = (event: ActivityEvent, context?: object): boolean => {
+    const written = write(event, context);
+    if (written) timeouts.flush();
+    return written;
+  };
   const append = (event: Omit<ActivityEvent, 'id' | 'occurredAt' | 'source'>, context: object): void => {
-    if (write({ id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event }, context)) timeouts.flush();
+    put({ id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event }, context);
   };
   return {
-    write: (event) => write(event),
+    write: (event) => put(event),
     confirm: (event) => confirmAuditLine(auditDir, event),
     owing: (key) => { owing.add(key); },
     paid: (key) => { owing.delete(key); },
@@ -387,7 +402,7 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
       // A missed deadline is found by a watcher, so no caller will ask again.
       if (timedOut !== undefined) return timeouts.add(line);
-      write(line);
+      put(line);
       return true;
     },
     forceKilled: (record) => {

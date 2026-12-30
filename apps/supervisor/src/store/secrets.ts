@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { Secret } from '@gsm/contract/runtime';
-import { ensureDirectory, readStoredFile, removeFile, writeFileAtomically } from './files.ts';
+import { ensureDirectory, readStoredFile, removeFile, syncDirectory, writeFileAtomically } from './files.ts';
 
 /** A server's secrets, keyed by the name its probe's `secretId` uses. */
 export type Secrets = ReadonlyMap<string, Secret>;
@@ -24,6 +24,11 @@ export interface SecretStore {
    * @returns Which file holds its secrets now: every write makes another. Nothing of its contents.
    */
   version(serverId: string): Promise<string>;
+  /**
+   * Makes an earlier write or removal durable, as its flush may have failed.
+   * @param serverId - The server.
+   */
+  confirm(serverId: string): Promise<void>;
   /**
    * Replaces a server's secrets.
    * @param serverId - The server.
@@ -82,6 +87,12 @@ export function createSecretStore(stateDir: string): SecretStore {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
         throw error;
       }
+    },
+    async confirm(serverId) {
+      // The file itself is flushed before it takes its name, so only the name can be unsaved.
+      fileIn(serverId);
+      await ensureDirectory(dir, 0o700);
+      await syncDirectory(dir);
     },
     async write(serverId, secrets, written) {
       const path = fileIn(serverId);
