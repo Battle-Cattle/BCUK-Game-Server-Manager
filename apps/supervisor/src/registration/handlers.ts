@@ -124,10 +124,12 @@ interface FailedSave {
  */
 async function afterFailedSave(deps: RegistrationDeps, request: RemoveRequest, failed: FailedSave): Promise<void> {
   const { secrets, progress, wasStartable, change } = failed;
-  const tookEffect = progress.secretsChanged || (progress.applied && !wasStartable);
+  // Putting the previous secrets back changes the file, even where writing them did not.
+  const restores = progress.secretsReplaced && !progress.applied;
+  const tookEffect = progress.secretsChanged || restores || (progress.applied && !wasStartable);
   if (tookEffect) await change.done('failure', progress.applied);
   else change.cancel();
-  if (!progress.secretsReplaced || progress.applied) return;
+  if (!restores) return;
   await restoreSecrets(deps, request, secrets).catch((failure: unknown) => {
     deps.log.error({ serverId: request.serverId, err: failure }, 'the previous secrets could not be restored');
   });
@@ -164,8 +166,8 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   const traces = tracesOf(changes, secrets, before.ok);
   const change = await deps.changes.begin(changeOf('server.register', request, hash), registrationId, traces);
   const beforeWrite = (): Promise<void> =>
-    storeSecrets(deps, request, secrets, (replaced) => {
-      progress.secretsChanged = true;
+    storeSecrets(deps, request, secrets, (differs, replaced) => {
+      progress.secretsChanged = differs;
       progress.secretsReplaced = replaced;
     });
   try {

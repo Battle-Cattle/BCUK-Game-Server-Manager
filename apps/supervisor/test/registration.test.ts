@@ -17,6 +17,7 @@ import { registrationHandlers } from '../src/registration/handlers.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import { createChangeLedger } from '../src/registration/changes.ts';
 import { createOwedStore } from '../src/store/owed.ts';
+import { changesSecretFile } from '../src/registration/secrets.ts';
 import { createDefinitionStore } from '../src/store/definitions.ts';
 import { createSecretStore } from '../src/store/secrets.ts';
 
@@ -601,6 +602,13 @@ describe('secrets', () => {
     expect(await send(PLANTED)).toMatchObject({ status: 200 });
     expect(kept()).toEqual({ probe: PLANTED });
     expect(secretLines()).toHaveLength(1);
+  });
+
+  it('takes writing what the file already holds as no change to it', () => {
+    const file = new Map([['probe', new Secret(PLANTED)]]);
+    const same = { file, stored: new Map(), next: new Map([['probe', new Secret(PLANTED)]]) };
+    expect(changesSecretFile(same)).toBe(false);
+    expect(changesSecretFile({ ...same, next: new Map([['probe', new Secret('replacement')]]) })).toBe(true);
   });
 
   it('takes another secret only from a stopped or failed server', async () => {

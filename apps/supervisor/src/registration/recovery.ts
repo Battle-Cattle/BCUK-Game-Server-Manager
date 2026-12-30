@@ -18,7 +18,7 @@ const LISTING = 'owed';
 async function tookEffect(deps: ChangeLedgerDeps, serverId: string, change: OwedChange): Promise<boolean> {
   if (change.effect !== undefined) return true;
   if (change.secretsBefore !== undefined && change.secretsBefore !== (await deps.secrets.version(serverId))) return true;
-  return change.repairs === true && (await deps.store.loadForStart(serverId)).ok;
+  return change.repairs === true && (await deps.store.isWhole(serverId));
 }
 
 /**
@@ -47,7 +47,7 @@ function wasWritten(deps: ChangeLedgerDeps, key: string, line: OwedLine, change:
  */
 async function survived(deps: ChangeLedgerDeps, serverId: string, change: OwedChange): Promise<boolean> {
   if (change.effect !== 'files') return false;
-  return change.repairs !== true || (await deps.store.loadForStart(serverId)).ok;
+  return change.repairs !== true || (await deps.store.isWhole(serverId));
 }
 
 /**
@@ -65,10 +65,31 @@ async function decide(deps: ChangeLedgerDeps, key: string, line: OwedLine, chang
   const written = wasWritten(deps, key, line, change);
   const inState = committed(await deps.store.read(serverId), change, key);
   if (inState || change.repairs === true || change.secretsBefore !== undefined) await confirm(deps, serverId, change, key);
-  if (!written) return inState || (await tookEffect(deps, serverId, change)) ? event : undefined;
+  if (!written) return inState ? event : unshown(deps, serverId, change, event);
   // One that did not survive is corrected.
   if (inState || (await survived(deps, serverId, change))) return undefined;
-  return { ...event, id: randomUUID(), occurredAt: new Date().toISOString(), outcome: 'failure', details: { ...event.details, lost: true } };
+  return lost({ ...event, id: randomUUID(), occurredAt: new Date().toISOString(), outcome: 'failure' });
+}
+
+/**
+ * @param event - A line.
+ * @returns It, saying that its change did not survive.
+ */
+function lost(event: ActivityEvent): ActivityEvent {
+  return { ...event, details: { ...event.details, lost: true } };
+}
+
+/**
+ * The line of a change that is not written and that the state record does not show.
+ * @param deps - What the ledger works with.
+ * @param serverId - The server.
+ * @param change - The change.
+ * @param event - The line.
+ * @returns The line, marked when the record showed the change once, or undefined when none is owed.
+ */
+async function unshown(deps: ChangeLedgerDeps, serverId: string, change: OwedChange, event: ActivityEvent): Promise<ActivityEvent | undefined> {
+  if (change.effect === 'state') return lost(event);
+  return (await tookEffect(deps, serverId, change)) ? event : undefined;
 }
 
 /**

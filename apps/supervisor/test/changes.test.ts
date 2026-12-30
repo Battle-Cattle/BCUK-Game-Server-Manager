@@ -407,6 +407,43 @@ describe('a line that cannot be written', () => {
     expect(owedFiles()).toHaveLength(1);
   });
 
+  it('marks an unwritten line of a change that did not survive', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    breakAudit();
+    await change.done('failure');
+    rmSync(join(dir, 'state', 'servers', 'alpha.json'));
+    mend();
+    await restart();
+    expect(lines()).toMatchObject([{ outcome: 'failure', details: { lost: true } }]);
+  });
+
+  it('sees a repair however the policy has changed since', async () => {
+    await save((await ledger.begin(registered, registrationId, none)).id);
+    await restart();
+    const strict = createDefinitionStore(join(dir, 'state'), { ...policy, runtimes: {} });
+    expect(await strict.loadForStart('alpha')).toMatchObject({ ok: false });
+    expect(await strict.isWhole('alpha')).toBe(true);
+    rmSync(join(dir, 'state/launch/alpha.json'));
+    expect(await strict.isWhole('alpha')).toBe(false);
+  });
+
+  it('says a deadline line is not kept when there is nowhere to keep it', () => {
+    const alone = createAuditSink(join(dir, 'audit'), log);
+    breakAudit();
+    expect(alone.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true })).toBe(false);
+  });
+
+  it('leaves no temporary file behind an entry that cannot be replaced', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    const name = `alpha.${change.id}.json`;
+    rmSync(join(dir, 'state/owed', name));
+    mkdirSync(join(dir, 'state/owed', name));
+    const entry = { serverId: 'alpha', event: { id: change.id } } as unknown as Parameters<OwedStore['put']>[1];
+    expect(() => { owed.put(change.id, entry); }).toThrow();
+    expect(readdirSync(join(dir, 'state/owed'))).toEqual([name]);
+  });
+
   it('reports no lost repair when the repair was never made', async () => {
     await save((await ledger.begin(registered, registrationId, none)).id);
     await restart();

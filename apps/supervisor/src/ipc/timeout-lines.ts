@@ -87,8 +87,9 @@ function reached(lines: Lines, line: ActivityEvent, before: ActivityEvent | unde
  */
 function add(lines: Lines, line: ActivityEvent): boolean {
   const before = lines.held.get(line.id);
-  // No record of it can be kept without somewhere to keep it, as in a sink that only writes.
-  if (reached(lines, line, before) || lines.owed === undefined) return true;
+  if (reached(lines, line, before)) return true;
+  // There is nowhere to keep it, as in a sink that only writes.
+  if (lines.owed === undefined) return false;
   const pending = before ?? line;
   lines.owing.add(pending.id);
   const kept = keep(lines.owed, pending, lines.log);

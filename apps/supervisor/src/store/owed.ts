@@ -55,20 +55,37 @@ function syncDirectory(dir: string): void {
 }
 
 /**
+ * Removes what a failed replacement left, as far as that can be done: its failure is the one to report.
+ * @param temporary - The temporary file.
+ */
+function discard(temporary: string): void {
+  try {
+    rmSync(temporary, { force: true });
+  } catch {
+    // Left behind; listing passes over it.
+  }
+}
+
+/**
  * Replaces a file so that a restart finds the old contents or the new ones whole.
  * @param path - The file.
  * @param text - The new contents.
  */
 function replace(path: string, text: string): void {
   const temporary = `${path}.tmp`;
-  const fd = openSync(temporary, 'w', 0o600);
   try {
-    writeFileSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    const fd = openSync(temporary, 'w', 0o600);
+    try {
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    discard(temporary);
+    throw error;
   }
-  renameSync(temporary, path);
   syncDirectory(dirname(path));
 }
 

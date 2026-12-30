@@ -114,7 +114,7 @@ function sizeNotIn(secrets: Secrets, other: Secrets): number {
  * @returns Whether it changes anything.
  */
 export function changesSecrets(change: SecretChange): boolean {
-  return sizeNotIn(change.stored, change.next) > 0 || sizeNotIn(change.next, change.stored) > 0;
+  return differ(change.stored, change.next);
 }
 
 /**
@@ -145,16 +145,12 @@ function whileSaving(change: SecretChange): Secrets {
 }
 
 /**
- * Whether the file is to hold something else than the saved registration has there, before the
- * definition is saved. Writing the same values again is no change.
- * @param change - The change.
- * @returns `replaced` when a value of the registration differs, `removed` when left-over secrets go.
+ * @param one - Some secrets.
+ * @param other - Others.
+ * @returns Whether they differ.
  */
-function fileChange(change: SecretChange): { readonly replaced: boolean; readonly removed: boolean } {
-  const to = whileSaving(change);
-  // A withheld value is gone from the file too, so it has to come back if the save fails.
-  const replaced = sizeNotIn(to, change.stored) > 0 || sizeNotIn(change.stored, to) > 0;
-  return { replaced, removed: [...change.file.keys()].some((name) => !to.has(name)) };
+function differ(one: Secrets, other: Secrets): boolean {
+  return sizeNotIn(one, other) > 0 || sizeNotIn(other, one) > 0;
 }
 
 /**
@@ -162,8 +158,7 @@ function fileChange(change: SecretChange): { readonly replaced: boolean; readonl
  * @returns Whether {@link storeSecrets} leaves the file holding something else.
  */
 export function changesSecretFile(change: SecretChange): boolean {
-  const { replaced, removed } = fileChange(change);
-  return replaced || removed;
+  return differ(whileSaving(change), change.file);
 }
 
 /**
@@ -193,13 +188,14 @@ async function replaceSecrets(deps: SecretDeps, request: SecretRequest, from: Se
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param change - The change.
- * @param changed - Called once the file holds something else, even if the call then fails: with true when a
- * new value is in place, with false when only left-over secrets were removed.
+ * @param written - Called once the file is written, even if the call then fails: with whether it holds something
+ * else than before, and whether it differs from what the saved registration had, which has to be put back if the
+ * save fails.
  */
-export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, changed: (replaced: boolean) => void): Promise<void> {
-  await replaceSecrets(deps, request, change.file, whileSaving(change), () => {
-    const { replaced, removed } = fileChange(change);
-    if (replaced || removed) changed(replaced);
+export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, written: (differs: boolean, replaced: boolean) => void): Promise<void> {
+  const to = whileSaving(change);
+  await replaceSecrets(deps, request, change.file, to, () => {
+    written(changesSecretFile(change), differ(to, change.stored));
   });
 }
 

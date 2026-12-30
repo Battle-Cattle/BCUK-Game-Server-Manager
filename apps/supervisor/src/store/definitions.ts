@@ -158,6 +158,11 @@ export interface DefinitionStore {
    */
   loadForStart(serverId: string): Promise<LoadResult>;
   /**
+   * @param serverId - The server.
+   * @returns Whether both files are there and agree, whatever the policy says of the registration.
+   */
+  isWhole(serverId: string): Promise<boolean>;
+  /**
    * @returns How many servers have a state file, or undefined when the directory cannot be listed.
    */
   count(): number | undefined;
@@ -183,6 +188,16 @@ async function readRecord<T>(parse: (serverId: string, text: string) => ParsedRe
 }
 
 /**
+ * @param state - The state record.
+ * @param launchHash - The hash the launch file is stored under.
+ * @param launch - The registration in the launch file.
+ * @returns Whether the two records hold the same definition.
+ */
+function recordsAgree(state: StateRecord, launchHash: string, launch: Registration): boolean {
+  return [launchHash, definitionHash(state.registration), definitionHash(launch)].every((other) => other === state.definitionHash);
+}
+
+/**
  * Checks that a server's two records agree with each other and with the policy.
  * @param state - The state record.
  * @param launchHash - The hash the launch file is stored under.
@@ -192,8 +207,7 @@ async function readRecord<T>(parse: (serverId: string, text: string) => ParsedRe
  */
 function checkForStart(state: StateRecord, launchHash: string, launch: Registration, policy: Policy): LoadResult {
   const hash = state.definitionHash;
-  const agree = [launchHash, definitionHash(state.registration), definitionHash(launch)].every((other) => other === hash);
-  if (!agree) return { ok: false, reason: 'mismatch' };
+  if (!recordsAgree(state, launchHash, launch)) return { ok: false, reason: 'mismatch' };
   const result = validateRegistration(state.registration, policy);
   return result.ok ? { ok: true, registration: result.registration, definitionHash: hash } : result;
 }
@@ -428,6 +442,20 @@ async function loadDefinition(dirs: Directories, policy: Policy, serverId: strin
 }
 
 /**
+ * {@link DefinitionStore.isWhole}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns Whether both files are there and agree.
+ */
+async function wholeDefinition(dirs: Directories, serverId: string): Promise<boolean> {
+  fileIn(dirs.servers, serverId);
+  const state = await readRecord(parseStateRecord, dirs.servers, serverId);
+  const stored = await readRecord(parseLaunchRecord, dirs.launch, serverId);
+  if (state?.kind !== 'ok' || stored?.kind !== 'ok') return false;
+  return recordsAgree(state.record, stored.record.definitionHash, stored.record.registration);
+}
+
+/**
  * The servers that have a state file. Temporary files end in `.tmp`, so they are not among them.
  * @param dirs - The store's directories.
  * @returns Their IDs.
@@ -494,6 +522,7 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),
+    isWhole: (serverId) => wholeDefinition(dirs, serverId),
     count: () => countServers(dirs),
   };
 }
