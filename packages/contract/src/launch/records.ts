@@ -100,6 +100,8 @@ const StateRecordSchema = Type.Object(
     desired: Desired,
     /** When `lifecycle` last changed. */
     stateSince: Instant,
+    /** The last registration change committed, which its audit line is named for. */
+    changeId: Type.Optional(Uuid),
     /** Why the state is what it is; fixed text, never a log line. */
     detail: Type.Optional(Type.String({ maxLength: 200 })),
     /** An operation that has not completed. */

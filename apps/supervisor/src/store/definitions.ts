@@ -49,6 +49,8 @@ export interface DefinitionEntry {
   readonly registrationId: string;
   readonly registration: Registration;
   readonly directories: DirectorySet;
+  /** Names this change, so that a restart can tell whether it was committed. */
+  readonly changeId?: string;
 }
 
 /** What the supervisor knows of a server's process, replaced as a whole. */
@@ -121,6 +123,14 @@ export interface DefinitionStore {
    * @param written - Called once the new record is in place, even if the call then fails.
    */
   setHold(record: StateRecord, holdUntil: string, written?: () => void): Promise<void>;
+  /**
+   * Writes a committed change again, which makes durable one whose directory sync had failed.
+   * @param serverId - The server.
+   * @param changeId - The change.
+   * @returns False, writing nothing, when the record does not hold that change.
+   * @throws {StoreError} When the state file is corrupt or newer.
+   */
+  confirm(serverId: string, changeId: string): Promise<boolean>;
   /**
    * @param serverId - The server.
    * @returns The state record, or undefined when the server is not registered.
@@ -259,9 +269,9 @@ function sameRegistration(found: StateRecord | undefined, registrationId: string
  * @returns The new state record.
  */
 function stateOf(existing: StateRecord | undefined, record: LaunchRecord, entry: DefinitionEntry): StateRecord {
-  const { registrationId, directories } = entry;
+  const { registrationId, directories, changeId = existing?.changeId } = entry;
   const stateSince = existing?.stateSince ?? new Date().toISOString();
-  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', stateSince, directories };
+  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', stateSince, directories, ...(changeId === undefined ? {} : { changeId }) };
 }
 
 /**
@@ -328,6 +338,20 @@ async function saveProcessState(dirs: Directories, serverId: string, registratio
   // A record that could not be read back would lose the run it is meant to keep.
   if (parseStateRecord(serverId, text).kind !== 'ok' || Buffer.byteLength(text) > MAX_FILE_BYTES) throw new RangeError('the process state cannot be stored');
   await writeFileAtomically(fileIn(dirs.servers, serverId), text, 0o600);
+  return true;
+}
+
+/**
+ * {@link DefinitionStore.confirm}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @param changeId - The change.
+ * @returns False when the record does not hold that change.
+ */
+async function confirmChange(dirs: Directories, serverId: string, changeId: string): Promise<boolean> {
+  const existing = await readState(dirs, serverId);
+  if (existing?.changeId !== changeId) return false;
+  await writeFileAtomically(fileIn(dirs.servers, serverId), JSON.stringify(existing), 0o600);
   return true;
 }
 
@@ -442,6 +466,7 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     list: () => listDefinitions(dirs),
     setHold: (record, holdUntil, written) =>
       writeFileAtomically(fileIn(dirs.servers, record.serverId), JSON.stringify({ ...record, holdUntil }), 0o600, written),
+    confirm: (serverId, changeId) => confirmChange(dirs, serverId, changeId),
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),

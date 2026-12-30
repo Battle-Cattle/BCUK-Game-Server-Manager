@@ -15,6 +15,8 @@ import { jobHandlers } from '../src/jobs/handlers.ts';
 import { createToolRegistry } from '../src/jobs/registry.ts';
 import { registrationHandlers } from '../src/registration/handlers.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
+import { createChangeLedger } from '../src/registration/changes.ts';
+import { createOwedStore } from '../src/store/owed.ts';
 import { createDefinitionStore } from '../src/store/definitions.ts';
 import { createSecretStore } from '../src/store/secrets.ts';
 
@@ -188,7 +190,7 @@ beforeEach(async () => {
     secret: new Secret(SECRET),
     log: logger,
     handlers: {
-      ...registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, log: logger, serverLock }),
+      ...registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, changes: createChangeLedger({ audit, owed: createOwedStore(dir), store, secrets: createSecretStore(dir), log: logger }), log: logger, serverLock }),
       ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log: logger, serverLock }),
       ...jobHandlers({ store, tools, audit, log: logger, serverLock }),
     },
@@ -348,8 +350,14 @@ describe('registerDefinition and removeDefinition', () => {
     fault.unreadableAfterChange = true;
     expect(await register(other)).toMatchObject(refusal(500, 'internal'));
     fault.openOnce = '';
+    // Nothing is changed over a change that cannot be made durable.
     expect(await remove()).toMatchObject(refusal(500, 'internal'));
-    expect(changes().slice(1)).toMatchObject([{ type: 'server.register', outcome: 'failure' }, { type: 'server.remove', outcome: 'failure' }]);
+    expect(changes().slice(1)).toMatchObject([{ type: 'server.register', outcome: 'failure' }]);
+    fault.serversSync = false;
+    fault.unreadableAfterChange = false;
+    fault.openOnce = '';
+    expect((await remove()).status).toBe(200);
+    expect(changes().slice(1)).toMatchObject([{ type: 'server.register', outcome: 'failure' }, { type: 'server.remove', outcome: 'success' }]);
   });
 
   it('records a removal that failed after unregistering, and the repeat clears what is left', async () => {
@@ -1072,7 +1080,7 @@ describe('jobs (#154)', () => {
     };
     const audit = createAuditSink(join(dir, 'audit'), logger);
     const serverLock = createKeyedLock();
-    const handlers = registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, log: logger, serverLock });
+    const handlers = registrationHandlers({ store, secrets: createSecretStore(dir), policy, installRoot: root(), tools, audit, changes: createChangeLedger({ audit, owed: createOwedStore(dir), store, secrets: createSecretStore(dir), log: logger }), log: logger, serverLock });
     const registered = handlers.registerDefinition?.({ serverId: 'alpha', registrationId, actor, registration: withJobs() });
     // The removal is sent while the tool check is still running.
     await running;

@@ -49,9 +49,12 @@ const SecretChange = Type.Object(
   { additionalProperties: false },
 );
 
-/** The hash, and the role the actor was acting with (ADR 0002 section 7). */
+/**
+ * The hash, and the role the actor was acting with (ADR 0002 section 7). `lost` marks a change that an
+ * earlier line reported and that a restart found had not survived.
+ */
 const Definition = Type.Object(
-  { definitionHash: Sha256, role: Type.Optional(Role) },
+  { definitionHash: Sha256, role: Type.Optional(Role), lost: Type.Optional(Type.Literal(true)) },
   { additionalProperties: false },
 );
 

@@ -16,9 +16,11 @@ import { listRegistrations, stateHandlers, type StateDeps, isRegistered } from '
 import { startHandlers } from './lifecycle/start.ts';
 import { stopHandlers } from './lifecycle/stop.ts';
 import { createToolRegistry } from './jobs/registry.ts';
+import { createChangeLedger } from './registration/changes.ts';
 import { registrationHandlers } from './registration/handlers.ts';
 import { createKeyedLock } from './registration/lock.ts';
 import { createDefinitionStore } from './store/definitions.ts';
+import { createOwedStore } from './store/owed.ts';
 import { createSecretStore } from './store/secrets.ts';
 import { createSystemctlClient } from './systemd/client.ts';
 
@@ -74,10 +76,12 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const log = createLogger('gsm-supervisor', config.logLevel);
     const policy = loadPolicy(config.policyPath, policyOwner);
     const auditDir = join(config.stateDir, 'audit');
-    const audit = createAuditSink(auditDir, log);
+    const owed = createOwedStore(config.stateDir);
+    const audit = createAuditSink(auditDir, log, owed);
     const store = createDefinitionStore(config.stateDir, policy);
     const secrets = createSecretStore(config.stateDir);
     const serverLock = createKeyedLock();
+    const changes = createChangeLedger({ audit, owed, store, secrets, log });
     const tools = createToolRegistry(policy.tools);
     const systemctl = createSystemctlClient({ timeoutMs: SYSTEMCTL_MS });
     const lifecycle = { store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal };
@@ -90,7 +94,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       audit,
       serverCount: () => store.count(),
       handlers: {
-        ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, log, serverLock }),
+        ...registrationHandlers({ store, secrets, policy, installRoot: config.installDir, tools, audit, changes, log, serverLock }),
         ...holdHandlers({ store, maxMs: policy.caps.holdMs, audit, log, serverLock }),
         ...jobHandlers({ store, tools, audit, log, serverLock }),
         ...reportingHandlers({ store, systemctl, gameStateDir: config.gameStateDir, consoleDir: config.consoleDir, log, serverLock, numbers, caps: policy.caps }),
@@ -101,6 +105,8 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       secret: config.ipcSecret,
       log,
     });
+    // Once the socket is ours, so that a second supervisor writes nothing. A request for a server waits its turn.
+    await changes.recoverAll(serverLock);
     log.info({ stateDir: config.stateDir, socketPath: config.socketPath }, 'listening on the local socket');
     await stopped(signal);
     await ipc.close();

@@ -1,0 +1,233 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import type * as Fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Registration } from '@gsm/contract';
+import type { Policy } from '@gsm/contract/launch';
+import { Secret, type Logger } from '@gsm/contract/runtime';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { identifyDirectories } from '../src/directories/identity.ts';
+import { createAuditSink, type AuditSink } from '../src/ipc/audit.ts';
+import { createChangeLedger, type ChangeLedger } from '../src/registration/changes.ts';
+import { createKeyedLock } from '../src/registration/lock.ts';
+import { createDefinitionStore, type DefinitionStore } from '../src/store/definitions.ts';
+import { createOwedStore, type OwedStore } from '../src/store/owed.ts';
+import { createSecretStore, type SecretStore } from '../src/store/secrets.ts';
+
+/** While set, the directory sync of `servers/` fails. */
+const fault = vi.hoisted(() => ({ serversSync: false }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof Fs>();
+  return {
+    ...real,
+    open: async (...args: Parameters<typeof real.open>) => {
+      if (fault.serversSync && String(args[0]).endsWith('/servers')) throw Object.assign(new Error('injected'), { code: 'EIO' });
+      return await real.open(...args);
+    },
+  };
+});
+
+const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger;
+const policy: Policy = {
+  runtimes: { java: '/usr/bin/java' },
+  environment: [],
+  caps: { memoryMb: 100, tasks: 10, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
+};
+const registrationId = '11111111-1111-4111-8111-111111111111';
+const actor = { serverId: 'alpha', userId: 'u1', role: 'admin', requestId: 'req-1' };
+const registered = { ...actor, type: 'server.register', definitionHash: 'a'.repeat(64) } as const;
+const removed = { ...registered, type: 'server.remove' } as const;
+
+let dir: string;
+let store: DefinitionStore;
+let secrets: SecretStore;
+let owed: OwedStore;
+let audit: AuditSink;
+let ledger: ChangeLedger;
+
+/** A supervisor started on the same state directory. */
+function boot(): void {
+  store = createDefinitionStore(join(dir, 'state'), policy);
+  secrets = createSecretStore(join(dir, 'state'));
+  owed = createOwedStore(join(dir, 'state'));
+  audit = createAuditSink(join(dir, 'audit'), log, owed);
+  ledger = createChangeLedger({ audit, owed, store, secrets, log });
+}
+
+const restart = async (): Promise<void> => {
+  boot();
+  await ledger.recoverAll(createKeyedLock());
+};
+
+/**
+ * Stores `alpha` as the handlers do.
+ * @param changeId - The change.
+ * @param argument - What tells one definition from another.
+ * @returns The definition hash.
+ */
+function save(changeId: string, argument = 'server.jar'): Promise<string> {
+  const install = join(dir, 'roots/alpha');
+  const registration: Registration = {
+    definition: { executable: 'java', arguments: ['-jar', argument], workingDirectory: '.', environment: {}, limits: {}, ports: [], readiness: { kind: 'log-line', pattern: 'ready', anchored: false, timeoutMs: 60_000 }, stop: { kind: 'none' }, preStart: { kind: 'none' }, probe: { kind: 'none' }, expectedRestartExitCodes: [] },
+    consoleFilter: { refuseInput: [], redactOutput: [] },
+    directories: { install, data: install },
+  };
+  const directories = identifyDirectories(registration, join(dir, 'roots'));
+  if (directories === undefined) throw new Error('not permitted');
+  return store.save('alpha', { registrationId, registration, directories, changeId });
+}
+
+const lines = (): Record<string, unknown>[] =>
+  existsSync(join(dir, 'audit'))
+    ? readdirSync(join(dir, 'audit'))
+        .flatMap((file) => readFileSync(join(dir, 'audit', file), 'utf8').split('\n').filter(Boolean))
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    : [];
+const owedFiles = (): string[] => (existsSync(join(dir, 'state/owed')) ? readdirSync(join(dir, 'state/owed')) : []);
+/** Makes every append fail until {@link mend}. */
+const breakAudit = (): void => { writeFileSync(join(dir, 'audit'), 'not a directory'); };
+const mend = (): void => { rmSync(join(dir, 'audit')); };
+
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'gsm-owed-')));
+  for (const name of ['state', 'roots/alpha']) mkdirSync(join(dir, name), { recursive: true });
+  boot();
+});
+afterEach(() => {
+  fault.serversSync = false;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('a supervisor that stops between a change and its audit line', () => {
+  it('writes the line of a register, a changed register and a remove, once each', async () => {
+    const once = [{ type: 'server.register', outcome: 'failure', requestId: 'req-1', details: { role: 'admin' } }];
+    await save((await ledger.begin(registered, registrationId, false)).id);
+    await restart();
+    await restart();
+    expect(lines()).toMatchObject(once);
+    await save((await ledger.begin(registered, registrationId, false)).id, 'other.jar');
+    await restart();
+    await restart();
+    expect(lines()).toHaveLength(2);
+    await ledger.begin(removed, registrationId, false);
+    await store.remove('alpha');
+    await restart();
+    await restart();
+    expect(lines().map((line) => line['type'])).toEqual(['server.register', 'server.register', 'server.remove']);
+    expect(owedFiles()).toEqual([]);
+    expect(audit.failing()).toBe(false);
+  });
+
+  it('writes nothing for a change that did not take effect', async () => {
+    await ledger.begin(registered, registrationId, false);
+    await restart();
+    await save((await ledger.begin(registered, registrationId, false)).id);
+    await restart();
+    await ledger.begin(removed, registrationId, false);
+    await ledger.begin(registered, registrationId, true);
+    await restart();
+    expect(lines()).toHaveLength(1);
+    expect(owedFiles()).toEqual([]);
+  });
+
+  it('writes the line of a change that only reached the secrets', async () => {
+    await ledger.begin(registered, registrationId, true);
+    await secrets.write('alpha', new Map([['rcon', new Secret('hunter2')]]));
+    await restart();
+    expect(lines()).toMatchObject([{ type: 'server.register', outcome: 'failure' }]);
+    expect(JSON.stringify(lines())).not.toContain('hunter2');
+  });
+
+  it('does not write again a line that was written', async () => {
+    const change = await ledger.begin(registered, registrationId, false);
+    await save(change.id);
+    const [name] = owedFiles();
+    const kept = readFileSync(join(dir, 'state/owed', name ?? ''), 'utf8');
+    await change.done('success');
+    writeFileSync(join(dir, 'state/owed', name ?? ''), kept);
+    await restart();
+    expect(lines()).toMatchObject([{ outcome: 'success' }]);
+    expect(owedFiles()).toEqual([]);
+  });
+});
+
+describe('a change that could not be made durable', () => {
+  const unconfirmed = async (): Promise<void> => {
+    const change = await ledger.begin(registered, registrationId, false);
+    fault.serversSync = true;
+    await expect(save(change.id)).rejects.toThrow('injected');
+    await change.done('failure');
+  };
+
+  it('is kept until it is confirmed, and reported again when it was lost', async () => {
+    await unconfirmed();
+    expect(owedFiles()).toHaveLength(1);
+    rmSync(join(dir, 'state/servers/alpha.json'));
+    fault.serversSync = false;
+    await restart();
+    await restart();
+    expect(lines()).toMatchObject([{ outcome: 'failure' }, { outcome: 'failure', type: 'server.register', details: { lost: true } }]);
+    expect(lines()).toHaveLength(2);
+  });
+
+  it('is confirmed after a restart when it survived, and not changed over before that', async () => {
+    await unconfirmed();
+    await expect(ledger.recover('alpha')).rejects.toThrow('injected');
+    expect(audit.failing()).toBe(true);
+    fault.serversSync = false;
+    await restart();
+    expect(lines()).toHaveLength(1);
+    expect(owedFiles()).toEqual([]);
+  });
+});
+
+describe('a line that cannot be written', () => {
+  it('stays in health after later lines are written, and is written once', async () => {
+    const change = await ledger.begin(registered, registrationId, false);
+    await save(change.id);
+    breakAudit();
+    await change.done('success');
+    mend();
+    audit.refused({ code: 'conflict', status: 409 });
+    expect(audit.failing()).toBe(true);
+    await ledger.recover('alpha');
+    await ledger.recover('alpha');
+    expect(lines().filter((line) => line['type'] === 'server.register')).toMatchObject([{ outcome: 'success' }]);
+    expect(lines()).toHaveLength(2);
+    expect(audit.failing()).toBe(false);
+  });
+
+  it('is written at the next start, and health says so until it is', async () => {
+    const change = await ledger.begin(registered, registrationId, false);
+    await save(change.id);
+    breakAudit();
+    await change.done('success');
+    await restart();
+    expect(audit.failing()).toBe(true);
+    mend();
+    await restart();
+    expect(lines()).toMatchObject([{ type: 'server.register', outcome: 'success' }]);
+  });
+
+  it('keeps a missed stop deadline, and writes it later, once', async () => {
+    breakAudit();
+    audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
+    audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' });
+    mend();
+    await restart();
+    await restart();
+    expect(lines()).toMatchObject([{ type: 'server.stop', details: { timedOut: true } }]);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('refuses to change a server over an entry that cannot be read', async () => {
+    mkdirSync(join(dir, 'state/owed'), { recursive: true });
+    writeFileSync(join(dir, 'state/owed/alpha.11111111-1111-4111-8111-111111111111.json'), 'not json');
+    await expect(ledger.recover('alpha')).rejects.toThrow();
+    await ledger.recover('beta');
+    await restart();
+    expect(audit.failing()).toBe(true);
+    expect(owedFiles()).toHaveLength(1);
+  });
+});

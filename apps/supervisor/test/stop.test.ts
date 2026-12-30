@@ -11,6 +11,8 @@ import { reportOf } from '../src/lifecycle/report.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
 import type { StopDeps } from '../src/lifecycle/stop-watch.ts';
 import { createToolRegistry } from '../src/jobs/registry.ts';
+import { createChangeLedger } from '../src/registration/changes.ts';
+import { createOwedStore } from '../src/store/owed.ts';
 import { registrationHandlers } from '../src/registration/handlers.ts';
 import type { DefinitionStore } from '../src/store/definitions.ts';
 import { createSecretStore } from '../src/store/secrets.ts';
@@ -215,7 +217,7 @@ describe('gracefulStop', () => {
   it('refuses a registration change that races the stop', async () => {
     await running(DEAF);
     const deps = stopDeps();
-    const registration = registrationHandlers({ store, secrets: createSecretStore(join(dir, 'state')), policy, installRoot: join(dir, 'roots'), tools: createToolRegistry(policy.tools), audit, log: logger, serverLock: deps.serverLock });
+    const registration = registrationHandlers({ store, secrets: createSecretStore(join(dir, 'state')), policy, installRoot: join(dir, 'roots'), tools: createToolRegistry(policy.tools), audit, changes: createChangeLedger({ audit, owed: createOwedStore(join(dir, 'state')), store, secrets: createSecretStore(join(dir, 'state')), log: logger }), log: logger, serverLock: deps.serverLock });
     const changed = { ...registrationOf({ stop: command(1000) }) };
     const [stopping, registering] = await Promise.allSettled([
       ask('gracefulStop', deps),

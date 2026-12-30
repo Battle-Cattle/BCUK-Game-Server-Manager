@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { Secret } from '@gsm/contract/runtime';
@@ -18,6 +19,11 @@ export interface SecretStore {
    * @throws {Error} When the file cannot be read for another reason.
    */
   read(serverId: string): Promise<Secrets>;
+  /**
+   * @param serverId - The server.
+   * @returns Which file holds its secrets now: every write makes another. Nothing of its contents.
+   */
+  version(serverId: string): Promise<string>;
   /**
    * Replaces a server's secrets.
    * @param serverId - The server.
@@ -67,6 +73,15 @@ export function createSecretStore(stateDir: string): SecretStore {
     async read(serverId) {
       const file = await readStoredFile(fileIn(serverId));
       return file.kind === 'text' ? parseSecrets(file.text) : new Map();
+    },
+    async version(serverId) {
+      try {
+        const { ino, mtimeNs } = await stat(fileIn(serverId), { bigint: true });
+        return `${String(ino)}:${String(mtimeNs)}`;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
+        throw error;
+      }
     },
     async write(serverId, secrets, written) {
       const path = fileIn(serverId);

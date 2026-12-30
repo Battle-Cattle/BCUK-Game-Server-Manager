@@ -3,6 +3,7 @@ import { definitionHash, validateRegistration, type Policy, type StateRecord } f
 import type { Logger } from '@gsm/contract/runtime';
 import { claimedByOther, hasMoved, identifyDirectories, sameDirectories, type DirectorySet } from '../directories/identity.ts';
 import type { AuditSink, ChangeRecord } from '../ipc/audit.ts';
+import type { ChangeLedger } from './changes.ts';
 import type { ToolRegistry } from '../jobs/registry.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
@@ -38,6 +39,8 @@ export interface RegistrationDeps {
   /** The permitted directory for installs: every registered root lies below it. */
   readonly installRoot: string;
   readonly audit: AuditSink;
+  /** Keeps each change's audit line until it is written. */
+  readonly changes: ChangeLedger;
   readonly log: Logger;
   /** Serialises calls for one server; shared with every other handler that writes a server's record. */
   readonly serverLock: KeyedLock;
@@ -92,11 +95,11 @@ async function plannedSecrets(
 
 /** How far a failed save got. */
 interface FailedSave {
-  readonly hash: string;
   readonly secrets: SecretChange;
   readonly progress: { readonly applied: boolean; readonly secretsChanged: boolean; readonly secretsReplaced: boolean };
   /** The same definition was whole on disk before. */
   readonly wasStartable: boolean;
+  readonly change: Awaited<ReturnType<ChangeLedger['begin']>>;
 }
 
 /**
@@ -107,9 +110,10 @@ interface FailedSave {
  * @param failed - How far the save got.
  */
 async function afterFailedSave(deps: RegistrationDeps, request: RemoveRequest, failed: FailedSave): Promise<void> {
-  const { hash, secrets, progress, wasStartable } = failed;
+  const { secrets, progress, wasStartable, change } = failed;
   const tookEffect = progress.secretsChanged || (progress.applied && !wasStartable);
-  if (tookEffect) deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'failure' });
+  if (tookEffect) await change.done('failure');
+  else change.cancel();
   if (!progress.secretsReplaced || progress.applied) return;
   await restoreSecrets(deps, request, secrets).catch((failure: unknown) => {
     deps.log.error({ serverId: request.serverId, err: failure }, 'the previous secrets could not be restored');
@@ -144,20 +148,22 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
   const progress = { applied: false, secretsChanged: false, secretsReplaced: false };
+  const altersSecrets = changesSecrets(secrets) || [...secrets.file.keys()].some((name) => !secrets.next.has(name));
+  const change = await deps.changes.begin(changeOf('server.register', request, hash), registrationId, altersSecrets);
   const beforeWrite = (): Promise<void> =>
     storeSecrets(deps, request, secrets, (replaced) => {
       progress.secretsChanged = true;
       progress.secretsReplaced = replaced;
     });
   try {
-    await stored(deps.log, serverId, () => deps.store.save(serverId, claimed, { beforeWrite, applied: () => { progress.applied = true; } }));
+    await stored(deps.log, serverId, () => deps.store.save(serverId, { ...claimed, changeId: change.id }, { beforeWrite, applied: () => { progress.applied = true; } }));
     await dropSecrets(deps, request, secrets);
   } catch (error) {
     // Rewriting files that were already whole changes nothing.
-    await afterFailedSave(deps, request, { hash, secrets, progress, wasStartable: before.ok && !changes });
+    await afterFailedSave(deps, request, { secrets, progress, wasStartable: before.ok && !changes, change });
     throw error;
   }
-  deps.audit.changed({ ...changeOf('server.register', request, hash), outcome: 'success' });
+  await change.done('success');
   return hash;
 }
 
@@ -222,6 +228,7 @@ async function register(deps: RegistrationDeps, locks: Locks, request: RegisterR
   const { registration } = result;
   // Nothing is awaited before joining the server's queue, so a later removal cannot overtake this.
   return locks.server(serverId, async () => {
+    await stored(deps.log, serverId, () => deps.changes.recover(serverId));
     await requireTools(deps, serverId, registration);
     return locks.claim('directories', async () => {
       const directories = await claimDirectories(deps, serverId, registration);
@@ -239,16 +246,17 @@ async function register(deps: RegistrationDeps, locks: Locks, request: RegisterR
  */
 async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, existing: StateRecord): Promise<void> {
   const { serverId } = request;
-  const record = changeOf('server.remove', request, existing.definitionHash);
+  const change = await deps.changes.begin(changeOf('server.remove', request, existing.definitionHash), existing.registrationId, false);
   const progress = { applied: false };
   try {
     await stored(deps.log, serverId, () => deps.store.remove(serverId, () => { progress.applied = true; }));
     await clearSecrets(deps, request);
   } catch (error) {
-    if (progress.applied) deps.audit.changed({ ...record, outcome: 'failure' });
+    if (progress.applied) await change.done('failure');
+    else change.cancel();
     throw error;
   }
-  deps.audit.changed({ ...record, outcome: 'success' });
+  await change.done('success');
 }
 
 /**
@@ -262,6 +270,7 @@ async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, ex
 async function remove(deps: RegistrationDeps, lock: KeyedLock, request: RemoveRequest): Promise<{ accepted: true }> {
   const { serverId } = request;
   return lock(serverId, async () => {
+    await stored(deps.log, serverId, () => deps.changes.recover(serverId));
     const existing = await stored(deps.log, serverId, () => deps.store.read(serverId));
     if (existing === undefined) {
       // Still clears what an interrupted removal left behind: the secrets first, so that nothing
