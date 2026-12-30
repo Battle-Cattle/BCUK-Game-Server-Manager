@@ -30,11 +30,10 @@ export interface GameCgroup {
  * @returns One entry per limit asked for.
  */
 function settings(limits: Limits): { controller: string; file: string; value: string }[] {
-  const { memoryMb, tasks, cpuWeight } = limits;
+  const { memoryMb, tasks } = limits;
   return [
     ...(memoryMb === undefined ? [] : [{ controller: 'memory', file: 'memory.max', value: String(memoryMb * 1024 * 1024) }]),
     ...(tasks === undefined ? [] : [{ controller: 'pids', file: 'pids.max', value: String(tasks) }]),
-    ...(cpuWeight === undefined ? [] : [{ controller: 'cpu', file: 'cpu.weight', value: String(cpuWeight) }]),
   ];
 }
 

@@ -67,7 +67,7 @@ const registrationId = '11111111-1111-4111-8111-111111111111';
 let policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
   environment: ['GREETING'],
-  caps: { memoryMb: 100, tasks: 10, cpuWeight: 50, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
+  caps: { memoryMb: 100, tasks: 10, stopTimeoutMs: 1000, startupTimeoutMs: 900_000, logFileBytes: 10_485_760, logFiles: 5, probeRequestTimeoutMs: 200, probeMaxAgeMs: 300, probeCacheAllowanceMs: 40, holdMs: 600_000 },
 };
 const template: Omit<Registration, 'directories'> = {
   definition: {

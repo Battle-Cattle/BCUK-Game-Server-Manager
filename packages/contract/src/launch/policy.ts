@@ -10,7 +10,6 @@ const MAX_POLICY_BYTES = 64 * 1024;
 const DEFAULT_CAPS = {
   memoryMb: 8192,
   tasks: 1024,
-  cpuWeight: 1000,
   stopTimeoutMs: 10 * 60_000,
   startupTimeoutMs: 15 * 60_000,
   // Each server's console log: at most this many files of at most this size.
@@ -49,8 +48,6 @@ const PolicyFileSchema = Type.Object(
         {
           memoryMb: Cap,
           tasks: Cap,
-          // The range of the cgroup `cpu.weight` file.
-          cpuWeight: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000 })),
           stopTimeoutMs: TimeCap,
           startupTimeoutMs: TimeCap,
           // Room for the longest line the holder writes.

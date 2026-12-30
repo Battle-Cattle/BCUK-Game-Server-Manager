@@ -47,7 +47,7 @@ The supervisor serves `POST /v1/<operation>` (JSON) from `apps/supervisor/src/ip
 {
   "runtimes": { "java": "/usr/lib/jvm/java-25-openjdk-amd64/bin/java" },
   "environment": [],
-  "caps": { "memoryMb": 8192, "tasks": 1024, "cpuWeight": 1000, "stopTimeoutMs": 600000, "startupTimeoutMs": 900000, "logFileBytes": 10485760, "logFiles": 5, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 },
+  "caps": { "memoryMb": 8192, "tasks": 1024, "stopTimeoutMs": 600000, "startupTimeoutMs": 900000, "logFileBytes": 10485760, "logFiles": 5, "probeRequestTimeoutMs": 30000, "probeMaxAgeMs": 600000, "probeCacheAllowanceMs": 600000, "holdMs": 600000 },
   "tools": { "directory": "/var/lib/gsm-tools", "ownerUid": 990 }
 }
 ```

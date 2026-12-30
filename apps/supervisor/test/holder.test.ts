@@ -113,7 +113,7 @@ describe('gsm-holder', () => {
 
   it('runs the game in a sub-cgroup with its limits set, which others can list', async () => {
     const { roots, unit } = fakeCgroups();
-    handOver(registration({ limits: { memoryMb: 512, tasks: 64, cpuWeight: 50 } }));
+    handOver(registration({ limits: { memoryMb: 512, tasks: 64 } }));
     const previous = process.umask(0o007);
     try {
       expect(await run(['alpha'], env, uid, roots)).toBe(0);
@@ -121,10 +121,9 @@ describe('gsm-holder', () => {
       process.umask(previous);
     }
     expect(read(unit, 'holder/cgroup.procs')).toBe(String(process.pid));
-    expect(read(unit, 'cgroup.subtree_control')).toBe('+memory +pids +cpu');
+    expect(read(unit, 'cgroup.subtree_control')).toBe('+memory +pids');
     expect(read(unit, 'game/memory.max')).toBe(String(512 * 1024 * 1024));
     expect(read(unit, 'game/pids.max')).toBe('64');
-    expect(read(unit, 'game/cpu.weight')).toBe('50');
     expect(read(unit, 'game/cgroup.procs')).toBe(String(record().game?.pid));
     expect([mode(join(unit, 'holder')), mode(join(unit, 'game'))]).toEqual([0o755, 0o755]);
   });
