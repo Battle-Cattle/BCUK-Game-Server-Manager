@@ -381,7 +381,8 @@ describe('a line that cannot be written', () => {
     vi.spyOn(secrets, 'confirm').mockRejectedValueOnce(new Error('injected'));
     await change.done('failure', false);
     await restart();
-    expect(lines().filter(({ details }) => (details as { lost?: boolean }).lost === true)).toEqual([]);
+    expect(lines()).toHaveLength(2);
+    expect(JSON.stringify(lines())).not.toContain('"lost"');
     expect(owedFiles()).toEqual([]);
   });
 
@@ -389,11 +390,11 @@ describe('a line that cannot be written', () => {
     const line = { type: 'server.stop', ...actor, outcome: 'failure', timedOut: true, id: '55555555-5555-4555-8555-555555555555' } as const;
     breakAudit();
     expect(audit.stopped(line)).toBe(true);
-    const [name] = owedFiles();
-    const { event } = JSON.parse(readFileSync(join(dir, 'state/owed', name as string), 'utf8')) as { event: Parameters<typeof audit.write>[0] };
+    const [entry] = owed.list().lines;
+    if (entry === undefined) throw new Error('nothing was kept');
     mend();
     const restarted = createAuditSink(join(dir, 'audit'), log, createOwedStore(join(dir, 'state')));
-    restarted.write(event);
+    restarted.write(entry.line.event);
     expect(restarted.stopped(line)).toBe(true);
     expect(lines().filter(({ id }) => id === line.id)).toHaveLength(1);
   });
