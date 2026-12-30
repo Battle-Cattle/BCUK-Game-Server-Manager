@@ -10,6 +10,8 @@ export interface OwedChange {
   readonly secretsBefore?: string;
   /** The registration could not be started, and the same definition was saved again to repair it. */
   readonly repairs?: true;
+  /** The same startable definition is saved again: an interrupted call changed nothing. */
+  readonly unchanged?: true;
   /** Set once the change is known to have taken effect: whether the state record showed it, or only other files. */
   readonly effect?: 'state' | 'files';
 }

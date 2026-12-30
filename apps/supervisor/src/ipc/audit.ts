@@ -257,6 +257,58 @@ function keep(owed: OwedStore, event: ActivityEvent, log: Logger): boolean {
   }
 }
 
+/** What placing a line of a missed deadline works with. */
+interface TimeoutLines {
+  readonly auditDir: string;
+  readonly log: Logger;
+  readonly owed: OwedStore | undefined;
+  /** The keys `failing` counts. */
+  readonly owing: Set<string>;
+  readonly write: (event: ActivityEvent) => boolean;
+}
+
+/**
+ * The lines of missed deadlines. One that can be neither written nor kept is held for as long as this
+ * process runs, and tried again as it was, so that it is not written twice.
+ * @param lines - What it works with.
+ * @returns `add`, which answers false when the line is neither written nor kept, and `flush`.
+ */
+function timeoutLines(lines: TimeoutLines): { readonly add: (line: ActivityEvent) => boolean; readonly flush: () => void } {
+  const { auditDir, log, owed, owing, write } = lines;
+  const held = new Map<string, ActivityEvent>();
+  const settle = (id: string): void => {
+    held.delete(id);
+    owing.delete(id);
+  };
+  // An earlier try may have left the whole line and then failed, so it is looked for first.
+  const place = (line: ActivityEvent): boolean => {
+    try {
+      if (!confirmAuditLine(auditDir, line) && !write(line)) return false;
+    } catch {
+      return false;
+    }
+    settle(line.id);
+    return true;
+  };
+  return {
+    add: (line) => {
+      const before = held.get(line.id);
+      if (before === undefined ? write(line) : place(before)) return true;
+      // No record of it can be kept without somewhere to keep it, as in a sink that only writes.
+      if (owed === undefined) return true;
+      const pending = before ?? line;
+      owing.add(pending.id);
+      if (keep(owed, pending, log)) {
+        held.delete(pending.id);
+        return true;
+      }
+      held.set(pending.id, pending);
+      return false;
+    },
+    flush: () => { for (const line of held.values()) place(line); },
+  };
+}
+
 /**
  * Appends events to the audit directory and remembers whether the last append failed.
  * @param auditDir - The audit directory.
@@ -290,8 +342,9 @@ function writerFor(auditDir: string, log: Logger): { readonly write: (event: Act
 export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore): AuditSink {
   const owing = new Set<string>();
   const { write, failed } = writerFor(auditDir, log);
+  const timeouts = timeoutLines({ auditDir, log, owed, owing, write: (event) => write(event) });
   const append = (event: Omit<ActivityEvent, 'id' | 'occurredAt' | 'source'>, context: object): void => {
-    write({ id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event }, context);
+    if (write({ id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event }, context)) timeouts.flush();
   };
   return {
     write: (event) => write(event),
@@ -333,9 +386,9 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       };
       const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
       // A missed deadline is found by a watcher, so no caller will ask again.
-      if (write(line) || timedOut === undefined || owed === undefined) return true;
-      owing.add(line.id);
-      return keep(owed, line, log);
+      if (timedOut !== undefined) return timeouts.add(line);
+      write(line);
+      return true;
     },
     forceKilled: (record) => {
       const { event, role } = requested(record);

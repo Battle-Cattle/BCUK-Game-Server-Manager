@@ -1,4 +1,5 @@
 import { readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SERVER_ID_PATTERN, type Registration } from '@gsm/contract';
 import {
@@ -131,6 +132,11 @@ export interface DefinitionStore {
    * @throws {StoreError} When the state file is corrupt or newer.
    */
   confirm(serverId: string, changeId: string): Promise<boolean>;
+  /**
+   * Makes a server's launch file durable, after a repair whose flush may have failed.
+   * @param serverId - The server. Nothing is done when it has no launch file.
+   */
+  confirmLaunch(serverId: string): Promise<void>;
   /**
    * @param serverId - The server.
    * @returns The state record, or undefined when the server is not registered.
@@ -356,6 +362,23 @@ async function confirmChange(dirs: Directories, serverId: string, changeId: stri
 }
 
 /**
+ * {@link DefinitionStore.confirmLaunch}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ */
+async function confirmLaunchFile(dirs: Directories, serverId: string): Promise<void> {
+  const path = fileIn(dirs.launch, serverId);
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  await writeFileAtomically(path, text, 0o640);
+}
+
+/**
  * {@link DefinitionStore.writeStartRequest}.
  * @param dirs - The store's directories.
  * @param request - The start request.
@@ -467,6 +490,7 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     setHold: (record, holdUntil, written) =>
       writeFileAtomically(fileIn(dirs.servers, record.serverId), JSON.stringify({ ...record, holdUntil }), 0o600, written),
     confirm: (serverId, changeId) => confirmChange(dirs, serverId, changeId),
+    confirmLaunch: (serverId) => confirmLaunchFile(dirs, serverId),
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),

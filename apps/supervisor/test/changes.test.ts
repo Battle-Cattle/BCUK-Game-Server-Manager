@@ -313,6 +313,7 @@ describe('a line that cannot be written', () => {
     auditTimeout({ audit }, record, evidence);
     expect(lines()).toMatchObject([{ id: '33333333-3333-4333-8333-333333333333', details: { timedOut: true } }]);
     expect(lines()).toHaveLength(1);
+    expect(audit.failing()).toBe(false);
   });
 
   it('keeps a missed stop deadline, and writes it later, once', async () => {
@@ -324,6 +325,83 @@ describe('a line that cannot be written', () => {
     await restart();
     expect(lines()).toMatchObject([{ type: 'server.stop', details: { timedOut: true } }]);
     expect(lines()).toHaveLength(1);
+  });
+
+  it('writes a line that was neither written nor kept after the next one that is written', () => {
+    breakAudit();
+    writeFileSync(join(dir, 'state/owed'), 'not a directory');
+    audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
+    mend();
+    audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' });
+    expect(lines()).toHaveLength(1);
+    audit.jobRequested({ ...actor, job: 'update', toolId: 'steamcmd' });
+    expect(lines().filter((line) => (line['details'] as { timedOut?: true }).timedOut === true)).toHaveLength(1);
+    expect(audit.failing()).toBe(false);
+  });
+
+  it('retries the removal of an entry whose file is gone but not flushed', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    const drop = owed.drop.bind(owed);
+    const failing = vi.spyOn(owed, 'drop').mockImplementation((serverId, key) => {
+      drop(serverId, key);
+      throw new Error('injected');
+    });
+    await change.done('success');
+    expect(audit.failing()).toBe(true);
+    await expect(ledger.recover('alpha')).rejects.toThrow('injected');
+    failing.mockRestore();
+    await ledger.recover('alpha');
+    expect(audit.failing()).toBe(false);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('writes nothing for an unchanged registration whose cancellation was lost', async () => {
+    await save((await ledger.begin(registered, registrationId, none)).id);
+    await restart();
+    const change = await ledger.begin(registered, registrationId, { ...none, unchanged: true });
+    await save(change.id);
+    owed.drop = () => { throw new Error('injected'); };
+    change.cancel();
+    await restart();
+    expect(lines()).toHaveLength(1);
+    expect(owedFiles()).toEqual([]);
+  });
+
+  it('starts, and changes nothing, while the ledger cannot be listed', async () => {
+    writeFileSync(join(dir, 'state/owed'), 'not a directory');
+    await restart();
+    expect(audit.failing()).toBe(true);
+    await expect(ledger.recover('alpha')).rejects.toThrow();
+    rmSync(join(dir, 'state/owed'));
+    await ledger.recover('alpha');
+    expect(audit.failing()).toBe(false);
+  });
+
+  it('says when a success can be neither written nor kept', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    breakAudit();
+    owed.put = () => { throw new Error('injected'); };
+    await expect(change.done('success')).resolves.toBe(false);
+  });
+
+  it('makes a repaired launch file durable before it forgets the repair', async () => {
+    await save((await ledger.begin(registered, registrationId, none)).id);
+    await restart();
+    await ledger.begin(registered, registrationId, { ...none, repairs: true });
+    const confirmed = vi.spyOn(store, 'confirmLaunch');
+    await ledger.recover('alpha');
+    expect(confirmed).toHaveBeenCalledWith('alpha');
+    await store.confirmLaunch('beta');
+  });
+
+  it('lets a server be changed while a line with a known outcome cannot be delivered', async () => {
+    breakAudit();
+    audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
+    await ledger.recover('alpha');
+    expect(audit.failing()).toBe(true);
+    expect(owedFiles()).toHaveLength(1);
   });
 
   it('refuses to change a server over an entry that cannot be read', async () => {

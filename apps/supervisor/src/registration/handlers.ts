@@ -85,6 +85,27 @@ async function plannedSecrets(
   return change;
 }
 
+/**
+ * What, beside the state record, can show that a registration took effect.
+ * @param changes - Whether the definition or its directories differ from the stored one.
+ * @param secrets - What happens to the secrets.
+ * @param startable - Whether the stored definition can be started now.
+ * @returns The traces.
+ */
+function tracesOf(changes: boolean, secrets: SecretChange, startable: boolean): Parameters<ChangeLedger['begin']>[2] {
+  const rewrites = changesSecretFile(secrets);
+  return { secrets: rewrites, repairs: !changes && !startable, unchanged: !changes && startable && !rewrites };
+}
+
+/**
+ * A success is answered only when the audit log can come to say the same.
+ * @param recorded - What settling the change answered.
+ * @throws {Error} When the outcome could be neither written nor kept: a later recovery reports a failure.
+ */
+function requireRecorded(recorded: boolean): void {
+  if (!recorded) throw new Error('the change was made, but its outcome cannot be recorded');
+}
+
 /** How far a failed save got. */
 interface FailedSave {
   readonly secrets: SecretChange;
@@ -140,7 +161,7 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
   const progress = { applied: false, secretsChanged: false, secretsReplaced: false };
-  const traces = { secrets: changesSecretFile(secrets), repairs: !changes && !before.ok };
+  const traces = tracesOf(changes, secrets, before.ok);
   const change = await deps.changes.begin(changeOf('server.register', request, hash), registrationId, traces);
   const beforeWrite = (): Promise<void> =>
     storeSecrets(deps, request, secrets, (replaced) => {
@@ -155,7 +176,7 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
     await afterFailedSave(deps, request, { secrets, progress, wasStartable: before.ok && !changes, change });
     throw error;
   }
-  await change.done('success');
+  requireRecorded(await change.done('success'));
   return hash;
 }
 
@@ -248,7 +269,7 @@ async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, ex
     else change.cancel();
     throw error;
   }
-  await change.done('success');
+  requireRecorded(await change.done('success'));
 }
 
 /**
