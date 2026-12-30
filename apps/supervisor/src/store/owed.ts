@@ -94,6 +94,54 @@ function names(dir: string): string[] {
 }
 
 /**
+ * {@link OwedStore.put}.
+ * @param dir - The directory of the entries.
+ * @param stateDir - The state directory it is in.
+ * @param key - The entry.
+ * @param line - What is owed.
+ */
+function put(dir: string, stateDir: string, key: string, line: OwedLine): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  syncDirectory(stateDir);
+  replace(join(dir, `${line.serverId}.${key}.json`), JSON.stringify(line));
+}
+
+/**
+ * {@link OwedStore.drop}.
+ * @param dir - The directory of the entries.
+ * @param serverId - The server.
+ * @param key - The entry.
+ */
+function drop(dir: string, serverId: string, key: string): void {
+  rmSync(join(dir, `${serverId}.${key}.json`), { force: true });
+  try {
+    syncDirectory(dir);
+  } catch (error) {
+    // No directory: nothing was ever owed.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+/**
+ * {@link OwedStore.list}.
+ * @param dir - The directory of the entries.
+ * @param serverId - One server's entries only.
+ * @returns The entries, and the files that cannot be read as one.
+ */
+function list(dir: string, serverId?: string): ReturnType<OwedStore['list']> {
+  const owned = names(dir).map((name) => ({ name, parts: NAME.exec(name) }));
+  const wanted = owned.filter(({ parts }) => serverId === undefined || parts?.[1] === serverId);
+  const read = wanted.map(({ name, parts }) => {
+    const [, owner, key] = parts ?? [];
+    return { name, key, line: owner === undefined ? undefined : parse(join(dir, name), owner) };
+  });
+  return {
+    lines: read.flatMap(({ key, line }) => (key === undefined || line === undefined ? [] : [{ key, line }])),
+    unreadable: read.filter(({ line }) => line === undefined).map(({ name }) => name),
+  };
+}
+
+/**
  * Creates the store under the supervisor's state directory.
  * @param stateDir - The state directory, which must exist.
  * @returns The store.
@@ -101,31 +149,8 @@ function names(dir: string): string[] {
 export function createOwedStore(stateDir: string): OwedStore {
   const dir = join(stateDir, 'owed');
   return {
-    put(key, line) {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      syncDirectory(stateDir);
-      replace(join(dir, `${line.serverId}.${key}.json`), JSON.stringify(line));
-    },
-    drop(serverId, key) {
-      rmSync(join(dir, `${serverId}.${key}.json`), { force: true });
-      try {
-        syncDirectory(dir);
-      } catch (error) {
-        // No directory: nothing was ever owed.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-    },
-    list(serverId) {
-      const lines: { key: string; line: OwedLine }[] = [];
-      const unreadable: string[] = [];
-      for (const name of names(dir)) {
-        const [, owner, key] = NAME.exec(name) ?? [];
-        if (serverId !== undefined && owner !== serverId) continue;
-        const line = owner === undefined ? undefined : parse(join(dir, name), owner);
-        if (key === undefined || line === undefined) unreadable.push(name);
-        else lines.push({ key, line });
-      }
-      return { lines, unreadable };
-    },
+    put: (key, line) => { put(dir, stateDir, key, line); },
+    drop: (serverId, key) => { drop(dir, serverId, key); },
+    list: (serverId) => list(dir, serverId),
   };
 }
