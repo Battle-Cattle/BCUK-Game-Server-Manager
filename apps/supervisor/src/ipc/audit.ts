@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { isRecordableRole, type ActivityEvent, type ErrorCode, type OperationName } from '@gsm/contract';
-import { appendAuditLine, spoolFileName, type Logger } from '@gsm/contract/runtime';
+import { appendAuditLine, confirmAuditLine, type Logger } from '@gsm/contract/runtime';
 import type { OwedStore } from '../store/owed.ts';
 
 /** What is known about a refused request. Fixed values, plus the server and request IDs of a validated body (schema-limited identifiers kept for attribution): never a header, path or body text. */
@@ -80,6 +78,8 @@ export interface StopRecord {
   readonly handoff?: 'done' | 'failed' | 'unknown';
   /** The game had not ended by the stop's deadline. */
   readonly timedOut?: true;
+  /** The line's ID, where the same line may be written again: a missed deadline's is its attempt's. */
+  readonly id?: string;
 }
 
 /** A forced termination that was asked for, or confirmed and carried out. The operator's reason is free text and is not recorded. */
@@ -130,10 +130,10 @@ export interface AuditSink {
   write(event: ActivityEvent): boolean;
   /**
    * @param event - An event.
-   * @returns True when its line is already in the audit file.
-   * @throws {Error} When the file cannot be read.
+   * @returns True when its line is already in the audit file, where it is then ended and durable.
+   * @throws {Error} When the file cannot be read or flushed.
    */
-  has(event: ActivityEvent): boolean;
+  confirm(event: ActivityEvent): boolean;
   /** Reports a line as owed until `paid`: no later successful append clears it. */
   owing(key: string): void;
   /** The owed line has been written, or nothing is owed for it. */
@@ -158,10 +158,12 @@ export interface AuditSink {
   started(record: StartRecord): void;
   /**
    * Writes one audit line for a graceful stop or restart. A failed write is logged and remembered,
-   * never thrown: a stop that the holder was sent stands.
+   * never thrown: a stop that the holder was sent stands. The line of a missed deadline is kept to be
+   * written later.
    * @param record - The stop.
+   * @returns False when a missed deadline's line could neither be written nor kept.
    */
-  stopped(record: StopRecord): void;
+  stopped(record: StopRecord): boolean;
   /**
    * Writes one audit line for a forced termination's request or confirmation. A failed write is logged
    * and remembered, never thrown: a signal that was sent stands.
@@ -239,33 +241,19 @@ export function changeEvent(record: ChangeRecord): ActivityEvent {
 }
 
 /**
- * Whether an event's line is in its month's file. A line cut short by a crash does not count.
- * @param auditDir - The audit directory.
- * @param event - The event.
- * @returns True when a whole line carries its ID.
- */
-function hasLine(auditDir: string, event: ActivityEvent): boolean {
-  let text: string;
-  try {
-    text = readFileSync(join(auditDir, spoolFileName(event.occurredAt)), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-  return text.split('\n').some((line) => line.includes(event.id) && line.endsWith('}'));
-}
-
-/**
  * Keeps a line that could not be written, to be written later.
  * @param owed - Where it is kept.
  * @param event - The event.
  * @param log - The logger.
+ * @returns False when it could not be kept either.
  */
-function keep(owed: OwedStore, event: ActivityEvent, log: Logger): void {
+function keep(owed: OwedStore, event: ActivityEvent, log: Logger): boolean {
   try {
     owed.put(event.id, { serverId: event.serverId as string, event });
+    return true;
   } catch (error) {
     log.error({ serverId: event.serverId, type: event.type, err: error }, 'an owed audit line cannot be kept');
+    return false;
   }
 }
 
@@ -307,7 +295,7 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
   };
   return {
     write: (event) => write(event),
-    has: (event) => hasLine(auditDir, event),
+    confirm: (event) => confirmAuditLine(auditDir, event),
     owing: (key) => { owing.add(key); },
     paid: (key) => { owing.delete(key); },
     refused: (record) => { append(refusalEvent(record), { code: record.code }); },
@@ -343,11 +331,11 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
         ...(timedOut === undefined ? {} : { timedOut }),
         ...role,
       };
-      const line: ActivityEvent = { id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
+      const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
       // A missed deadline is found by a watcher, so no caller will ask again.
-      if (write(line) || timedOut === undefined || owed === undefined) return;
+      if (write(line) || timedOut === undefined || owed === undefined) return true;
       owing.add(line.id);
-      keep(owed, line, log);
+      return keep(owed, line, log);
     },
     forceKilled: (record) => {
       const { event, role } = requested(record);

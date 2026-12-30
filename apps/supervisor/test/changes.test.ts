@@ -39,6 +39,8 @@ const actor = { serverId: 'alpha', userId: 'u1', role: 'admin', requestId: 'req-
 const registered = { ...actor, type: 'server.register', definitionHash: 'a'.repeat(64) } as const;
 const removed = { ...registered, type: 'server.remove' } as const;
 
+const none = { secrets: false, repairs: false };
+
 let dir: string;
 let store: DefinitionStore;
 let secrets: SecretStore;
@@ -102,15 +104,15 @@ afterEach(() => {
 describe('a supervisor that stops between a change and its audit line', () => {
   it('writes the line of a register, a changed register and a remove, once each', async () => {
     const once = [{ type: 'server.register', outcome: 'failure', requestId: 'req-1', details: { role: 'admin' } }];
-    await save((await ledger.begin(registered, registrationId, false)).id);
+    await save((await ledger.begin(registered, registrationId, none)).id);
     await restart();
     await restart();
     expect(lines()).toMatchObject(once);
-    await save((await ledger.begin(registered, registrationId, false)).id, 'other.jar');
+    await save((await ledger.begin(registered, registrationId, none)).id, 'other.jar');
     await restart();
     await restart();
     expect(lines()).toHaveLength(2);
-    await ledger.begin(removed, registrationId, false);
+    await ledger.begin(removed, registrationId, none);
     await store.remove('alpha');
     await restart();
     await restart();
@@ -120,27 +122,63 @@ describe('a supervisor that stops between a change and its audit line', () => {
   });
 
   it('writes nothing for a change that did not take effect', async () => {
-    await ledger.begin(registered, registrationId, false);
+    await ledger.begin(registered, registrationId, none);
     await restart();
-    await save((await ledger.begin(registered, registrationId, false)).id);
+    await save((await ledger.begin(registered, registrationId, none)).id);
     await restart();
-    await ledger.begin(removed, registrationId, false);
-    await ledger.begin(registered, registrationId, true);
+    await ledger.begin(removed, registrationId, none);
+    await ledger.begin(registered, registrationId, { ...none, secrets: true });
     await restart();
     expect(lines()).toHaveLength(1);
     expect(owedFiles()).toEqual([]);
   });
 
   it('writes the line of a change that only reached the secrets', async () => {
-    await ledger.begin(registered, registrationId, true);
+    await ledger.begin(registered, registrationId, { ...none, secrets: true });
     await secrets.write('alpha', new Map([['rcon', new Secret('hunter2')]]));
     await restart();
     expect(lines()).toMatchObject([{ type: 'server.register', outcome: 'failure' }]);
     expect(JSON.stringify(lines())).not.toContain('hunter2');
   });
 
+  it('writes the line of a repair that only reached the launch file', async () => {
+    await save((await ledger.begin(registered, registrationId, none)).id);
+    await restart();
+    rmSync(join(dir, 'state/launch/alpha.json'));
+    const repair = { ...none, repairs: true };
+    await ledger.begin(registered, registrationId, repair);
+    await restart();
+    expect(lines()).toHaveLength(1);
+    await ledger.begin(registered, registrationId, repair);
+    const state = readFileSync(join(dir, 'state/servers/alpha.json'), 'utf8');
+    await save('22222222-2222-4222-8222-222222222222');
+    writeFileSync(join(dir, 'state/servers/alpha.json'), state);
+    await restart();
+    expect(lines()).toHaveLength(2);
+  });
+
+  it('ends a written line that lacks its newline, without writing it again', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    const [name] = owedFiles();
+    const kept = readFileSync(join(dir, 'state/owed', name ?? ''), 'utf8');
+    await change.done('success');
+    const [file] = readdirSync(join(dir, 'audit'));
+    const audited = join(dir, 'audit', file ?? '');
+    const text = readFileSync(audited, 'utf8');
+    writeFileSync(audited, text.slice(0, -1));
+    writeFileSync(join(dir, 'state/owed', name ?? ''), kept);
+    await restart();
+    expect(readFileSync(audited, 'utf8')).toBe(text);
+    // Cut inside the record: not written, so written again on its own line.
+    writeFileSync(audited, text.slice(0, -2));
+    writeFileSync(join(dir, 'state/owed', name ?? ''), kept);
+    await restart();
+    expect(readFileSync(audited, 'utf8').split('\n').filter((line) => line.endsWith('}}'))).toHaveLength(1);
+  });
+
   it('does not write again a line that was written', async () => {
-    const change = await ledger.begin(registered, registrationId, false);
+    const change = await ledger.begin(registered, registrationId, none);
     await save(change.id);
     const [name] = owedFiles();
     const kept = readFileSync(join(dir, 'state/owed', name ?? ''), 'utf8');
@@ -154,10 +192,11 @@ describe('a supervisor that stops between a change and its audit line', () => {
 
 describe('a change that could not be made durable', () => {
   const unconfirmed = async (): Promise<void> => {
-    const change = await ledger.begin(registered, registrationId, false);
+    const change = await ledger.begin(registered, registrationId, none);
     fault.serversSync = true;
     await expect(save(change.id)).rejects.toThrow('injected');
     await change.done('failure');
+    expect(audit.failing()).toBe(true);
   };
 
   it('is kept until it is confirmed, and reported again when it was lost', async () => {
@@ -169,6 +208,36 @@ describe('a change that could not be made durable', () => {
     await restart();
     expect(lines()).toMatchObject([{ outcome: 'failure' }, { outcome: 'failure', type: 'server.register', details: { lost: true } }]);
     expect(lines()).toHaveLength(2);
+  });
+
+  it('says nothing was lost when its line was about the secrets', async () => {
+    const change = await ledger.begin(registered, registrationId, { ...none, secrets: true });
+    const [name] = owedFiles();
+    await secrets.write('alpha', new Map([['rcon', new Secret('hunter2')]]));
+    const file = join(dir, 'state/owed', name ?? '');
+    let kept = '';
+    const drop = owed.drop.bind(owed);
+    owed.drop = (serverId, key) => {
+      kept = readFileSync(file, 'utf8');
+      drop(serverId, key);
+    };
+    await change.done('failure');
+    writeFileSync(file, kept);
+    await restart();
+    expect(lines()).toHaveLength(1);
+    expect(owedFiles()).toEqual([]);
+  });
+
+  it('refuses the next change while a written line cannot be retired', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    owed.drop = () => { throw new Error('injected'); };
+    await change.done('success');
+    expect(audit.failing()).toBe(true);
+    await expect(ledger.recover('alpha')).rejects.toThrow('injected');
+    await restart();
+    expect(lines()).toHaveLength(1);
+    expect(audit.failing()).toBe(false);
   });
 
   it('is confirmed after a restart when it survived, and not changed over before that', async () => {
@@ -184,7 +253,7 @@ describe('a change that could not be made durable', () => {
 
 describe('a line that cannot be written', () => {
   it('stays in health after later lines are written, and is written once', async () => {
-    const change = await ledger.begin(registered, registrationId, false);
+    const change = await ledger.begin(registered, registrationId, none);
     await save(change.id);
     breakAudit();
     await change.done('success');
@@ -199,7 +268,7 @@ describe('a line that cannot be written', () => {
   });
 
   it('is written at the next start, and health says so until it is', async () => {
-    const change = await ledger.begin(registered, registrationId, false);
+    const change = await ledger.begin(registered, registrationId, none);
     await save(change.id);
     breakAudit();
     await change.done('success');
@@ -210,10 +279,17 @@ describe('a line that cannot be written', () => {
     expect(lines()).toMatchObject([{ type: 'server.register', outcome: 'success' }]);
   });
 
+  it('says when a missed stop deadline can neither be written nor kept', () => {
+    breakAudit();
+    writeFileSync(join(dir, 'state/owed'), 'not a directory');
+    expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true })).toBe(false);
+    expect(audit.failing()).toBe(true);
+  });
+
   it('keeps a missed stop deadline, and writes it later, once', async () => {
     breakAudit();
     audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
-    audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' });
+    expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' })).toBe(true);
     mend();
     await restart();
     await restart();

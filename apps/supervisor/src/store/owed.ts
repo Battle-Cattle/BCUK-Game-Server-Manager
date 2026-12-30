@@ -8,6 +8,10 @@ export interface OwedChange {
   readonly registrationId: string;
   /** What the secrets file was before, when the change was to alter the secrets. */
   readonly secretsBefore?: string;
+  /** The registration could not be started, and the same definition was saved again to repair it. */
+  readonly repairs?: true;
+  /** Set once the change is known to have taken effect: whether the state record showed it, or only other files. */
+  readonly effect?: 'state' | 'files';
 }
 
 /** An audit line that is still owed. Without `change`, the event happened and only has to be written. */

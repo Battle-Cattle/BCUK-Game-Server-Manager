@@ -12,15 +12,7 @@ import { stored } from '../ipc/stored.ts';
 import type { DefinitionEntry, DefinitionStore } from '../store/definitions.ts';
 import type { SecretStore } from '../store/secrets.ts';
 import { createKeyedLock, type KeyedLock } from './lock.ts';
-import {
-  changesSecrets,
-  clearSecrets,
-  dropSecrets,
-  restoreSecrets,
-  secretChange,
-  storeSecrets,
-  type SecretChange,
-} from './secrets.ts';
+import { changesSecretFile, changesSecrets, clearSecrets, dropSecrets, restoreSecrets, secretChange, storeSecrets, type SecretChange } from './secrets.ts';
 
 
 /** `server` serialises calls for one server; `claim` serialises the claiming of directories across servers. */
@@ -148,8 +140,8 @@ async function saveRecorded(deps: RegistrationDeps, request: RegisterRequest, cl
   // The definition a start would use now. If this cannot be read, the call fails before writing anything.
   const before = await deps.store.loadForStart(serverId);
   const progress = { applied: false, secretsChanged: false, secretsReplaced: false };
-  const altersSecrets = changesSecrets(secrets) || [...secrets.file.keys()].some((name) => !secrets.next.has(name));
-  const change = await deps.changes.begin(changeOf('server.register', request, hash), registrationId, altersSecrets);
+  const traces = { secrets: changesSecretFile(secrets), repairs: !changes && !before.ok };
+  const change = await deps.changes.begin(changeOf('server.register', request, hash), registrationId, traces);
   const beforeWrite = (): Promise<void> =>
     storeSecrets(deps, request, secrets, (replaced) => {
       progress.secretsChanged = true;
@@ -246,7 +238,7 @@ async function register(deps: RegistrationDeps, locks: Locks, request: RegisterR
  */
 async function removeRecorded(deps: RegistrationDeps, request: RemoveRequest, existing: StateRecord): Promise<void> {
   const { serverId } = request;
-  const change = await deps.changes.begin(changeOf('server.remove', request, existing.definitionHash), existing.registrationId, false);
+  const change = await deps.changes.begin(changeOf('server.remove', request, existing.definitionHash), existing.registrationId, { secrets: false, repairs: false });
   const progress = { applied: false };
   try {
     await stored(deps.log, serverId, () => deps.store.remove(serverId, () => { progress.applied = true; }));

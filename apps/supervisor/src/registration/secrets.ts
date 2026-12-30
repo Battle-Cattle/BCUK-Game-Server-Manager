@@ -145,6 +145,28 @@ function whileSaving(change: SecretChange): Secrets {
 }
 
 /**
+ * Whether the file is to hold something else than the saved registration has there, before the
+ * definition is saved. Writing the same values again is no change.
+ * @param change - The change.
+ * @returns `replaced` when a value of the registration differs, `removed` when left-over secrets go.
+ */
+function fileChange(change: SecretChange): { readonly replaced: boolean; readonly removed: boolean } {
+  const to = whileSaving(change);
+  // A withheld value is gone from the file too, so it has to come back if the save fails.
+  const replaced = sizeNotIn(to, change.stored) > 0 || sizeNotIn(change.stored, to) > 0;
+  return { replaced, removed: [...change.file.keys()].some((name) => !to.has(name)) };
+}
+
+/**
+ * @param change - The change.
+ * @returns Whether {@link storeSecrets} leaves the file holding something else.
+ */
+export function changesSecretFile(change: SecretChange): boolean {
+  const { replaced, removed } = fileChange(change);
+  return replaced || removed;
+}
+
+/**
  * Replaces the secrets in a server's file, removing the file when none are left.
  * @param deps - What the operations work with.
  * @param request - The request.
@@ -175,11 +197,9 @@ async function replaceSecrets(deps: SecretDeps, request: SecretRequest, from: Se
  * new value is in place, with false when only left-over secrets were removed.
  */
 export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, changed: (replaced: boolean) => void): Promise<void> {
-  const to = whileSaving(change);
-  await replaceSecrets(deps, request, change.file, to, () => {
-    // A withheld value is gone from the file too, so it has to come back if the save fails.
-    const replaced = sizeNotIn(to, change.stored) > 0 || sizeNotIn(change.stored, to) > 0;
-    if (replaced || [...change.file.keys()].some((name) => !to.has(name))) changed(replaced);
+  await replaceSecrets(deps, request, change.file, whileSaving(change), () => {
+    const { replaced, removed } = fileChange(change);
+    if (replaced || removed) changed(replaced);
   });
 }
 
