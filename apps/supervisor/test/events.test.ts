@@ -185,6 +185,10 @@ describe('a registration that cannot be read between two looks', () => {
     // Looks that still cannot read it send nothing again.
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(items).toHaveLength(3);
+    // The one read again gets a first state of its own, though it is the same as the unread one.
+    registrationId = 'two';
+    await vi.waitFor(() => { expect(items).toHaveLength(4); });
+    expect(items[3]?.at).toBe(SINCE);
   });
 });
 

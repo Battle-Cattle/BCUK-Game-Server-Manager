@@ -59,7 +59,7 @@ interface Missed {
 interface Seen {
   readonly latest: Map<string, StateEvent>;
   readonly recent: StateEvent[];
-  /** The registration each server was last seen with. */
+  /** The registration each server was last seen with; empty when it could not be read. */
   readonly registrations: Map<string, string>;
   /** The number of this process's first change. */
   readonly first: number;
@@ -100,16 +100,16 @@ function retire(seen: Seen, serverId: string): void {
 }
 
 /**
- * Forgets what was seen of a server's earlier registration: another one of the ID is another server, and so
- * may be one whose registration cannot be read.
+ * Forgets what was seen of a server's earlier registration: another one of the ID is another server. One
+ * that cannot be read may be another, and so may the one read after it.
  * @param seen - What has been seen.
  * @param listed - The server now.
  */
 function replaced(seen: Seen, listed: Listed): void {
-  const { registrationId, report: { serverId } } = listed;
+  const { registrationId = '', report: { serverId } } = listed;
   const before = seen.registrations.get(serverId);
   if (before !== undefined && before !== registrationId) retire(seen, serverId);
-  if (registrationId !== undefined) seen.registrations.set(serverId, registrationId);
+  seen.registrations.set(serverId, registrationId);
 }
 
 /**
