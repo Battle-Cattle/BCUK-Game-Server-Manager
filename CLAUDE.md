@@ -4,7 +4,8 @@ A standalone, multi-game server manager that BCUK-Bot-4 integrates with. **Phase
 
 1. [`docs/spec.md`](docs/spec.md): the requirements (the source of truth).
 2. [`docs/roadmap.md`](docs/roadmap.md): the phases, the issue map, the order of work and the owner's decisions.
-3. The GitHub issues: 8 phase parents (#1 to #8) and 68 numbered sub-issues (#9 to #76). Each sub-issue has its scope, tests and a "Depends on" list.
+3. [#89](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/89): what the first release needs, in working order (see "First release list").
+4. The GitHub issues: 8 phase parents (#1 to #8) and 68 numbered sub-issues (#9 to #76). Each sub-issue has its scope, tests and a "Depends on" list.
 
 ## Where to start
 
@@ -25,6 +26,21 @@ These set direction; the ADRs still verify and record them.
 ## Not deployed (decided 2026-12-20)
 
 **Nothing in this repo has been deployed.** There is no production database, audit spool, release or running service, so there is **no backwards compatibility to preserve**: no upgrade path, no migration rollback, no handling of data written by an earlier version, no compatibility shims. Change schemas, migrations (edit unreleased ones in place if that is simpler), file formats and interfaces freely. Do not add code, documentation or follow-up issues for rollback, legacy data conversion or existing-file modes, and treat review findings that only matter for a deployed system (including CodeRabbit's "rollout and rollback", "existing deployment" and "legacy spool" notes) as not applicable: answer the thread saying the code is not deployed, and do not defer it to an issue. This still applies to design that must be right from the first release (for example the data a first deployment will hold), and to the independence rules below. The owner will end this rule, and change the README notice, when the first release is deployed.
+
+## First release list (decided 2026-12-30)
+
+[#89](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/89) tracks the first release and must name **every issue required for it**, in working order. Keep it up to date until the first release is deployed.
+
+**Required** means any of: needed for what #89 says the release can do (including running it on the host and signing in to it); an open blocker of a listed issue (GitHub `blocked_by`); or something an ADR or issue says must be in, or right before, the first release.
+
+Update #89 **in the same session** as the change, with a dated note, whenever you:
+
+- open an issue, including a deferred follow-up: add it to the list in its place, or to the "Reviewed and not required" line;
+- add or remove a blocked-by link, split or re-scope an issue, or close one as not planned or duplicate;
+- accept or change an ADR, or find in a review that the release needs something no issue covers (open the issue first);
+- merge a PR that finishes a listed issue: tick it, saying when and in which PR.
+
+After a change, check that every open blocker of a listed issue is itself listed. Read the body back after editing. If unsure whether something is required, ask the owner rather than leaving it off both lists.
 
 ## Rules that must not be broken
 
