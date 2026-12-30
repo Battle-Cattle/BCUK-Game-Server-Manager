@@ -294,25 +294,25 @@ function timeoutLines(lines: TimeoutLines): { readonly add: (line: ActivityEvent
     return true;
   };
   const flush = (): void => { for (const line of held.values()) place(line); };
+  // Whether the line reached the file, now or since it was held.
+  const reached = (line: ActivityEvent, before: ActivityEvent | undefined): boolean => {
+    if (placed.has(line.id)) return true;
+    if (before !== undefined) return place(before);
+    if (!write(line)) return false;
+    flush();
+    return true;
+  };
   return {
     add: (line) => {
-      if (placed.has(line.id)) return true;
       const before = held.get(line.id);
-      if (before !== undefined && place(before)) return true;
-      if (before === undefined && write(line)) {
-        flush();
-        return true;
-      }
       // No record of it can be kept without somewhere to keep it, as in a sink that only writes.
-      if (owed === undefined) return true;
+      if (reached(line, before) || owed === undefined) return true;
       const pending = before ?? line;
       owing.add(pending.id);
-      if (keep(owed, pending, log)) {
-        held.delete(pending.id);
-        return true;
-      }
-      held.set(pending.id, pending);
-      return false;
+      const kept = keep(owed, pending, log);
+      if (kept) held.delete(pending.id);
+      else held.set(pending.id, pending);
+      return kept;
     },
     flush,
   };
