@@ -18,6 +18,7 @@ Phases 1 to 7 were rechecked against the ADRs on 2026-12-16 (`7bfeeaa`). When pi
 - Deployed on **the same machine as BCUK-Bot-4**, as separate services.
 - **Node/TypeScript throughout**, supervisor included, as its own process and unit.
 - First Minecraft target: **Java Vanilla**; Paper, other distributions and Bedrock are deferred (#47).
+- **Hytale is the first game** and the one in the first release (#89); Minecraft is one of the early games added afterwards (2026-12-30).
 - Hytale server software is said to be available now; **verify it** (#15), don't assume.
 - Bot-side integration issues (#65 to #68) **stay in this repo**; mirror them into BCUK-Bot-4 only when the owner asks.
 

@@ -2,7 +2,7 @@
 ## Multi-Game Server Management Platform
 
 **Status:** Proposed  
-**Initial games:** Minecraft and Hytale  
+**Initial games:** Hytale (first release), then Minecraft  
 **Minecraft edition:** Undecided, architecture must support Java and Bedrock  
 **Hosting:** New installations and existing server imports  
 **Access:** Standalone web interface and BCUK-Bot-4 integration  
@@ -15,7 +15,7 @@
 
 Create a standalone, multi-game server management platform that can be operated through its own web interface and integrated into the existing BCUK-Bot-4 dashboard.
 
-The initial supported games will be Minecraft and Hytale.
+The initial supported games will be Minecraft and Hytale. Hytale is built first and is the game in the first release; Minecraft follows as one of the early additions (owner, 2026-12-30).
 
 The platform must support multiple independent server instances per game and provide a foundation for adding further games without redesigning the core system.
 
@@ -355,7 +355,7 @@ The UI must hide or clearly mark unsupported functionality. Missing player-count
 
 ## 9. Minecraft integration
 
-Minecraft must be supported from the initial release.
+Minecraft is one of the early games to be added, but is not part of the first release: Hytale was picked as the first game (owner, 2026-12-30; this replaces "Minecraft must be supported from the initial release").
 
 The architecture must remain open to Java and Bedrock Edition. The initial edition and implementation scope will be decided during technical assessment.
 
@@ -743,6 +743,8 @@ This is a logical suggestion, not a requirement to introduce unnecessary package
 The supervisor must be independently deployable and restartable.
 
 ## 20. Implementation phases
+
+Phase numbers are names, not the build order: Phase 4 (Hytale) is built before Phase 3 (Minecraft), and the first release holds only what [#89](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/89) lists (owner, 2026-12-30).
 
 ### Phase 0: Technical assessment
 

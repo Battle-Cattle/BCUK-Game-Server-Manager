@@ -15,6 +15,7 @@ Answers from the repo owner while planning. Each still gets verified and recorde
 | First Minecraft edition? | Java, Vanilla first. Paper, other Java distributions and Bedrock stay deferred (#47); plugin/mod management (#46) does not apply to Vanilla | #14 |
 | Is Hytale dedicated server software available? | Yes, available now (to be verified against the real software, not assumed) | #15 |
 | Where do the bot-side issues live? | Only in this repo for now (#65 to #68); mirrored into BCUK-Bot-4 only when the owner asks | #7 |
+| Which game first? (2026-12-30) | Hytale, in the first release ([#89](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/89)). Minecraft is one of the early games added afterwards | #89 |
 | What is the manager's hostname? (2026-12-17) | `servers.expiredminotaur.com`. The spec's `servers.bcuk.co.uk` was only a suggestion and is not used | #69 |
 
 ## Phases
@@ -24,8 +25,8 @@ Answers from the repo owner while planning. Each still gets verified and recorde
 | 0 | [#1](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/1) Technical assessment and architecture decisions | #9 to #16 | Urgent | high | Decisions and verified facts; no code |
 | 1 | [#2](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/2) Manager foundation and independent process supervisor | #17 to #26 | High | critical | Supervised processes survive web/API restarts and are rediscovered after a supervisor restart |
 | 2 | [#3](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/3) Standalone web interface and API | #27 to #37 | High | high | Operable without BCUK-Bot-4 |
-| 3 | [#4](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/4) Minecraft integration | #38 to #47 | High | high | First real game, edition scope decided in #14 |
-| 4 | [#5](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/5) Hytale integration | #48 to #54 | Medium | medium | Second game, verified capabilities only |
+| 3 | [#4](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/4) Minecraft integration | #38 to #47 | Low | high | An early addition after the first release; edition scope decided in #14 |
+| 4 | [#5](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/5) Hytale integration | #48 to #54 | High | high | First game, in the first release; verified capabilities only |
 | 5 | [#6](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/6) Shared advanced functionality | #55 to #64 | Medium | high | Monitoring, backups, updates, scheduling, inactivity shutdown |
 | 6 | [#7](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/7) BCUK-Bot-4 integration and deployment | #65 to #70 | Medium | medium | Both interfaces on the same manager and data |
 | 7 | [#8](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/8) Hardening and documentation | #71 to #76 | Low | high | Production-ready, with tested recovery procedures |
@@ -39,9 +40,11 @@ Phase 1  foundation + supervisor     #17 -> #18 -> #19, #20, #21 -> #22 -> #23 -
    |                                 (the survival demo #26 gates everything below)
 Phase 2  API + standalone UI         #27 -> #28 -> #29 -> #30 -> #31, #32, #33, #34 -> #35 -> #36 -> #37
    |
-Phase 3  Minecraft   Phase 4  Hytale (parallel after Phase 2; Hytale also needs #15 to confirm the server is usable)
+Phase 4  Hytale      first game, in the first release (see #89)
    |
-Phase 5  shared services (real player counts need #42; backups need #44)
+Phase 3  Minecraft   added afterwards; neither game blocks the other
+   |
+Phase 5  shared services (real player counts and backups come from whichever adapter is ready first)
    |
 Phase 6  bot integration + deployment
    |

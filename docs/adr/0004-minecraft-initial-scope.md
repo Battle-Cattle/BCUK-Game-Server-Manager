@@ -2,6 +2,7 @@
 
 - **Status:** **Accepted** by the repo owner on 2026-12-15, who asked for it to be accepted after a review (PR #86). The four owner choices in section 12 were made the same day. (Proposed earlier the same day.)
 - **Date:** 2026-12-15
+- **Note (2026-12-30):** Hytale is the first game, and the manager's first release does not include Minecraft (owner). In this ADR, "first release" means the first release that supports Minecraft. The decisions are unchanged.
 - **Issue:** [#14](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/14) (part 6 of 8 of #1)
 - **Inputs:** [`docs/spec.md`](../spec.md) sections 8, 9, 11, 12 and 18; [`minecraft-assessment.md`](../phase-0/minecraft-assessment.md) (this issue); [`host-assessment.md`](../phase-0/host-assessment.md); [ADR 0001](0001-stack-and-repository-layout.md); [ADR 0002](0002-process-supervisor.md) (launch definition, stop strategy, stdin); [ADR 0003](0003-authentication-and-permissions.md) (`console`, `administer`).
 - **Reads with:** the assessment's sourcing note. Several Java facts come from the community wiki and are **unconfirmed until tested on a real server** (assessment section 12). Where this ADR relies on one, it says so and the Phase 3 issue that tests it.
