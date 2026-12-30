@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto';
+import type { ActivityEvent } from '@gsm/contract';
+import { StoreError } from '../store/definitions.ts';
+import type { OwedChange, OwedLine, OwedStore } from '../store/owed.ts';
+import { committed, confirm, retire, type ChangeLedgerDeps, type Ledger } from './ledger.ts';
+import type { KeyedLock } from './lock.ts';
+
+/** The health key of a ledger whose directory cannot be listed. */
+const LISTING = 'owed';
+
+/**
+ * Whether a change that the state record does not show, and whose line is not written, took effect.
+ * @param deps - What the ledger works with.
+ * @param serverId - The server.
+ * @param change - The change.
+ * @returns True when it was seen to, or one of its traces is there.
+ */
+async function tookEffect(deps: ChangeLedgerDeps, serverId: string, change: OwedChange): Promise<boolean> {
+  if (change.effect !== undefined) return true;
+  if (change.secretsBefore !== undefined && change.secretsBefore !== (await deps.secrets.version(serverId))) return true;
+  return change.repairs === true && (await deps.store.loadForStart(serverId)).ok;
+}
+
+/**
+ * The line a change interrupted or left unconfirmed still owes, decided from what survived.
+ * @param deps - What the ledger works with.
+ * @param key - The change.
+ * @param line - Its entry.
+ * @param change - The change.
+ * @returns The event to write, or undefined when none is owed.
+ */
+async function decide(deps: ChangeLedgerDeps, key: string, line: OwedLine, change: OwedChange): Promise<ActivityEvent | undefined> {
+  const { serverId, event } = line;
+  // Saving the same definition again changes nothing, unless its call was seen to.
+  if (change.unchanged === true && change.effect === undefined) return undefined;
+  const written = deps.audit.confirm(event);
+  const inState = committed(await deps.store.read(serverId), change, key);
+  if (inState || change.repairs === true) await confirm(deps, serverId, change, key);
+  if (!written) return inState || (await tookEffect(deps, serverId, change)) ? event : undefined;
+  // A line about other files says nothing of the state record. One about the record, then lost with the
+  // power before it was durable, is corrected.
+  if (inState || change.effect === 'files') return undefined;
+  return { ...event, id: randomUUID(), occurredAt: new Date().toISOString(), outcome: 'failure', details: { ...event.details, lost: true } };
+}
+
+/**
+ * Writes a line and retires its entry, or leaves it owed.
+ * @param deps - What the ledger works with.
+ * @param serverId - The server.
+ * @param key - The entry's key.
+ * @param event - The line.
+ */
+function deliver(deps: Ledger, serverId: string, key: string, event: ActivityEvent): void {
+  if (deps.audit.confirm(event) || deps.audit.write(event)) retire(deps, serverId, key);
+  else deps.audit.owing(key);
+}
+
+/**
+ * Writes what one entry owes.
+ * @param deps - What the ledger works with.
+ * @param key - The entry's key.
+ * @param line - The entry.
+ */
+async function pay(deps: Ledger, key: string, line: OwedLine): Promise<void> {
+  const { serverId, change } = line;
+  if (change === undefined) {
+    // Its outcome is known and nothing reads it against the record, so it holds no change up.
+    try {
+      deliver(deps, serverId, key, line.event);
+    } catch (error) {
+      deps.audit.owing(key);
+      deps.log.error({ serverId, err: error }, 'an owed audit line cannot be settled');
+    }
+    return;
+  }
+  const event = await decide(deps, key, line, change);
+  if (event === undefined) {
+    retire(deps, serverId, key);
+    return;
+  }
+  // Kept as decided before it is written, so that a stop here decides nothing again.
+  deps.owed.put(key, { serverId, event });
+  deliver(deps, serverId, key, event);
+}
+
+/**
+ * Writes what a server is owed (`ChangeLedger.recover`).
+ * @param deps - What the ledger works with.
+ * @param serverId - The server.
+ */
+export async function recover(deps: Ledger, serverId: string): Promise<void> {
+  for (const [key, owner] of deps.unretired) {
+    if (owner === serverId) retire(deps, serverId, key);
+  }
+  const { lines, unreadable } = deps.owed.list(serverId);
+  deps.audit.paid(LISTING);
+  // Left as it is, like any stored file that cannot be used, and nothing is changed over it.
+  if (unreadable.length > 0) {
+    for (const name of unreadable) deps.audit.owing(name);
+    throw new StoreError('corrupt');
+  }
+  for (const { key, line } of lines) {
+    try {
+      await pay(deps, key, line);
+    } catch (error) {
+      deps.audit.owing(key);
+      throw error;
+    }
+  }
+}
+
+/**
+ * {@link recover} for every server that is owed a line, each under its lock.
+ * @param deps - What the ledger works with.
+ * @param serverLock - The per-server lock.
+ */
+export async function recoverAll(deps: Ledger, serverLock: KeyedLock): Promise<void> {
+  let found: ReturnType<OwedStore['list']>;
+  try {
+    found = deps.owed.list();
+  } catch (error) {
+    // The supervisor still starts. A change to any server is refused until the directory can be listed.
+    deps.audit.owing(LISTING);
+    deps.log.error({ err: error }, 'the owed audit lines cannot be listed');
+    return;
+  }
+  const { lines, unreadable } = found;
+  // All before the first wait, so that `health` never says less than is owed.
+  for (const name of [...unreadable, ...lines.map(({ key }) => key)]) deps.audit.owing(name);
+  for (const serverId of new Set(lines.map(({ line }) => line.serverId))) {
+    await serverLock(serverId, () => recover(deps, serverId)).catch((error: unknown) => {
+      deps.log.error({ serverId, err: error }, 'an owed audit line cannot be settled');
+    });
+  }
+}
