@@ -8,6 +8,7 @@ import { Secret, type Logger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyDirectories } from '../src/directories/identity.ts';
 import { createAuditSink, type AuditSink } from '../src/ipc/audit.ts';
+import { auditTimeout } from '../src/lifecycle/stop-audit.ts';
 import { createChangeLedger, type ChangeLedger } from '../src/registration/changes.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import { createDefinitionStore, type DefinitionStore } from '../src/store/definitions.ts';
@@ -284,6 +285,20 @@ describe('a line that cannot be written', () => {
     writeFileSync(join(dir, 'state/owed'), 'not a directory');
     expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true })).toBe(false);
     expect(audit.failing()).toBe(true);
+  });
+
+  it('does not take a missed stop deadline as recorded until it is written or kept', () => {
+    const record = { serverId: 'alpha', lifecycle: 'stopping', op: { kind: 'stop', attemptId: '33333333-3333-4333-8333-333333333333', actor, deadline: '2000-01-01T00:00:00.000Z', phase: 'signalled' } } as unknown as Parameters<typeof auditTimeout>[1];
+    const evidence = { unit: { activeState: 'active' }, processes: true } as unknown as Parameters<typeof auditTimeout>[2];
+    breakAudit();
+    writeFileSync(join(dir, 'state/owed'), 'not a directory');
+    expect(() => { auditTimeout({ audit }, record, evidence); }).toThrow('missed deadline');
+    mend();
+    rmSync(join(dir, 'state/owed'));
+    auditTimeout({ audit }, record, evidence);
+    auditTimeout({ audit }, record, evidence);
+    expect(lines()).toMatchObject([{ id: '33333333-3333-4333-8333-333333333333', details: { timedOut: true } }]);
+    expect(lines()).toHaveLength(1);
   });
 
   it('keeps a missed stop deadline, and writes it later, once', async () => {
