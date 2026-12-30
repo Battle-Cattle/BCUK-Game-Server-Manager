@@ -112,6 +112,17 @@ async function pay(deps: Ledger, key: string, line: OwedLine): Promise<void> {
 }
 
 /**
+ * Counts every owed line, after a listing at startup failed, before the listing is no longer counted.
+ * @param deps - What the ledger works with.
+ */
+function countAll(deps: Ledger): void {
+  const { lines, unreadable } = deps.owed.list();
+  for (const name of [...unreadable, ...lines.map(({ key }) => key)]) deps.audit.owing(name);
+  deps.unlisted = false;
+  deps.audit.paid(LISTING);
+}
+
+/**
  * Writes what a server is owed (`ChangeLedger.recover`).
  * @param deps - What the ledger works with.
  * @param serverId - The server.
@@ -120,8 +131,8 @@ export async function recover(deps: Ledger, serverId: string): Promise<void> {
   for (const [key, owner] of deps.unretired) {
     if (owner === serverId) retire(deps, serverId, key);
   }
+  if (deps.unlisted === true) countAll(deps);
   const { lines, unreadable } = deps.owed.list(serverId);
-  deps.audit.paid(LISTING);
   // Left as it is, like any stored file that cannot be used, and nothing is changed over it.
   if (unreadable.length > 0) {
     for (const name of unreadable) deps.audit.owing(name);
@@ -148,6 +159,7 @@ export async function recoverAll(deps: Ledger, serverLock: KeyedLock): Promise<v
     found = deps.owed.list();
   } catch (error) {
     // The supervisor still starts. A change to any server is refused until the directory can be listed.
+    deps.unlisted = true;
     deps.audit.owing(LISTING);
     deps.log.error({ err: error }, 'the owed audit lines cannot be listed');
     return;

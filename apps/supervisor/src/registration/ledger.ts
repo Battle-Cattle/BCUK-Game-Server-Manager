@@ -18,6 +18,8 @@ export interface ChangeLedgerDeps {
 export interface Ledger extends ChangeLedgerDeps {
   /** Entries that owe nothing but may not be gone from the disk, by key, with their server. */
   readonly unretired: Map<string, string>;
+  /** Set while the owed lines could not all be listed, so that some may not be counted. */
+  unlisted?: boolean;
 }
 
 /**

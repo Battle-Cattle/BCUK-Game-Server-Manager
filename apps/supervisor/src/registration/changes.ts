@@ -21,9 +21,10 @@ interface PendingChange {
   /**
    * The change took effect: writes its line, or leaves it owed. False when the outcome could be neither
    * written nor kept, so that a success must not be answered: a recovery would report a failure.
-   * `repaired` is false when the repair it planned was not made, so there is none to lose.
+   * `applied` is false when neither definition file was written: only other files changed, and a planned
+   * repair was not made.
    */
-  done(outcome: ChangeRecord['outcome'], repaired?: boolean): Promise<boolean>;
+  done(outcome: ChangeRecord['outcome'], applied?: boolean): Promise<boolean>;
   /** The change did not take effect: nothing is owed. */
   cancel(): void;
 }
@@ -113,13 +114,14 @@ async function effectOf(deps: ChangeLedgerDeps, serverId: string, change: OwedCh
  * @param deps - What the ledger works with.
  * @param key - The change.
  * @param line - Its entry, with the outcome.
- * @param change - The change.
+ * @param change - The change, with its effect when the caller already knows it.
  * @returns As {@link PendingChange.done}.
  */
 async function finish(deps: Ledger, key: string, line: OwedLine, change: OwedChange): Promise<boolean> {
   const { serverId, event } = line;
   const failed = event.outcome === 'failure';
-  const seen: OwedLine = { serverId, event, change: { ...change, effect: failed ? await effectOf(deps, serverId, change, key) : 'state' } };
+  const effect = failed ? (change.effect ?? (await effectOf(deps, serverId, change, key))) : 'state';
+  const seen: OwedLine = { serverId, event, change: { ...change, effect } };
   // Kept before the line is written: a restart must know what the line was about. Without that no line is
   // written yet, and recovery decides from the entry as it was first kept.
   if (failed && !rewrite(deps, key, seen)) {
@@ -128,7 +130,8 @@ async function finish(deps: Ledger, key: string, line: OwedLine, change: OwedCha
   }
   if (!deps.audit.write(event)) {
     deps.audit.owing(key);
-    return failed || rewrite(deps, key, seen);
+    // A success is durable already, so only its line is left to deliver, which holds no change up.
+    return failed || rewrite(deps, key, { serverId, event });
   }
   if (failed) {
     try {
@@ -179,7 +182,10 @@ async function begin(deps: Ledger, record: Omit<ChangeRecord, 'outcome'>, regist
   deps.owed.put(key, { serverId, event, change });
   return {
     id: key,
-    done: (outcome, repaired) => finish(deps, key, { serverId, event: { ...event, outcome } }, repaired === false ? withoutRepair(change) : change),
+    done: (outcome, applied) => {
+      const line = { serverId, event: { ...event, outcome } };
+      return finish(deps, key, line, applied === false ? { ...withoutRepair(change), effect: 'files' } : change);
+    },
     cancel: () => { settled(deps, serverId, key); },
   };
 }

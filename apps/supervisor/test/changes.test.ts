@@ -373,6 +373,40 @@ describe('a line that cannot be written', () => {
     expect(lines().at(-1)).toMatchObject({ details: { lost: true } });
   });
 
+  it('takes a save that wrote no definition as files only, though the state cannot be read', async () => {
+    const change = await ledger.begin(registered, registrationId, { ...none, secrets: true });
+    await secrets.write('alpha', new Map([['rcon', new Secret('hunter2')]]));
+    vi.spyOn(store, 'read').mockRejectedValueOnce(new Error('injected'));
+    vi.spyOn(secrets, 'confirm').mockRejectedValueOnce(new Error('injected'));
+    await change.done('failure', false);
+    await restart();
+    expect(lines()).toHaveLength(1);
+    expect(owedFiles()).toEqual([]);
+  });
+
+  it('keeps counting another server\'s line once the listing works again', async () => {
+    const change = await ledger.begin({ ...registered, serverId: 'beta' }, registrationId, none);
+    expect(change.id).toBeDefined();
+    vi.spyOn(owed, 'list').mockImplementationOnce(() => {
+      throw new Error('injected');
+    });
+    await ledger.recoverAll(createKeyedLock());
+    await ledger.recover('alpha');
+    expect(audit.failing()).toBe(true);
+  });
+
+  it('holds no change up over a success that is only to be delivered', async () => {
+    const change = await ledger.begin(registered, registrationId, none);
+    await save(change.id);
+    breakAudit();
+    expect(await change.done('success')).toBe(true);
+    vi.spyOn(audit, 'confirm').mockImplementation(() => {
+      throw new Error('injected');
+    });
+    await expect(ledger.recover('alpha')).resolves.toBeUndefined();
+    expect(owedFiles()).toHaveLength(1);
+  });
+
   it('reports no lost repair when the repair was never made', async () => {
     await save((await ledger.begin(registered, registrationId, none)).id);
     await restart();
