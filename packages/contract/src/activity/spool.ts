@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { redactDetails } from './redact.ts';
 import { isValidActivityEvent } from './details.ts';
@@ -90,4 +90,50 @@ export function appendAuditLine(dir: string, event: ActivityEvent, write: WriteF
   }
   syncDirectory(dir);
   syncDirectory(dirname(dir));
+}
+
+/**
+ * Whether a line of a file is the event with an ID.
+ * @param line - The line.
+ * @param id - The event's ID.
+ * @returns True for a whole JSON record with that ID.
+ */
+function isEvent(line: string, id: string): boolean {
+  try {
+    return (JSON.parse(line) as { readonly id?: unknown } | null)?.id === id;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes sure an event appended earlier, perhaps by a call that then failed, is ended and durable: the
+ * reader takes only a line with its newline, and a written line may not have been flushed. Nothing is
+ * appended but a missing newline.
+ * @param dir - The audit directory.
+ * @param event - The event.
+ * @returns False when its file holds no whole record of it.
+ * @throws {Error} When the file cannot be read or flushed.
+ */
+export function confirmAuditLine(dir: string, event: Pick<ActivityEvent, 'id' | 'occurredAt'>): boolean {
+  let fd: number;
+  try {
+    fd = openSync(join(dir, spoolFileName(event.occurredAt)), constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+  try {
+    const lines = readFileSync(fd, 'utf8').split('\n');
+    const found = lines.findIndex((line) => isEvent(line, event.id));
+    if (found === -1) return false;
+    if (found === lines.length - 1) writeAll(fd, Buffer.from('\n'), (handle, bytes) => writeSync(handle, bytes));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  syncDirectory(dir);
+  syncDirectory(dirname(dir));
+  return true;
 }

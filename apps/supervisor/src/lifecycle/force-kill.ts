@@ -214,7 +214,12 @@ async function confirmUnderLock(deps: ForceKillDeps, grants: Grants, request: Co
   requireGrant(grants, request);
   grants.delete(request.confirmation);
   // A stop past its deadline is about to be replaced, maybe before its watcher has looked.
-  auditTimeout(deps, record, evidence);
+  try {
+    auditTimeout(deps, record, evidence);
+  } catch (error) {
+    // Termination contains a runaway game, so a disk that takes no audit line does not hold it up.
+    deps.log.error({ serverId: request.serverId, err: error }, 'terminating without the line of the missed deadline on disk');
+  }
   const { run, reason } = requireEligible(record, evidence);
   if (run.runId !== grant.runId) throw new RefusedError('conflict');
   await requireVerified(deps, record);

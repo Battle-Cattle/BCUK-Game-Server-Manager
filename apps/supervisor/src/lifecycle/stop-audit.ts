@@ -19,7 +19,7 @@ export interface StopBody {
 export type Kind = 'stop' | 'restart';
 
 /** What an audit line of a stop holds beyond the request. */
-type StopLine = Pick<StopRecord, 'outcome' | 'handoff' | 'timedOut'>;
+type StopLine = Pick<StopRecord, 'outcome' | 'handoff' | 'timedOut' | 'id'>;
 
 /**
  * One audit line for a stop or restart.
@@ -27,12 +27,13 @@ type StopLine = Pick<StopRecord, 'outcome' | 'handoff' | 'timedOut'>;
  * @param kind - Which was asked.
  * @param request - The server and who asked.
  * @param line - The outcome and what is known of it.
+ * @returns What {@link AuditSink.stopped} answers.
  */
-export function audit(deps: AuditDeps, kind: Kind, request: StopBody, line: StopLine): void {
+export function audit(deps: AuditDeps, kind: Kind, request: StopBody, line: StopLine): boolean {
   const { serverId, actor } = request;
   const { userId, role, requestId } = actor;
   const applyUpdate = kind === 'restart' ? { applyUpdate: request.applyUpdate === true } : {};
-  deps.audit.stopped({ type: `server.${kind}`, serverId, userId, role, requestId, ...applyUpdate, ...line });
+  return deps.audit.stopped({ type: `server.${kind}`, serverId, userId, role, requestId, ...applyUpdate, ...line });
 }
 
 /**
@@ -67,12 +68,16 @@ const timeoutsAudited = new Set<string>();
  * @param deps - Where the line is written.
  * @param record - The record, with its stop.
  * @param evidence - What can be seen.
+ * @throws {Error} When the line can neither be written nor kept: the record must then stay as it is.
  */
 export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
   const { op, serverId } = record;
   // A `timed-out` phase was stored after its line, by this process or an earlier one.
   if (op === undefined || op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId) || !missedDeadline(record, evidence)) return;
-  timeoutsAudited.add(op.attemptId);
   const kind = op.kind === 'restart' ? 'restart' : 'stop';
-  audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true });
+  // Named for the attempt, so that a line written again after a restart is the same event.
+  if (!audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true, id: op.attemptId })) {
+    throw new Error('the line of a missed deadline cannot be written or kept');
+  }
+  timeoutsAudited.add(op.attemptId);
 }

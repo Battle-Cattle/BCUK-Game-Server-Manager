@@ -118,6 +118,18 @@ describe('forced termination', () => {
     expect(lines()).toMatchObject([{ details: { reason: 'stop_timeout' } }, { details: { reason: 'stop_timeout' } }]);
   });
 
+  it('ends a run although the line of its missed deadline is nowhere on disk', async () => {
+    await running(command(100));
+    const deps = depsFor({ pollStopMs: 60_000, watchMs: 20 });
+    const error = vi.spyOn(deps.log, 'error');
+    await stopHandlers({ ...deps, audit: { ...deps.audit, stopped: () => false } }).gracefulStop?.({ serverId: 'alpha', actor });
+    await vi.waitFor(async () => { expect(await state()).toMatchObject({ stopTimedOut: true }); });
+    const { request, confirm } = handlers({ ...deps, pollStopMs: 50, audit: { ...deps.audit, stopped: () => false } });
+    await confirm((await request()).confirmation);
+    await settled('stopped');
+    expect(error).toHaveBeenCalledWith(expect.anything(), 'terminating without the line of the missed deadline on disk');
+  });
+
   it('does not start the server again when it replaces a restart', async () => {
     await running(command(100));
     const deps = depsFor();

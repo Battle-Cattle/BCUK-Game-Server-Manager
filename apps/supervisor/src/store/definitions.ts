@@ -1,4 +1,5 @@
 import { readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SERVER_ID_PATTERN, type Registration } from '@gsm/contract';
 import {
@@ -49,6 +50,8 @@ export interface DefinitionEntry {
   readonly registrationId: string;
   readonly registration: Registration;
   readonly directories: DirectorySet;
+  /** Names this change, so that a restart can tell whether it was committed. */
+  readonly changeId?: string;
 }
 
 /** What the supervisor knows of a server's process, replaced as a whole. */
@@ -122,6 +125,19 @@ export interface DefinitionStore {
    */
   setHold(record: StateRecord, holdUntil: string, written?: () => void): Promise<void>;
   /**
+   * Writes a committed change again, which makes durable one whose directory sync had failed.
+   * @param serverId - The server.
+   * @param changeId - The change.
+   * @returns False, writing nothing, when the record does not hold that change.
+   * @throws {StoreError} When the state file is corrupt or newer.
+   */
+  confirm(serverId: string, changeId: string): Promise<boolean>;
+  /**
+   * Makes a server's launch file durable, after a repair whose flush may have failed.
+   * @param serverId - The server. Nothing is done when it has no launch file.
+   */
+  confirmLaunch(serverId: string): Promise<void>;
+  /**
    * @param serverId - The server.
    * @returns The state record, or undefined when the server is not registered.
    * @throws {StoreError} When the state file is corrupt or newer.
@@ -141,6 +157,11 @@ export interface DefinitionStore {
    *   files and still allowed by the current policy.
    */
   loadForStart(serverId: string): Promise<LoadResult>;
+  /**
+   * @param serverId - The server.
+   * @returns Whether both files are there and agree, whatever the policy says of the registration.
+   */
+  isWhole(serverId: string): Promise<boolean>;
   /**
    * @returns How many servers have a state file, or undefined when the directory cannot be listed.
    */
@@ -167,6 +188,16 @@ async function readRecord<T>(parse: (serverId: string, text: string) => ParsedRe
 }
 
 /**
+ * @param state - The state record.
+ * @param launchHash - The hash the launch file is stored under.
+ * @param launch - The registration in the launch file.
+ * @returns Whether the two records hold the same definition.
+ */
+function recordsAgree(state: StateRecord, launchHash: string, launch: Registration): boolean {
+  return [launchHash, definitionHash(state.registration), definitionHash(launch)].every((other) => other === state.definitionHash);
+}
+
+/**
  * Checks that a server's two records agree with each other and with the policy.
  * @param state - The state record.
  * @param launchHash - The hash the launch file is stored under.
@@ -176,8 +207,7 @@ async function readRecord<T>(parse: (serverId: string, text: string) => ParsedRe
  */
 function checkForStart(state: StateRecord, launchHash: string, launch: Registration, policy: Policy): LoadResult {
   const hash = state.definitionHash;
-  const agree = [launchHash, definitionHash(state.registration), definitionHash(launch)].every((other) => other === hash);
-  if (!agree) return { ok: false, reason: 'mismatch' };
+  if (!recordsAgree(state, launchHash, launch)) return { ok: false, reason: 'mismatch' };
   const result = validateRegistration(state.registration, policy);
   return result.ok ? { ok: true, registration: result.registration, definitionHash: hash } : result;
 }
@@ -259,9 +289,9 @@ function sameRegistration(found: StateRecord | undefined, registrationId: string
  * @returns The new state record.
  */
 function stateOf(existing: StateRecord | undefined, record: LaunchRecord, entry: DefinitionEntry): StateRecord {
-  const { registrationId, directories } = entry;
+  const { registrationId, directories, changeId = existing?.changeId } = entry;
   const stateSince = existing?.stateSince ?? new Date().toISOString();
-  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', stateSince, directories };
+  return { ...existing, ...record, registrationId, lifecycle: existing?.lifecycle ?? 'stopped', desired: existing?.desired ?? 'stopped', stateSince, directories, ...(changeId === undefined ? {} : { changeId }) };
 }
 
 /**
@@ -332,6 +362,37 @@ async function saveProcessState(dirs: Directories, serverId: string, registratio
 }
 
 /**
+ * {@link DefinitionStore.confirm}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @param changeId - The change.
+ * @returns False when the record does not hold that change.
+ */
+async function confirmChange(dirs: Directories, serverId: string, changeId: string): Promise<boolean> {
+  const existing = await readState(dirs, serverId);
+  if (existing?.changeId !== changeId) return false;
+  await writeFileAtomically(fileIn(dirs.servers, serverId), JSON.stringify(existing), 0o600);
+  return true;
+}
+
+/**
+ * {@link DefinitionStore.confirmLaunch}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ */
+async function confirmLaunchFile(dirs: Directories, serverId: string): Promise<void> {
+  const path = fileIn(dirs.launch, serverId);
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  await writeFileAtomically(path, text, 0o640);
+}
+
+/**
  * {@link DefinitionStore.writeStartRequest}.
  * @param dirs - The store's directories.
  * @param request - The start request.
@@ -378,6 +439,20 @@ async function loadDefinition(dirs: Directories, policy: Policy, serverId: strin
   if (stored === undefined) return { ok: false, reason: 'mismatch' };
   if (stored.kind !== 'ok') return { ok: false, reason: stored.kind };
   return checkForStart(state.record, stored.record.definitionHash, stored.record.registration, policy);
+}
+
+/**
+ * {@link DefinitionStore.isWhole}.
+ * @param dirs - The store's directories.
+ * @param serverId - The server.
+ * @returns Whether both files are there and agree.
+ */
+async function wholeDefinition(dirs: Directories, serverId: string): Promise<boolean> {
+  fileIn(dirs.servers, serverId);
+  const state = await readRecord(parseStateRecord, dirs.servers, serverId);
+  const stored = await readRecord(parseLaunchRecord, dirs.launch, serverId);
+  if (state?.kind !== 'ok' || stored?.kind !== 'ok') return false;
+  return recordsAgree(state.record, stored.record.definitionHash, stored.record.registration);
 }
 
 /**
@@ -442,9 +517,12 @@ export function createDefinitionStore(stateDir: string, policy: Policy): Definit
     list: () => listDefinitions(dirs),
     setHold: (record, holdUntil, written) =>
       writeFileAtomically(fileIn(dirs.servers, record.serverId), JSON.stringify({ ...record, holdUntil }), 0o600, written),
+    confirm: (serverId, changeId) => confirmChange(dirs, serverId, changeId),
+    confirmLaunch: (serverId) => confirmLaunchFile(dirs, serverId),
     read: (serverId) => readState(dirs, serverId),
     remove: (serverId, removed) => removeDefinition(dirs, serverId, removed),
     loadForStart: (serverId) => loadDefinition(dirs, policy, serverId),
+    isWhole: (serverId) => wholeDefinition(dirs, serverId),
     count: () => countServers(dirs),
   };
 }

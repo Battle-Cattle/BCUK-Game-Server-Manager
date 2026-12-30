@@ -25,7 +25,7 @@ function codeOf(error: unknown): string | undefined {
  * Makes the entries of a directory durable, so a rename or removal survives a power cut.
  * @param dir - The directory.
  */
-async function syncDirectory(dir: string): Promise<void> {
+export async function syncDirectory(dir: string): Promise<void> {
   const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     await handle.sync();

@@ -1,7 +1,8 @@
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SERVER_ID_PATTERN } from '@gsm/contract';
 import { Secret } from '@gsm/contract/runtime';
-import { ensureDirectory, readStoredFile, removeFile, writeFileAtomically } from './files.ts';
+import { ensureDirectory, readStoredFile, removeFile, syncDirectory, writeFileAtomically } from './files.ts';
 
 /** A server's secrets, keyed by the name its probe's `secretId` uses. */
 export type Secrets = ReadonlyMap<string, Secret>;
@@ -18,6 +19,16 @@ export interface SecretStore {
    * @throws {Error} When the file cannot be read for another reason.
    */
   read(serverId: string): Promise<Secrets>;
+  /**
+   * @param serverId - The server.
+   * @returns Which file holds its secrets now: every write makes another. Nothing of its contents.
+   */
+  version(serverId: string): Promise<string>;
+  /**
+   * Makes an earlier write or removal durable, as its flush may have failed.
+   * @param serverId - The server.
+   */
+  confirm(serverId: string): Promise<void>;
   /**
    * Replaces a server's secrets.
    * @param serverId - The server.
@@ -67,6 +78,21 @@ export function createSecretStore(stateDir: string): SecretStore {
     async read(serverId) {
       const file = await readStoredFile(fileIn(serverId));
       return file.kind === 'text' ? parseSecrets(file.text) : new Map();
+    },
+    async version(serverId) {
+      try {
+        const { ino, mtimeNs } = await stat(fileIn(serverId), { bigint: true });
+        return `${String(ino)}:${String(mtimeNs)}`;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
+        throw error;
+      }
+    },
+    async confirm(serverId) {
+      // The file itself is flushed before it takes its name, so only the name can be unsaved.
+      fileIn(serverId);
+      await ensureDirectory(dir, 0o700);
+      await syncDirectory(dir);
     },
     async write(serverId, secrets, written) {
       const path = fileIn(serverId);

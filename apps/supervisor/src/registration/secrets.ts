@@ -114,7 +114,7 @@ function sizeNotIn(secrets: Secrets, other: Secrets): number {
  * @returns Whether it changes anything.
  */
 export function changesSecrets(change: SecretChange): boolean {
-  return sizeNotIn(change.stored, change.next) > 0 || sizeNotIn(change.next, change.stored) > 0;
+  return differ(change.stored, change.next);
 }
 
 /**
@@ -145,6 +145,23 @@ function whileSaving(change: SecretChange): Secrets {
 }
 
 /**
+ * @param one - Some secrets.
+ * @param other - Others.
+ * @returns Whether they differ.
+ */
+function differ(one: Secrets, other: Secrets): boolean {
+  return sizeNotIn(one, other) > 0 || sizeNotIn(other, one) > 0;
+}
+
+/**
+ * @param change - The change.
+ * @returns Whether {@link storeSecrets} leaves the file holding something else.
+ */
+export function changesSecretFile(change: SecretChange): boolean {
+  return differ(whileSaving(change), change.file);
+}
+
+/**
  * Replaces the secrets in a server's file, removing the file when none are left.
  * @param deps - What the operations work with.
  * @param request - The request.
@@ -171,15 +188,14 @@ async function replaceSecrets(deps: SecretDeps, request: SecretRequest, from: Se
  * @param deps - What the operations work with.
  * @param request - The request.
  * @param change - The change.
- * @param changed - Called once the file holds something else, even if the call then fails: with true when a
- * new value is in place, with false when only left-over secrets were removed.
+ * @param written - Called once the file is written, even if the call then fails: with whether it holds something
+ * else than before, and whether it differs from what the saved registration had, which has to be put back if the
+ * save fails.
  */
-export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, changed: (replaced: boolean) => void): Promise<void> {
+export async function storeSecrets(deps: SecretDeps, request: SecretRequest, change: SecretChange, written: (differs: boolean, replaced: boolean) => void): Promise<void> {
   const to = whileSaving(change);
   await replaceSecrets(deps, request, change.file, to, () => {
-    // A withheld value is gone from the file too, so it has to come back if the save fails.
-    const replaced = sizeNotIn(to, change.stored) > 0 || sizeNotIn(change.stored, to) > 0;
-    if (replaced || [...change.file.keys()].some((name) => !to.has(name))) changed(replaced);
+    written(changesSecretFile(change), differ(to, change.stored));
   });
 }
 

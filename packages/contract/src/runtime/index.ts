@@ -16,4 +16,4 @@ export { canonicalDirectory, pathsOverlap } from './paths.ts';
 export { createLogger, type Logger } from './logger.ts';
 export { EXIT_CONFIG, startService } from './service.ts';
 export { MAX_BEARER_LENGTH, Secret, readBearerCredential, readCredential } from './secret.ts';
-export { appendAuditLine, spoolFileName } from '../activity/spool.ts';
+export { appendAuditLine, confirmAuditLine, spoolFileName } from '../activity/spool.ts';
