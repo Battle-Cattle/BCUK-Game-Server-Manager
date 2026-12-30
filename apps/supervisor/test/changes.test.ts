@@ -373,6 +373,31 @@ describe('a line that cannot be written', () => {
     expect(lines().at(-1)).toMatchObject({ details: { lost: true } });
   });
 
+  it('reports no lost repair when the repair was never made', async () => {
+    await save((await ledger.begin(registered, registrationId, none)).id);
+    await restart();
+    rmSync(join(dir, 'state/launch/alpha.json'), { force: true });
+    const change = await ledger.begin(registered, registrationId, { ...none, secrets: true, repairs: true });
+    vi.spyOn(secrets, 'confirm').mockRejectedValueOnce(new Error('injected'));
+    await change.done('failure', false);
+    await restart();
+    expect(lines().filter(({ details }) => (details as { lost?: boolean }).lost === true)).toEqual([]);
+    expect(owedFiles()).toEqual([]);
+  });
+
+  it('does not append a deadline line that a recovery has already written', () => {
+    const line = { type: 'server.stop', ...actor, outcome: 'failure', timedOut: true, id: '55555555-5555-4555-8555-555555555555' } as const;
+    breakAudit();
+    expect(audit.stopped(line)).toBe(true);
+    const [name] = owedFiles();
+    const { event } = JSON.parse(readFileSync(join(dir, 'state/owed', name as string), 'utf8')) as { event: Parameters<typeof audit.write>[0] };
+    mend();
+    const restarted = createAuditSink(join(dir, 'audit'), log, createOwedStore(join(dir, 'state')));
+    restarted.write(event);
+    expect(restarted.stopped(line)).toBe(true);
+    expect(lines().filter(({ id }) => id === line.id)).toHaveLength(1);
+  });
+
   it('knows a line was written although the spool file has since gone', async () => {
     const change = await ledger.begin(registered, registrationId, none);
     await save(change.id);

@@ -21,8 +21,9 @@ interface PendingChange {
   /**
    * The change took effect: writes its line, or leaves it owed. False when the outcome could be neither
    * written nor kept, so that a success must not be answered: a recovery would report a failure.
+   * `repaired` is false when the repair it planned was not made, so there is none to lose.
    */
-  done(outcome: ChangeRecord['outcome']): Promise<boolean>;
+  done(outcome: ChangeRecord['outcome'], repaired?: boolean): Promise<boolean>;
   /** The change did not take effect: nothing is owed. */
   cancel(): void;
 }
@@ -145,6 +146,17 @@ async function finish(deps: Ledger, key: string, line: OwedLine, change: OwedCha
 }
 
 /**
+ * A change whose planned repair was not made.
+ * @param change - The change.
+ * @returns It without the repair.
+ */
+function withoutRepair(change: OwedChange): OwedChange {
+  const rest: OwedChange & { repairs?: true } = { ...change };
+  delete rest.repairs;
+  return rest;
+}
+
+/**
  * {@link ChangeLedger.begin}.
  * @param deps - What the ledger works with.
  * @param record - The change, without its outcome.
@@ -167,7 +179,7 @@ async function begin(deps: Ledger, record: Omit<ChangeRecord, 'outcome'>, regist
   deps.owed.put(key, { serverId, event, change });
   return {
     id: key,
-    done: (outcome) => finish(deps, key, { serverId, event: { ...event, outcome } }, change),
+    done: (outcome, repaired) => finish(deps, key, { serverId, event: { ...event, outcome } }, repaired === false ? withoutRepair(change) : change),
     cancel: () => { settled(deps, serverId, key); },
   };
 }

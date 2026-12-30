@@ -125,7 +125,7 @@ interface FailedSave {
 async function afterFailedSave(deps: RegistrationDeps, request: RemoveRequest, failed: FailedSave): Promise<void> {
   const { secrets, progress, wasStartable, change } = failed;
   const tookEffect = progress.secretsChanged || (progress.applied && !wasStartable);
-  if (tookEffect) await change.done('failure');
+  if (tookEffect) await change.done('failure', progress.applied);
   else change.cancel();
   if (!progress.secretsReplaced || progress.applied) return;
   await restoreSecrets(deps, request, secrets).catch((failure: unknown) => {

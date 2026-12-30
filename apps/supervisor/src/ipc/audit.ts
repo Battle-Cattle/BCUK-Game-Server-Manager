@@ -265,6 +265,34 @@ function writerFor(auditDir: string, log: Logger): { readonly write: (event: Act
 }
 
 /**
+ * The ways a line comes to be known to be in the file, each told to the lines of missed deadlines.
+ * @param auditDir - The audit directory.
+ * @param write - The raw append.
+ * @param timeouts - The lines of missed deadlines.
+ * @returns `put`, which appends a line and, when it gets through, tries the held ones, and `confirm`.
+ */
+function followed(auditDir: string, write: (event: ActivityEvent, context?: object) => boolean, timeouts: ReturnType<typeof timeoutLines>): {
+  readonly put: (event: ActivityEvent, context?: object) => boolean;
+  readonly confirm: (event: ActivityEvent) => boolean;
+} {
+  return {
+    put: (event, context) => {
+      const written = write(event, context);
+      if (written) {
+        timeouts.seen(event);
+        timeouts.flush();
+      }
+      return written;
+    },
+    confirm: (event) => {
+      const found = confirmAuditLine(auditDir, event);
+      if (found) timeouts.seen(event);
+      return found;
+    },
+  };
+}
+
+/**
  * Creates the sink for an audit directory.
  * @param auditDir - The audit directory.
  * @param log - The logger.
@@ -275,18 +303,13 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
   const owing = new Set<string>();
   const { write, failed } = writerFor(auditDir, log);
   const timeouts = timeoutLines({ auditDir, log, owed, owing, write: (event) => write(event) });
-  // Every other line that gets through is the sign to try the held ones.
-  const put = (event: ActivityEvent, context?: object): boolean => {
-    const written = write(event, context);
-    if (written) timeouts.flush();
-    return written;
-  };
+  const { put, confirm } = followed(auditDir, write, timeouts);
   const append = (event: Omit<ActivityEvent, 'id' | 'occurredAt' | 'source'>, context: object): void => {
     put({ id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event }, context);
   };
   return {
     write: (event) => put(event),
-    confirm: (event) => confirmAuditLine(auditDir, event),
+    confirm,
     owing: (key) => { owing.add(key); },
     paid: (key) => { owing.delete(key); },
     refused: (record) => { append(refusalEvent(record), { code: record.code }); },

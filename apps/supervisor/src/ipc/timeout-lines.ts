@@ -97,13 +97,29 @@ function add(lines: Lines, line: ActivityEvent): boolean {
   return kept;
 }
 
+/** The lines of missed deadlines, as the audit sink uses them. */
+interface TimeoutLineSink {
+  /** False when the line is neither written nor kept. */
+  readonly add: (line: ActivityEvent) => boolean;
+  /** Tries every held line again. */
+  readonly flush: () => void;
+  /** An event is in the file by another path, such as a recovery: its watcher must not append it. */
+  readonly seen: (event: ActivityEvent) => void;
+}
+
 /**
  * The lines of missed deadlines. One that can be neither written nor kept is held for as long as this
  * process runs, and tried again as it was, so that it is not written twice.
  * @param deps - What it works with.
- * @returns `add`, which answers false when the line is neither written nor kept, and `flush`.
+ * @returns The sink of those lines.
  */
-export function timeoutLines(deps: TimeoutLinesDeps): { readonly add: (line: ActivityEvent) => boolean; readonly flush: () => void } {
+export function timeoutLines(deps: TimeoutLinesDeps): TimeoutLineSink {
   const lines: Lines = { ...deps, held: new Map(), placed: new Set() };
-  return { add: (line) => add(lines, line), flush: () => { flush(lines); } };
+  return {
+    add: (line) => add(lines, line),
+    flush: () => { flush(lines); },
+    seen: (event) => {
+      if (event.details?.['timedOut'] === true) lines.placed.add(event.id);
+    },
+  };
 }
