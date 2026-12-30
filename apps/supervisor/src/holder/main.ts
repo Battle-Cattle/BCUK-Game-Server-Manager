@@ -4,6 +4,7 @@ import { loadPolicy, type Policy } from '@gsm/contract/launch';
 import { ConfigError, createLogger, EXIT_CONFIG, loadConfig, type ConfigValues, type Logger } from '@gsm/contract/runtime';
 import { sharedSpec } from '../config.ts';
 import { SocketError } from '../ipc/socket.ts';
+import { prepareGameCgroup, type CgroupRoots } from './cgroup.ts';
 import { prepareConsoleLog } from './console-log.ts';
 import { serveControl } from './control-server.ts';
 import { createRunControl, type RunControl } from './control.ts';
@@ -37,6 +38,7 @@ const holderSpec = {
  * @param unit - What the unit and the policy give the run.
  * @param unit.runId - The unit's `InvocationID`, when systemd gave one.
  * @param unit.policy - The policy, for the log's caps.
+ * @param unit.cgroups - Where the cgroup files are, unless the usual place.
  * @param watchers - What gets the game.
  * @param watchers.control - So it can be stopped.
  * @param watchers.readiness - So its readiness is recorded.
@@ -46,9 +48,9 @@ const holderSpec = {
  *   stop before there was a game, which then is not started.
  */
 async function runRecorded(
-  launch: OpenedLaunch & Pick<CheckedLaunch, 'start' | 'consoleFilter'>,
+  launch: OpenedLaunch & Pick<CheckedLaunch, 'start' | 'consoleFilter' | 'definition'>,
   config: ConfigValues<typeof holderSpec>,
-  unit: { readonly runId: string | undefined; readonly policy: Policy },
+  unit: { readonly runId: string | undefined; readonly policy: Policy; readonly cgroups: CgroupRoots | undefined },
   watchers: { readonly control: RunControl; readonly readiness: Readiness; readonly feed: ConsoleFeed },
   log: Logger,
 ): Promise<Awaited<ReturnType<typeof runGame>> | 'stopped'> {
@@ -56,6 +58,8 @@ async function runRecorded(
   const { control, readiness, feed } = watchers;
   // Before the record, so a start whose output could not be kept leaves none.
   const openConsoleLog = await prepareConsoleLog(config.gameStateDir, serverId);
+  // Before the record too: a start whose limits cannot be applied is refused.
+  const cgroup = prepareGameCgroup(serverId, launch.definition.limits, log, unit.cgroups);
   // Before the game: without the record nothing is run.
   const record = await openRunLog(config.gameStateDir, launch.start, unit.runId);
   // After the record, as this drops what is over the caps, which a start refused before it must not do.
@@ -71,6 +75,8 @@ async function runRecorded(
       if (line !== undefined) feed.publish(line);
     };
     const onSpawn = (child: ChildProcess): void => {
+      // First, so the game starts as little as possible outside its limits.
+      if (child.pid !== undefined) cgroup?.join(child.pid);
       control.attach(child, record);
       readiness.attach(child, record);
     };
@@ -87,12 +93,14 @@ async function runRecorded(
  * @param serverId - A valid server ID.
  * @param config - The holder's configuration.
  * @param env - The process environment, for the unit's `InvocationID`.
- * @param policyOwner - The user that must own the policy file.
+ * @param host - What the holder takes from the host.
+ * @param host.policyOwner - The user that must own the policy file.
+ * @param host.cgroups - Where the cgroup files are, unless the usual place.
  * @param log - The holder's logger.
  * @returns The process exit code.
  */
-async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, env: NodeJS.ProcessEnv, policyOwner: number, log: Logger): Promise<number> {
-  const policy = loadPolicy(config.policyPath, policyOwner);
+async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, env: NodeJS.ProcessEnv, host: { policyOwner: number; cgroups: CgroupRoots | undefined }, log: Logger): Promise<number> {
+  const policy = loadPolicy(config.policyPath, host.policyOwner);
   const launch = await checkLaunch(config.stateDir, serverId, policy);
   // Before the record, so a refused directory leaves none; held until the game has ended.
   const directories = await holdDirectories(launch.start.directories);
@@ -110,7 +118,7 @@ async function hold(serverId: string, config: ConfigValues<typeof holderSpec>, e
     // Before the record, so a second holder for the server leaves none.
     const server = await serveControl(holderSocketPath(config.consoleDir, serverId), control, log);
     try {
-      result = await runRecorded({ ...launch, cwd: directories.cwd }, config, { runId: env['INVOCATION_ID'] || undefined, policy }, { control, readiness, feed }, log);
+      result = await runRecorded({ ...launch, cwd: directories.cwd }, config, { runId: env['INVOCATION_ID'] || undefined, policy, cgroups: host.cgroups }, { control, readiness, feed }, log);
     } finally {
       // Last but for the handles: `gsm-holder-stop` takes the socket going as the holder being done.
       await server.close();
@@ -160,9 +168,10 @@ function failure(error: unknown, log: Logger): number {
  * @param args - The command-line arguments: the server ID.
  * @param env - The process environment.
  * @param policyOwner - The user that must own the policy file; only tests change it from root.
+ * @param cgroups - Where the cgroup files are; only tests change it.
  * @returns The process exit code.
  */
-export async function run(args: readonly string[], env: NodeJS.ProcessEnv, policyOwner = 0): Promise<number> {
+export async function run(args: readonly string[], env: NodeJS.ProcessEnv, policyOwner = 0, cgroups?: CgroupRoots): Promise<number> {
   let log = createLogger('gsm-holder', 'info');
   const [serverId, ...rest] = args;
   if (serverId === undefined || rest.length > 0 || !new RegExp(SERVER_ID_PATTERN, 'u').test(serverId)) {
@@ -172,7 +181,7 @@ export async function run(args: readonly string[], env: NodeJS.ProcessEnv, polic
   try {
     const config = loadConfig(holderSpec, env);
     log = createLogger('gsm-holder', config.logLevel);
-    return await hold(serverId, config, env, policyOwner, log);
+    return await hold(serverId, config, env, { policyOwner, cgroups }, log);
   } catch (error) {
     return failure(error, log);
   }

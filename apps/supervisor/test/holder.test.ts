@@ -101,6 +101,69 @@ describe('gsm-holder', () => {
   };
   const ran = (): { env: Record<string, string>; cwd: string; args: string[] } => JSON.parse(readFileSync(join(install, 'ran.json'), 'utf8')) as ReturnType<typeof ran>;
 
+  // A stand-in for the unit's cgroup, as a delegated cgroup v2 one cannot be made here.
+  const fakeCgroups = (path = '/gsm.slice/gsm-server@alpha.service'): { roots: { mount: string; self: string }; unit: string } => {
+    const roots = { mount: join(dir, 'cgroup'), self: join(dir, 'self-cgroup') };
+    mkdirSync(join(roots.mount, path), { recursive: true });
+    writeFileSync(roots.self, `0::${path}\n`);
+    return { roots, unit: join(roots.mount, path) };
+  };
+  const read = (...path: string[]): string => readFileSync(join(...path), 'utf8');
+  const mode = (path: string): number => statSync(path).mode & 0o777;
+
+  it('runs the game in a sub-cgroup with its limits set, which others can list', async () => {
+    const { roots, unit } = fakeCgroups();
+    handOver(registration({ limits: { memoryMb: 512, tasks: 64, cpuWeight: 50 } }));
+    const previous = process.umask(0o007);
+    try {
+      expect(await run(['alpha'], env, uid, roots)).toBe(0);
+    } finally {
+      process.umask(previous);
+    }
+    expect(read(unit, 'holder/cgroup.procs')).toBe(String(process.pid));
+    expect(read(unit, 'cgroup.subtree_control')).toBe('+memory +pids +cpu');
+    expect(read(unit, 'game/memory.max')).toBe(String(512 * 1024 * 1024));
+    expect(read(unit, 'game/pids.max')).toBe('64');
+    expect(read(unit, 'game/cpu.weight')).toBe('50');
+    expect(read(unit, 'game/cgroup.procs')).toBe(String(record().game?.pid));
+    expect([mode(join(unit, 'holder')), mode(join(unit, 'game'))]).toEqual([0o755, 0o755]);
+  });
+
+  it('enables only the controllers it needs', async () => {
+    const { roots, unit } = fakeCgroups();
+    handOver(registration({ limits: { tasks: 64 } }));
+    expect(await run(['alpha'], env, uid, roots)).toBe(0);
+    expect(read(unit, 'cgroup.subtree_control')).toBe('+pids');
+    expect(readdirSync(join(unit, 'game')).sort()).toEqual(['cgroup.procs', 'pids.max']);
+  });
+
+  it('leaves the cgroup alone when no limit is asked for', async () => {
+    const { roots, unit } = fakeCgroups();
+    handOver(registration());
+    expect(await run(['alpha'], env, uid, roots)).toBe(0);
+    expect(readdirSync(unit)).toEqual([]);
+  });
+
+  it('keeps a game that cannot be moved, and says so', async () => {
+    const { roots, unit } = fakeCgroups();
+    mkdirSync(join(unit, 'game/cgroup.procs'), { recursive: true });
+    handOver(registration({ limits: { tasks: 64 } }));
+    expect(await run(['alpha'], env, uid, roots)).toBe(0);
+    expect(output.join('')).toContain('without its own resource limits');
+  });
+
+  it.each([
+    ['the holder is not in its own unit', '/user.slice/session-1.scope', undefined],
+    ['a limit cannot be written', '/gsm.slice/gsm-server@alpha.service', 'game/pids.max'],
+  ])('runs nothing when %s', async (_name, path, blocked) => {
+    const { roots, unit } = fakeCgroups(path);
+    if (blocked !== undefined) mkdirSync(join(unit, blocked), { recursive: true });
+    handOver(registration({ limits: { tasks: 64 } }));
+    expect(await run(['alpha'], env, uid, roots)).toBe(65);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(existsSync(recordPath())).toBe(false);
+  });
+
   it('runs the definition without a shell and records the run', async () => {
     handOver(registration());
     expect(await hold()).toBe(0);

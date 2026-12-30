@@ -23,8 +23,8 @@ export interface CheckedLaunch {
   readonly consoleFilter: ConsoleFilter;
   /** How the game is stopped gracefully, if it can be. */
   readonly stop: StopStrategy;
-  /** How the game shows it is ready. */
-  readonly definition: Pick<LaunchDefinition, 'readiness' | 'ports'>;
+  /** How the game shows it is ready, and what it may use. */
+  readonly definition: Pick<LaunchDefinition, 'readiness' | 'ports' | 'limits'>;
 }
 
 /**
