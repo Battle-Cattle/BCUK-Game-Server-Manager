@@ -163,6 +163,13 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     expect(await record()).toMatchObject({ op: { attemptId: ATTEMPT } });
   });
 
+  it('keeps a stop whose holder record cannot be used', async () => {
+    await holderRecord(START, { startId: STOP });
+    await left({ lifecycle: 'stopping', desired: 'stopped', run: await runOf(), op: operation({ kind: 'stop', attemptId: STOP }) });
+    await settle({ ...ended(), bootedAt: 0 });
+    expect(await record()).toMatchObject({ lifecycle: 'stopping', op: { attemptId: STOP } });
+  });
+
   it('answers busy when the audit file of an earlier start cannot be read', async () => {
     await holderRecord(START, { runId: RUN, exit: EXIT });
     await left({ lifecycle: 'starting', desired: 'running', op: operation() });

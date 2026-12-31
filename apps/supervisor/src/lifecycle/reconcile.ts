@@ -189,6 +189,16 @@ function endedChange(found: Found): Change | undefined {
 }
 
 /**
+ * Whether it cannot be told what a stop still owes: whether it missed its deadline is in the holder's
+ * record, so a stop with a record that cannot be used stays as it is.
+ * @param found - The record and what is seen.
+ * @returns True when the record must be kept.
+ */
+function stopUntold(found: Found): boolean {
+  return found.record.op?.kind === 'stop' && found.evidence.holder === 'unusable';
+}
+
+/**
  * Settles one server's record. Nothing is started and nothing is signalled. The caller holds its lock.
  * @param deps - What reconciliation works with.
  * @param serverId - The server.
@@ -200,7 +210,7 @@ async function reconcile(deps: ReconcileDeps, serverId: string): Promise<void> {
   const found: Found = { record, evidence, rebooted: await beforeThisBoot(deps, record, evidence.holder) };
   auditStart(deps, found);
   // A live unit, or one with processes left, is adopted or marked by #225 and #226.
-  if (!nothingLeft(evidence)) return;
+  if (!nothingLeft(evidence) || stopUntold(found)) return;
   auditTimeout(deps, record, evidence);
   const change = endedChange(found);
   if (change === undefined) return;
