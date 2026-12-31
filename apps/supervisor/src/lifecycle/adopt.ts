@@ -214,7 +214,11 @@ async function adoptLive(deps: AdoptDeps, record: StateRecord, live: Live): Prom
   const { unit, holder } = live;
   // A unit that is coming or going is not one to verify, unless its stop missed the deadline.
   if (unit.activeState !== 'active' && !stopOverdue(record)) return;
-  if (typeof holder !== 'string' && holder.exit !== undefined) return;
+  if (typeof holder !== 'string' && holder.exit !== undefined) {
+    // The game is gone, but a unit systemd gave up on still has processes in it.
+    if (unit.activeState === 'failed') await markStale(deps, record, LEFT_OVER);
+    return;
+  }
   if (typeof holder !== 'string' && holder.unrecordable === true) {
     await markStale(deps, record, 'the running game cannot be identified');
     return;

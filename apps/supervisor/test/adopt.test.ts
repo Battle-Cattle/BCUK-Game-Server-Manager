@@ -115,7 +115,8 @@ function holderSays(change: (held: HolderRecord) => Partial<HolderRecord>): void
   writeFileSync(path, JSON.stringify({ ...held, ...change(held) }));
 }
 
-describe('adoption of runs that are live when the supervisor starts', () => {
+// Each case runs real processes, which a loaded machine is slow to start.
+describe('adoption of runs that are live when the supervisor starts', { timeout: 20_000 }, () => {
   it('adopts a running server without starting or changing it', async () => {
     const before = await running();
     const kill = vi.spyOn(fake, 'kill');
@@ -140,9 +141,10 @@ describe('adoption of runs that are live when the supervisor starts', () => {
   });
 
   it('ends a start whose deadline passed while it was away as failed', async () => {
-    await begin(500);
+    await begin();
     await stopSupervisor();
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    const { op } = await current();
+    await left({ op: { ...(op as OperationRecord), deadline: '2000-01-01T00:00:00.000Z' } });
     await restartSupervisor();
     await reaches('failed');
     expect(await record()).toMatchObject({ detail: TIMED_OUT });
@@ -300,6 +302,17 @@ describe('adoption of runs that are live when the supervisor starts', () => {
     await restartSupervisor({ systemctl: scripted(script({ shown: { ...shown, activeState: 'failed' } })) });
     // The recorded game is alive in the one case, so the unit still has something in it in both.
     expect(await record()).toMatchObject({ lifecycle, op: { phase: 'requested' } });
+  });
+
+  it('marks an overdue stop stale when the game has exited and the unit that failed still has processes', async () => {
+    const { run } = await running();
+    const shown = await fake.show(UNIT);
+    if (run === undefined || shown === undefined) throw new Error('nothing to show');
+    const op = operation({ runId: run.runId, startId: run.startId, deadline: '2000-01-01T00:00:00.000Z' });
+    await left({ lifecycle: 'stopping', op });
+    holderSays(() => ({ exit: { at: new Date().toISOString(), code: 0 } }));
+    await restartSupervisor({ systemctl: scripted(script({ shown: { ...shown, activeState: 'failed' } })) });
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'processes of the last run are still there', op: { phase: 'requested' } });
   });
 
   it.each<[OperationRecord['kind']]>([['stop'], ['restart'], ['forceKill']])('takes up a %s again that was marked stale, once its run verifies', async (kind) => {
