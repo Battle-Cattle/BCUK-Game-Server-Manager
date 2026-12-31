@@ -263,10 +263,14 @@ describe('reconciliation of servers that ended while the supervisor was away', (
   it('settles a game that died while no supervisor watched it, before a later request for it', async () => {
     // The game ends when told to, which is only once nothing watches it.
     const release = join(mkdtempSync(join(tmpdir(), 'gsm-release-')), 'exit');
-    await register({ arguments: ['-e', `setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(release)})) process.exit(3); }, 20)`] });
+    await register({ arguments: ['-e', "setInterval(() => { if (require('node:fs').existsSync(process.argv[1])) process.exit(3); }, 20)", release] });
     const away = new AbortController();
-    await start(depsOf({ signal: away.signal, watchMs: 100 }));
+    const watched = createKeyedLock();
+    const answered = await start(depsOf({ signal: away.signal, watchMs: 100, serverLock: watched }));
+    expect(answered).toMatchObject({ state: 'starting' });
     away.abort();
+    // A look already queued for the server finishes before the game is told to end.
+    await watched('alpha', () => Promise.resolve());
     writeFileSync(release, '');
     await vi.waitFor(async () => { expect((await fake.show(UNIT))?.activeState).not.toBe('active'); }, { timeout: 5000 });
     const serverLock = createKeyedLock();
