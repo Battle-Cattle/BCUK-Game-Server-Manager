@@ -162,12 +162,21 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     await stopSupervisor();
     const startId = (await current()).op?.startId ?? '';
     const shown = script({ shown: unit({ activeState: 'activating', subState: 'start' }) });
-    await restartSupervisor({ systemctl: scripted(shown) });
+    const systemctl = scripted(shown);
+    const looks = vi.spyOn(systemctl, 'show');
+    await reconcileAll(depsOf({ systemctl, watchMs: 20 }), ['alpha']);
     // The game ends, leaving nothing, and its holder records why.
     await fake.kill(UNIT);
     await holderRecord(startId, { exit: { ...EXIT, code: 8 } });
     shown.shown = unit();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    looks.mockClear();
+    // The watch has seen the exit once it stops looking.
+    await vi.waitFor(async () => {
+      expect(looks).toHaveBeenCalled();
+      const seen = looks.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(looks).toHaveBeenCalledTimes(seen);
+    }, { timeout: 10_000 });
     expect(await record()).toMatchObject({ lifecycle: 'starting', op: { kind: 'start', startId }, run: { startId } });
   });
 
