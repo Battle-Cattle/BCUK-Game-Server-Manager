@@ -277,16 +277,62 @@ describe('adoption of runs that are live when the supervisor starts', () => {
     expect(await current()).toEqual(before);
   });
 
-  it.each<[string, Partial<StateRecord>, StateRecord['lifecycle']]>([
-    ['as stale', { lifecycle: 'running' }, 'stale'],
-    ['stopping, when its stop is past the deadline', { lifecycle: 'stopping', op: operation({ deadline: '2000-01-01T00:00:00.000Z' }) }, 'stopping'],
-  ])('records an ended unit with its game left %s', async (_, change, lifecycle) => {
+  it('records an ended unit with its game left as stale', async () => {
     const { run } = await running();
     const own = identifyOwnProcess(process.pid);
     if (own === undefined || run === undefined) throw new Error('nothing to record');
     const { pid, startTicks, executable } = own;
-    await left({ ...change, run: { ...run, game: { pid, startTicks, executable } } });
+    await left({ run: { ...run, game: { pid, startTicks, executable } } });
     await restartSupervisor(shows({}));
-    expect(await record()).toMatchObject({ lifecycle });
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'processes of the last run are still there' });
+  });
+
+  it.each<[string, boolean, StateRecord['lifecycle']]>([
+    ['verifies', false, 'stopping'],
+    ['does not verify', true, 'stale'],
+  ])('checks an overdue stop on a unit systemd gave up on, whose run %s', async (_, changed, lifecycle) => {
+    const { run } = await running();
+    const shown = await fake.show(UNIT);
+    if (run === undefined || shown === undefined) throw new Error('nothing to show');
+    const game = changed ? { ...run.game, startTicks: '1' } : run.game;
+    const op = operation({ runId: run.runId, startId: run.startId, deadline: '2000-01-01T00:00:00.000Z' });
+    await left({ lifecycle: 'stopping', op, run: { ...run, game } });
+    await restartSupervisor({ systemctl: scripted(script({ shown: { ...shown, activeState: 'failed' } })) });
+    // The recorded game is alive in the one case, so the unit still has something in it in both.
+    expect(await record()).toMatchObject({ lifecycle, op: { phase: 'requested' } });
+  });
+
+  it.each<[OperationRecord['kind']]>([['stop'], ['restart'], ['forceKill']])('takes up a %s again that was marked stale, once its run verifies', async (kind) => {
+    const { run } = await running();
+    const op = operation({ kind, runId: run?.runId, startId: run?.startId });
+    await left({ lifecycle: 'stale', op });
+    const kill = vi.spyOn(fake, 'kill');
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stopping', op });
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it('keeps a start that missed its deadline failed through a stale mark', async () => {
+    const { run } = await running();
+    await left({ lifecycle: 'stale', run: { ...(run as NonNullable<typeof run>), readyBy: '2000-01-01T00:00:00.000Z' } });
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'failed', detail: TIMED_OUT });
+  });
+
+  it('keeps the operation of a stale start whose run it binds but cannot verify', async () => {
+    await begin();
+    await stopSupervisor();
+    const { op } = await current();
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'stale', desired: 'running', op: op });
+    holderSays(({ game }) => ({ game: { ...(game as NonNullable<HolderRecord['game']>), startTicks: '1' } }));
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stale', op: { attemptId: op?.attemptId }, run: {} });
+  });
+
+  it('keeps the note of a restart when it lifts a stale mark', async () => {
+    const { run } = await running();
+    await left({ lifecycle: 'stale', detail: 'the run could not be verified', run: { ...(run as NonNullable<typeof run>), runId: 'a'.repeat(32) } });
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'running', detail: 'the server was restarted while the supervisor was away' });
   });
 });

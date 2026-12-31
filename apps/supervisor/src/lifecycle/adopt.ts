@@ -11,6 +11,9 @@ export interface AdoptDeps extends ReadyDeps {
   readonly policy: Policy;
 }
 
+/** Why a run differs from the one recorded, when the unit was restarted with no operation of the manager's. */
+const RESTARTED = 'the server was restarted while the supervisor was away';
+
 /** A record whose unit is not over, and what is seen of it. */
 interface Found {
   readonly record: StateRecord;
@@ -79,10 +82,12 @@ async function bindStart(deps: AdoptDeps, record: StateRecord, live: Live): Prom
     await save(deps.store, record, change);
     return undefined;
   }
-  const { lifecycle, desired, detail } = record;
-  const run = change.run as RunRecord;
-  await save(deps.store, record, { lifecycle, desired, run, ...(detail === undefined ? {} : { detail }) });
-  return { ...record, run };
+  const bound = { ...record, run: change.run as RunRecord };
+  const { lifecycle, desired, detail = '' } = bound;
+  // A start that timed out is over. One marked `stale` is still under way, and keeps its operation.
+  const op = lifecycle === 'stale' ? bound.op : undefined;
+  await save(deps.store, record, { lifecycle, desired, detail, run: bound.run, ...(op === undefined ? {} : { op }) });
+  return bound;
 }
 
 /**
@@ -116,7 +121,43 @@ function restarted(record: StateRecord, live: Live): StateRecord {
   if (holder.runId !== unit.invocationId || holder.runId === run.runId) return record;
   const { pid, startTicks, executable } = holder.game;
   const next: RunRecord = { ...run, runId: unit.invocationId, holder: holder.holder, game: { pid, startTicks, executable } };
-  return { ...record, run: next, detail: 'the server was restarted while the supervisor was away' };
+  // The deadline was the earlier run's.
+  delete next.readyBy;
+  return { ...record, run: next, detail: RESTARTED };
+}
+
+/**
+ * Whether the holder saw the game ready in time. A run with no deadline only has to have been seen ready.
+ * @param run - The run.
+ * @param holder - What the holder recorded.
+ * @returns True when it did.
+ */
+function wasReady(run: RunRecord, holder: Evidence['holder']): boolean {
+  if (run.readyBy !== undefined) return readyInTime(run.readyBy, holder);
+  return typeof holder !== 'string' && holder.readyAt !== undefined;
+}
+
+/**
+ * Lifts the `stale` mark, or `unknown`, from a server whose run is now verified. A stop, restart or forced
+ * termination goes on as `stopping` with its operation as it was, and a start is watched on. With no operation,
+ * a game not ready by its deadline is still a start that failed.
+ * @param deps - What adopting works with.
+ * @param record - The record, its run just verified.
+ * @param live - The unit and the holder's record.
+ */
+async function restore(deps: AdoptDeps, record: StateRecord, live: Live): Promise<void> {
+  const { run, desired, op } = record;
+  if (run === undefined) return;
+  // What `stale` said no longer holds; the note of a restart does.
+  const note = record.detail === RESTARTED ? { detail: RESTARTED } : {};
+  if (op !== undefined) {
+    const lifecycle = op.kind === 'start' ? ('starting' as const) : ('stopping' as const);
+    await save(deps.store, record, { lifecycle, desired, run, op, ...note });
+    if (op.kind === 'start') resume(deps, { ...record, lifecycle }, live.argv);
+    return;
+  }
+  const found = wasReady(run, live.holder) ? { lifecycle: 'running' as const, ...note } : { lifecycle: 'failed' as const, detail: TIMED_OUT };
+  await save(deps.store, record, { ...found, desired, run });
 }
 
 /**
@@ -127,29 +168,19 @@ function restarted(record: StateRecord, live: Live): StateRecord {
  * @param live - The unit and the holder's record.
  */
 async function settle(deps: AdoptDeps, record: StateRecord, live: Live): Promise<void> {
-  const { run, lifecycle, desired, detail, op } = record;
-  if (run === undefined) return;
+  const { run, lifecycle, detail } = record;
   const { holder, argv } = live;
-  if (lifecycle === 'failed' && detail === TIMED_OUT && readyInTime(run.readyBy, holder)) {
+  if (lifecycle === 'failed' && detail === TIMED_OUT && readyInTime(run?.readyBy, holder)) {
     const { change } = await checkReady(deps, record, holder, argv);
     if (change !== undefined) await save(deps.store, record, change);
     return;
   }
-  if (lifecycle === 'running' || lifecycle === 'failed') return;
-  if (op !== undefined) {
-    const starting = { ...record, lifecycle: 'starting' as const };
-    await save(deps.store, record, { lifecycle: 'starting', desired, run, op });
-    resume(deps, starting, argv);
-    return;
-  }
-  const ready = typeof holder !== 'string' && holder.readyAt !== undefined;
-  const found = ready ? { lifecycle: 'running' as const } : { lifecycle: 'failed' as const, detail: 'the game was not seen to be ready' };
-  await save(deps.store, record, { ...found, desired, run });
+  if (lifecycle === 'stale' || lifecycle === 'unknown') await restore(deps, record, live);
 }
 
 /**
  * Verifies the run of a live unit (ADR 0002 section 5) and adopts it, or marks the server `stale`. A stop,
- * restart or forced termination in flight is left exactly as it is (#226).
+ * restart or forced termination in flight keeps its operation as it is (#226).
  * @param deps - What adopting works with.
  * @param record - The record, with its run.
  * @param live - The unit and the holder's record.
@@ -169,7 +200,7 @@ async function verify(deps: AdoptDeps, record: StateRecord, live: Live): Promise
     const { lifecycle, desired, detail = '' } = current;
     await save(deps.store, record, { lifecycle, desired, detail, run: found.run });
   }
-  if (record.op === undefined || record.op.kind === 'start') await settle(deps, current, live);
+  await settle(deps, current, live);
 }
 
 /**
@@ -212,10 +243,10 @@ export async function adopt(deps: AdoptDeps, found: Found): Promise<void> {
     resume(deps, record, argv);
     return;
   }
-  if (!ENDED.has(unit.activeState)) {
+  // A run still being stopped past its deadline may be on a unit systemd gave up on (ADR 0002 section 16, G3).
+  if (!ENDED.has(unit.activeState) || (unit.activeState === 'failed' && stopOverdue(record))) {
     await adoptLive(deps, record, { unit, holder, argv });
     return;
   }
-  // A run still being stopped past its deadline is reported as that (ADR 0002 section 16, G3).
-  if (record.lifecycle !== 'stopping' || !stopOverdue(record)) await markStale(deps, record, LEFT_OVER);
+  await markStale(deps, record, LEFT_OVER);
 }
