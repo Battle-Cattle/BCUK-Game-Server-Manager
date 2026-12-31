@@ -96,6 +96,11 @@ describe('start', () => {
     let written = false;
     const deps = depsOf({ systemctl: scripted(shown), watchMs: 150, audit: { ...audit, started: (line) => written && audit.started(line) } });
     await start(deps);
+    // Also past its deadline: the watch goes on until the line can be written.
+    const held = await store.read('alpha');
+    if (held?.op === undefined) throw new Error('no start on record');
+    const op = { ...held.op, deadline: new Date(Date.now() - 60_000).toISOString() };
+    await store.setProcessState('alpha', held.registrationId, { lifecycle: 'starting', desired: held.desired, op });
     await sleep(200);
     expect(await record()).toMatchObject({ lifecycle: 'starting', op: { kind: 'start' } });
     written = true;

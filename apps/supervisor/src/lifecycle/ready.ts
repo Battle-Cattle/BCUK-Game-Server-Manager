@@ -151,7 +151,8 @@ function overdue(record: StateRecord, holder: Evidence['holder']): Verdict {
  */
 function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome, late: boolean): Verdict {
   const settled = endedStart(record, evidence, outcome);
-  if (settled.done && mayEndStart(deps, record, outcome)) return settled;
+  // A settlement held back for the start's audit line is waited for, however late: nothing else would make it.
+  if (settled.done) return mayEndStart(deps, record, outcome) ? settled : WAIT;
   // While something of it is left, its going can still settle the start.
   // Nor is a record that cannot be used given up on: it may be read at the next look.
   return { done: late && !evidence.processes && evidence.holder !== 'unusable' };
