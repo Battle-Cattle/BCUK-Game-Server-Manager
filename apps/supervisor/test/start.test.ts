@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Registration } from '@gsm/contract';
 import type { HolderRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { startHandlers } from '../src/lifecycle/start.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { DefinitionStore } from '../src/store/definitions.ts';
 import type { SystemctlClient, UnitShow } from '../src/systemd/client.ts';
-import { uid, UNIT, REGISTRATION, OTHER, RUN, actor, RUNNING_GAME, log, dir, store, fake, install, depsOf, start, state, record, startFile, runs, audited, unit, active, scripted, script, holderRecord, goneGame, EXIT, refused, register, setUp, tearDown } from './lifecycle-fixture.ts';
+import { audit, uid, UNIT, REGISTRATION, OTHER, RUN, actor, RUNNING_GAME, log, dir, store, fake, install, depsOf, start, state, record, startFile, runs, audited, unit, active, scripted, script, holderRecord, goneGame, EXIT, refused, register, setUp, tearDown } from './lifecycle-fixture.ts';
 
 beforeEach(setUp);
 afterEach(tearDown);
@@ -85,6 +86,22 @@ describe('start', () => {
     await holderRecord((await store.read('alpha'))?.op?.startId ?? '', { exit: EXIT });
     await start(deps);
     expect(shown.starts).toBe(2);
+  });
+
+  it('keeps an ended start on record until its audit line is in the file', async () => {
+    const shown = script({ outcome: 'unknown' });
+    shown.onStart = () => {
+      shown.shown = unit({ activeState: 'failed', lastStartedAt: new Date(Date.now() + 2000).toISOString() });
+    };
+    let written = false;
+    const deps = depsOf({ systemctl: scripted(shown), watchMs: 150, audit: { ...audit, started: (line) => written && audit.started(line) } });
+    await start(deps);
+    await sleep(200);
+    expect(await record()).toMatchObject({ lifecycle: 'starting', op: { kind: 'start' } });
+    written = true;
+    await vi.waitFor(async () => { expect(await record()).toMatchObject({ lifecycle: 'failed' }); });
+    expect(await record()).not.toHaveProperty('op');
+    expect(audited()).toHaveLength(1);
   });
 
   it('keeps the operation while the unit or its state cannot be read', async () => {

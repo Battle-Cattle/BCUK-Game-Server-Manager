@@ -3,11 +3,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { HolderRecord, StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { verifyRun, type IdentitySources, type Verification } from '../identity/verify.ts';
+import type { AuditSink } from '../ipc/audit.ts';
 import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome } from '../systemd/client.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
+import { mayEndStart } from './start-audit.ts';
 import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
 
 /** How often a start that is not yet ready is looked at. */
@@ -21,6 +23,7 @@ export interface ReadyDeps extends EvidenceDeps {
   readonly store: DefinitionStore;
   readonly serverLock: KeyedLock;
   readonly sources: IdentitySources;
+  readonly audit: AuditSink;
   readonly log: Logger;
   readonly signal?: AbortSignal;
   /** Only tests shorten these. */
@@ -138,6 +141,23 @@ function overdue(record: StateRecord, holder: Evidence['holder']): Verdict {
 }
 
 /**
+ * What a look settles for a unit that has ended.
+ * @param deps - What watching works with.
+ * @param record - The record, still on this start.
+ * @param evidence - What can be seen.
+ * @param outcome - What `systemctl start` answered.
+ * @param late - Whether the start is past its deadline.
+ * @returns The verdict.
+ */
+function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome, late: boolean): Verdict {
+  const settled = endedStart(record, evidence, outcome);
+  if (settled.done && mayEndStart(deps, record, outcome)) return settled;
+  // While something of it is left, its going can still settle the start.
+  // Nor is a record that cannot be used given up on: it may be read at the next look.
+  return { done: late && !evidence.processes && evidence.holder !== 'unusable' };
+}
+
+/**
  * What a look at a start settles.
  * @param deps - What watching works with.
  * @param record - The record, still on this start.
@@ -152,12 +172,7 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   // What cannot be settled by the deadline, with no live unit to time out, is left to reconciliation (#25).
   // A unit that cannot be read says nothing: looked at again, however late.
   if (unit === undefined) return WAIT;
-  if (ENDED.has(unit.activeState)) {
-    const settled = endedStart(record, evidence, outcome);
-    // While something of it is left, its going can still settle the start.
-    // Nor is a record that cannot be used given up on: it may be read at the next look.
-    return settled.done ? settled : { done: late && !evidence.processes && evidence.holder !== 'unusable' };
-  }
+  if (ENDED.has(unit.activeState)) return afterEnd(deps, record, evidence, outcome, late);
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
   return !late || found.done || found.change !== undefined ? found : overdue(record, evidence.holder);
