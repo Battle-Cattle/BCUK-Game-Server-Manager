@@ -162,21 +162,21 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     await stopSupervisor();
     const startId = (await current()).op?.startId ?? '';
     const shown = script({ shown: unit({ activeState: 'activating', subState: 'start' }) });
-    const systemctl = scripted(shown);
-    const looks = vi.spyOn(systemctl, 'show');
-    await reconcileAll(depsOf({ systemctl, watchMs: 20 }), ['alpha']);
-    // The game ends, leaving nothing, and its holder records why.
-    await fake.kill(UNIT);
+    const deps = depsOf({ systemctl: scripted(shown) });
+    // What each turn under the server's lock gave: a look that ends the watch gives true.
+    const turns: unknown[] = [];
+    const serverLock = async <T>(serverId: string, turn: () => Promise<T>): Promise<T> => {
+      const result = await deps.serverLock(serverId, turn);
+      turns.push(result);
+      return result;
+    };
+    await reconcileAll({ ...deps, serverLock }, ['alpha']);
     await holderRecord(startId, { exit: { ...EXIT, code: 8 } });
+    // The game ends, leaving nothing, and its holder has recorded why.
+    await fake.kill(UNIT);
+    turns.length = 0;
     shown.shown = unit();
-    looks.mockClear();
-    // The watch has seen the exit once it stops looking.
-    await vi.waitFor(async () => {
-      expect(looks).toHaveBeenCalled();
-      const seen = looks.mock.calls.length;
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(looks).toHaveBeenCalledTimes(seen);
-    }, { timeout: 10_000 });
+    await vi.waitFor(() => { expect(turns).toContain(true); }, { timeout: 10_000 });
     expect(await record()).toMatchObject({ lifecycle: 'starting', op: { kind: 'start', startId }, run: { startId } });
   });
 
