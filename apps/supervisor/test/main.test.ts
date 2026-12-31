@@ -110,6 +110,15 @@ describe('supervisor startup', () => {
     expect((await send('health', {})).json).toMatchObject({ servers: 1 });
     stop.abort();
     expect(await running).toBe(0);
+    // Records that cannot be listed do not keep the socket down.
+    rmSync(join(dir, 'servers'), { recursive: true });
+    writeFileSync(join(dir, 'servers'), '');
+    const again = new AbortController();
+    const unlisted = run(env, again.signal, uid);
+    await vi.waitFor(() => { expect(existsSync(env.GSM_SOCKET_PATH)).toBe(true); });
+    again.abort();
+    expect(await unlisted).toBe(0);
+    rmSync(join(dir, 'servers'));
     expect(await run({ ...env, GSM_LOG_LEVEL: 'loud' }, stop.signal)).toBe(78);
     expect(await run({}, stop.signal)).toBe(78);
     writeFileSync(env.GSM_SOCKET_PATH, 'not a socket');

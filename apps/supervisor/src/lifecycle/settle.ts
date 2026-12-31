@@ -14,6 +14,9 @@ export interface Attempt {
   readonly serverId: string;
   readonly registrationId: string;
   readonly startId: string;
+  /** Names the start's audit line, with when it was asked for. */
+  readonly attemptId: string;
+  readonly requestedAt: string;
   /** The command line the holder must have run. */
   readonly argv: readonly string[];
 }

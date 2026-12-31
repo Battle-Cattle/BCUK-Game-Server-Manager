@@ -62,6 +62,10 @@ export interface StartRecord {
   readonly outcome: 'success' | 'failure' | 'denied';
   /** What `systemctl start` answered; absent when it was not asked. */
   readonly handoff?: 'done' | 'failed' | 'unknown';
+  /** The start's own name for its line, which reconciliation may write in its place. */
+  readonly attempt?: { readonly id: string; readonly requestedAt: string };
+  /** The line may be there already: it is looked for first. */
+  readonly once?: true;
 }
 
 /** A graceful stop or restart that was asked for, or a stop that ran past its deadline. */
@@ -155,14 +159,15 @@ export interface AuditSink {
    * Writes one audit line for a start. A failed write is logged and remembered, never thrown: a start
    * that systemd was asked for stands.
    * @param record - The start.
+   * @returns False when the line is not in the file.
    */
-  started(record: StartRecord): void;
+  started(record: StartRecord): boolean;
   /**
    * Writes one audit line for a graceful stop or restart. A failed write is logged and remembered,
    * never thrown: a stop that the holder was sent stands. The line of a missed deadline is kept to be
    * written later.
    * @param record - The stop.
-   * @returns False when a missed deadline's line could neither be written nor kept.
+   * @returns False when the line is not in the file and, for a missed deadline, not kept either.
    */
   stopped(record: StopRecord): boolean;
   /**
@@ -242,12 +247,29 @@ export function changeEvent(record: ChangeRecord): ActivityEvent {
 }
 
 /**
+ * The audit event of a start.
+ * @param record - The start.
+ * @returns The event, named for its attempt when it has one, so that writing it again adds nothing.
+ */
+function startLine(record: StartRecord): ActivityEvent {
+  const { event, role } = requested(record);
+  const { outcome, applyUpdate, handoff, attempt } = record;
+  const details = { reason: 'user', applyUpdate, ...(handoff === undefined ? {} : { handoff }), ...role };
+  const named = { id: attempt?.id ?? randomUUID(), occurredAt: attempt?.requestedAt ?? new Date().toISOString() };
+  return { ...named, source: 'supervisor', ...event, type: 'server.start', outcome, details };
+}
+
+/**
  * Appends events to the audit directory and remembers whether the last append failed.
  * @param auditDir - The audit directory.
  * @param log - The logger.
  * @returns `write`, which answers false when the line was not written, and `failed`.
  */
-function writerFor(auditDir: string, log: Logger): { readonly write: (event: ActivityEvent, context?: object) => boolean; readonly failed: () => boolean } {
+function writerFor(auditDir: string, log: Logger): {
+  readonly write: (event: ActivityEvent, context?: object) => boolean;
+  readonly find: (event: ActivityEvent) => boolean;
+  readonly failed: () => boolean;
+} {
   let failed = false;
   return {
     write: (event, context = { type: event.type, serverId: event.serverId }) => {
@@ -260,24 +282,34 @@ function writerFor(auditDir: string, log: Logger): { readonly write: (event: Act
       }
       return !failed;
     },
+    // A file that cannot be read back is as much a failing spool as one that cannot be written.
+    find: (event) => {
+      try {
+        const found = confirmAuditLine(auditDir, event);
+        if (found) failed = false;
+        return found;
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    },
     failed: () => failed,
   };
 }
 
 /**
  * The ways a line comes to be known to be in the file, each told to the lines of missed deadlines.
- * @param auditDir - The audit directory.
- * @param write - The raw append.
+ * @param writer - The raw append and the look for a line.
  * @param timeouts - The lines of missed deadlines.
  * @returns `put`, which appends a line and, when it gets through, tries the held ones, and `confirm`.
  */
-function followed(auditDir: string, write: (event: ActivityEvent, context?: object) => boolean, timeouts: ReturnType<typeof timeoutLines>): {
+function followed(writer: Pick<ReturnType<typeof writerFor>, 'write' | 'find'>, timeouts: ReturnType<typeof timeoutLines>): {
   readonly put: (event: ActivityEvent, context?: object) => boolean;
   readonly confirm: (event: ActivityEvent) => boolean;
 } {
   return {
     put: (event, context) => {
-      const written = write(event, context);
+      const written = writer.write(event, context);
       if (written) {
         timeouts.seen(event);
         timeouts.flush();
@@ -285,7 +317,7 @@ function followed(auditDir: string, write: (event: ActivityEvent, context?: obje
       return written;
     },
     confirm: (event) => {
-      const found = confirmAuditLine(auditDir, event);
+      const found = writer.find(event);
       if (found) timeouts.seen(event);
       return found;
     },
@@ -301,9 +333,9 @@ function followed(auditDir: string, write: (event: ActivityEvent, context?: obje
  */
 export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore): AuditSink {
   const owing = new Set<string>();
-  const { write, failed } = writerFor(auditDir, log);
+  const { write, find, failed } = writerFor(auditDir, log);
   const timeouts = timeoutLines({ auditDir, log, owed, owing, write: (event) => write(event) });
-  const { put, confirm } = followed(auditDir, write, timeouts);
+  const { put, confirm } = followed({ write, find }, timeouts);
   const append = (event: Omit<ActivityEvent, 'id' | 'occurredAt' | 'source'>, context: object): void => {
     put({ id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event }, context);
   };
@@ -328,11 +360,9 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       );
     },
     started: (record) => {
-      const { event, role } = requested(record);
-      append(
-        { ...event, type: 'server.start', outcome: record.outcome, details: { reason: 'user', applyUpdate: record.applyUpdate, ...(record.handoff === undefined ? {} : { handoff: record.handoff }), ...role } },
-        { type: 'server.start', serverId: record.serverId },
-      );
+      const line = startLine(record);
+      if (record.once === true && confirm(line)) return true;
+      return put(line, { type: 'server.start', serverId: record.serverId });
     },
     stopped: (record) => {
       const { event, role } = requested(record);
@@ -348,8 +378,7 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
       // A missed deadline is found by a watcher, so no caller will ask again.
       if (timedOut !== undefined) return timeouts.add(line);
-      put(line);
-      return true;
+      return put(line);
     },
     forceKilled: (record) => {
       const { event, role } = requested(record);

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
 import type { Policy } from '@gsm/contract/launch';
-import { Secret, type Logger } from '@gsm/contract/runtime';
+import { Secret, spoolFileName, type Logger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyDirectories } from '../src/directories/identity.ts';
 import { createAuditSink, type AuditSink } from '../src/ipc/audit.ts';
@@ -319,7 +319,7 @@ describe('a line that cannot be written', () => {
   it('keeps a missed stop deadline, and writes it later, once', async () => {
     breakAudit();
     audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
-    expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' })).toBe(true);
+    expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' })).toBe(false);
     mend();
     await restart();
     await restart();
@@ -564,5 +564,19 @@ describe('a line that cannot be written', () => {
     await restart();
     expect(audit.failing()).toBe(true);
     expect(owedFiles()).toHaveLength(1);
+  });
+});
+
+describe('a line that cannot be read back', () => {
+  it('shows in health until the file is read again', () => {
+    const line = { id: registrationId, occurredAt: new Date().toISOString(), source: 'supervisor', type: 'server.start', actor: { type: 'user', id: 'u1' }, outcome: 'success' } as const;
+    const file = join(dir, 'audit', spoolFileName(line.occurredAt));
+    mkdirSync(file, { recursive: true });
+    expect(() => audit.confirm(line)).toThrow();
+    expect(audit.failing()).toBe(true);
+    rmSync(file, { recursive: true });
+    expect(audit.write(line)).toBe(true);
+    expect(audit.confirm(line)).toBe(true);
+    expect(audit.failing()).toBe(false);
   });
 });

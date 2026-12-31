@@ -17,6 +17,7 @@ import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import { watchReadiness } from './ready.ts';
 import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
+import { keepStartLine, owedStartKey } from './start-audit.ts';
 import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
 import { auditTimeout } from './stop-audit.ts';
 
@@ -215,31 +216,36 @@ async function abandon(deps: StartDeps, before: StateRecord, startId: string): P
  * @param request - The request.
  * @param replaces - See {@link requireIdleUnit}.
  * @returns The attempt.
- * @throws {RefusedError} `unknown-server`, `conflict` while anything of the server may run, or `refused`
- * for a definition, directory or runtime that must not be started.
+ * @throws {RefusedError} `unknown-server`, `conflict` while anything of the server may run, `busy` while the
+ * audit line of the last start cannot be written, or `refused` for a definition, directory or runtime that
+ * must not be started.
  */
 export async function prepare(deps: StartDeps, request: StartBody, replaces?: string): Promise<Attempt> {
   const { serverId, actor } = request;
   const record = await recordOf(deps, serverId);
   await requireIdleUnit(deps, record, replaces);
+  // An earlier start still on record launched; the new one must not take its line with it.
+  if (!keepStartLine(deps, record)) throw new RefusedError('busy');
   const loaded = await deps.store.loadForStart(serverId);
   if (!loaded.ok) throw new RefusedError('refused');
   await requireDirectories(deps, record);
   const argv = await managedCommand(deps, loaded.registration);
   const startId = randomUUID();
+  const attemptId = randomUUID();
   const now = Date.now();
+  const requestedAt = new Date(now).toISOString();
   await writeIntent(deps, record, {
     kind: 'start',
-    attemptId: randomUUID(),
+    attemptId,
     startId,
     actor,
-    requestedAt: new Date(now).toISOString(),
+    requestedAt,
     deadline: new Date(now + loaded.registration.definition.readiness.timeoutMs).toISOString(),
     phase: 'requested',
     prevDesired: record.desired,
     applyUpdate: false,
   });
-  return { serverId, registrationId: record.registrationId, startId, argv };
+  return { serverId, registrationId: record.registrationId, startId, attemptId, requestedAt, argv };
 }
 
 /**
@@ -333,7 +339,10 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
  */
 export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt, handed?: (outcome: SystemctlOutcome) => void): Promise<ServerStateReport> {
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
-  deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
+  const named = { id: attempt.attemptId, requestedAt: attempt.requestedAt };
+  const written = deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome, attempt: named });
+  // A later request may have found it missing and left it owed.
+  if (written) deps.audit.paid(owedStartKey(attempt.attemptId));
   handed?.(outcome);
   try {
     return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));

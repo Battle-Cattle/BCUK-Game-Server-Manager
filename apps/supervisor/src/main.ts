@@ -13,6 +13,7 @@ import { eventNumbers, type EventNumbers } from './lifecycle/epoch.ts';
 import { forceKillHandlers } from './lifecycle/force-kill.ts';
 import { eventHandlers } from './lifecycle/events.ts';
 import { listRegistrations, stateHandlers, type StateDeps, isRegistered } from './lifecycle/handlers.ts';
+import { reconcileAll } from './lifecycle/reconcile.ts';
 import { startHandlers } from './lifecycle/start.ts';
 import { stopHandlers } from './lifecycle/stop.ts';
 import { createToolRegistry } from './jobs/registry.ts';
@@ -86,6 +87,14 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const systemctl = createSystemctlClient({ timeoutMs: SYSTEMCTL_MS });
     const lifecycle = { store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal };
     const numbers = await eventNumbers(config.stateDir, log);
+    // A directory that cannot be listed leaves the records unsettled, and the socket up to report it.
+    const serverIds = await store.list().then(
+      ({ records }) => records.map((record) => record.serverId),
+      (error: unknown) => {
+        log.error({ err: error }, 'the records of the servers cannot be listed, so none is settled');
+        return [];
+      },
+    );
     const ipc = await startIpcServer({
       socketPath: config.socketPath,
       socketGroup: config.socketGroup,
@@ -105,8 +114,9 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
       secret: config.ipcSecret,
       log,
     });
-    // Once the socket is ours, so that a second supervisor writes nothing. A request for a server waits its turn.
-    await changes.recoverAll(serverLock);
+    // Once the socket is ours, so that a second supervisor writes nothing. Each takes its servers' locks
+    // before anything else can run, so a request for a server waits its turn.
+    await Promise.all([changes.recoverAll(serverLock), reconcileAll(lifecycle, serverIds)]);
     log.info({ stateDir: config.stateDir, socketPath: config.socketPath }, 'listening on the local socket');
     await stopped(signal);
     await ipc.close();

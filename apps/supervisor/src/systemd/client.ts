@@ -14,6 +14,8 @@ export interface UnitShow {
   readonly invocationId: string;
   /** The unit's cgroup path; empty while it has none. */
   readonly controlGroup: string;
+  /** When the unit last began to start (UTC); absent when it has not, or that cannot be read. */
+  readonly lastStartedAt?: string;
 }
 
 /**
@@ -55,6 +57,22 @@ const PROPERTIES = {
   controlGroup: ['ControlGroup', /^(?:\/.{0,4000})?$/u],
 } as const;
 
+/** When the unit last left `inactive`, which `systemctl` prints as `Thu 2026-12-31 03:00:00 UTC`. */
+const STARTED_PROPERTY = 'InactiveExitTimestamp';
+const UTC_TIMESTAMP = /^[A-Za-z]{3} (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/u;
+
+/**
+ * Reads the time of a unit's last start. Nothing else of the answer depends on it.
+ * @param value - The property's value, or undefined when it was not printed.
+ * @returns The time, or undefined for a unit never started and for anything unreadable.
+ */
+function startedAt(value: string | undefined): string | undefined {
+  const match = UTC_TIMESTAMP.exec(value ?? '');
+  if (match === null) return undefined;
+  const at = new Date(`${String(match[1])}T${String(match[2])}Z`);
+  return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
+}
+
 /**
  * Whether a name is a server's unit, the only kind the supervisor may name (ADR 0002 section 5, rule 1).
  * @param unit - The name.
@@ -67,7 +85,7 @@ export function isServerUnit(unit: string): boolean {
 
 /**
  * Reads the answer of `systemctl show`. Anything but each property asked for, once, with a value that
- * makes sense, is not an answer.
+ * makes sense, is not an answer; only the time of the last start may be missing.
  * @param text - The standard output.
  * @returns What it says, or undefined.
  */
@@ -79,13 +97,15 @@ function parseShow(text: string): UnitShow | undefined {
     values.set(line.slice(0, at), line.slice(at + 1));
   }
   const wanted = Object.entries(PROPERTIES);
-  if (lines.length !== wanted.length) return undefined;
+  if (lines.length !== wanted.length + (values.has(STARTED_PROPERTY) ? 1 : 0)) return undefined;
   const fields: [string, string][] = [];
   for (const [field, [name, shape]] of wanted) {
     const value = values.get(name);
     if (value === undefined || !shape.test(value)) return undefined;
     fields.push([field, value]);
   }
+  const lastStartedAt = startedAt(values.get(STARTED_PROPERTY));
+  if (lastStartedAt !== undefined) fields.push(['lastStartedAt', lastStartedAt]);
   return Object.fromEntries(fields) as unknown as UnitShow;
 }
 
@@ -118,7 +138,7 @@ export function createSystemctlClient(options: SystemctlOptions = {}): Systemctl
 
   const run = (unit: string, args: readonly string[]): Promise<Ran> => {
     if (!isServerUnit(unit)) return Promise.resolve({ outcome: 'failed', output: '' });
-    const settings = { timeout, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, env: { LC_ALL: 'C' } } as const;
+    const settings = { timeout, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, env: { LC_ALL: 'C', TZ: 'UTC' } } as const;
     return new Promise((resolve) => {
       execFile(file, [...before, '--no-ask-password', ...args, '--', unit], settings, (error, output) => {
         if (error === null) resolve({ outcome: 'done', output });
@@ -129,7 +149,7 @@ export function createSystemctlClient(options: SystemctlOptions = {}): Systemctl
 
   return {
     show: async (unit) => {
-      const names = Object.values(PROPERTIES).map(([name]) => name);
+      const names = [...Object.values(PROPERTIES).map(([name]) => name), STARTED_PROPERTY];
       const { outcome, output } = await run(unit, ['show', `--property=${names.join(',')}`]);
       return outcome === 'done' ? parseShow(output) : undefined;
     },
