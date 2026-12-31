@@ -1,14 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
-import type { HolderRecord, OperationRecord, StateRecord } from '@gsm/contract/launch';
+import { loadPolicy, type HolderRecord, type OperationRecord, type StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { TIMED_OUT } from '../src/lifecycle/ready.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
-import { actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs } from './lifecycle-fixture.ts';
+import { actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs, policy, uid } from './lifecycle-fixture.ts';
 
 let gate: string;
 let away: AbortController;
@@ -138,6 +138,20 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     expect(await record()).not.toHaveProperty('op');
     expect(fake.launches(UNIT)).toBe(1);
     expect(audited()).toHaveLength(1);
+  });
+
+  it('settles a resumed start whose unit ran and ended before its holder wrote anything', async () => {
+    await begin();
+    await stopSupervisor();
+    const { op } = await current();
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'starting', desired: 'running', op: op });
+    rmSync(join(dir, 'game/runs/alpha', runs()[0] ?? ''));
+    const shown = script({ shown: unit({ activeState: 'activating', subState: 'start' }) });
+    await restartSupervisor({ systemctl: scripted(shown) });
+    shown.shown = unit({ lastStartedAt: new Date(Date.now() + 2000).toISOString() });
+    await reaches('failed');
+    expect(await record()).toMatchObject({ detail: 'the unit ended before the start was recorded' });
+    expect(await record()).not.toHaveProperty('op');
   });
 
   it('ends a start whose deadline passed while it was away as failed', async () => {
@@ -340,6 +354,40 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     holderSays(({ game }) => ({ game: { ...(game as NonNullable<HolderRecord['game']>), startTicks: '1' } }));
     await restartSupervisor();
     expect(await record()).toMatchObject({ lifecycle: 'stale', op: { attemptId: op?.attemptId }, run: {} });
+  });
+
+  it('leaves a stale run as it is while the holder record cannot be read', async () => {
+    await running();
+    await left({ lifecycle: 'stale' });
+    writeFileSync(join(dir, 'game/runs/alpha', runs()[0] ?? ''), 'not a record');
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stale' });
+  });
+
+  it('keeps a run stale whose registered executable has been replaced', async () => {
+    const runtime = join(gate, 'node');
+    copyFileSync(process.execPath, runtime);
+    chmodSync(runtime, 0o755);
+    const runtimes = { ...policy.runtimes, node: runtime };
+    writeFileSync(join(dir, 'policy.json'), JSON.stringify({ runtimes }), { mode: 0o600 });
+    Object.assign(policy, loadPolicy(join(dir, 'policy.json'), uid));
+    await running();
+    await left({ lifecycle: 'stale' });
+    rmSync(runtime);
+    copyFileSync(process.execPath, runtime);
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'the ready game is not the registered one' });
+  });
+
+  it('does not bring a timed-out start back when its run cannot be verified', async () => {
+    await begin();
+    await stopSupervisor();
+    const { op } = await current();
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'failed', desired: 'running', detail: TIMED_OUT, op: op });
+    holderSays(({ game }) => ({ game: { ...(game as NonNullable<HolderRecord['game']>), startTicks: '1' } }));
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stale', run: {} });
+    expect(await record()).not.toHaveProperty('op');
   });
 
   it('keeps the note of a restart for a run not yet seen ready', async () => {

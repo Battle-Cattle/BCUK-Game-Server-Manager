@@ -6,7 +6,7 @@ import { adopt, type AdoptDeps } from './adopt.ts';
 import { evidenceOf } from './evidence.ts';
 import type { HolderRead } from './holder-record.ts';
 import type { Evidence } from './report.ts';
-import { ENDED, over, save, type Verdict } from './settle.ts';
+import { ENDED, over, save, startedSince, type Verdict } from './settle.ts';
 import { keepStartLine } from './start-audit.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 
@@ -53,18 +53,6 @@ async function beforeThisBoot(deps: ReconcileDeps, record: StateRecord, holder: 
   }
   const bootedAt = deps.bootedAt ?? Date.now() - uptime() * 1000;
   return record.op !== undefined && Date.parse(record.op.requestedAt) < bootedAt;
-}
-
-/**
- * Whether the unit has started since an operation was asked for. systemd gives whole seconds, so a start in
- * the second of the request may be an earlier one and does not count.
- * @param evidence - What can be seen.
- * @param op - The operation.
- * @returns False also when the time of the last start cannot be read.
- */
-function startedSince(evidence: Evidence, op: OperationRecord): boolean {
-  const at = evidence.unit?.lastStartedAt;
-  return at !== undefined && Date.parse(at) > Math.floor(Date.parse(op.requestedAt) / 1000) * 1000;
 }
 
 /**

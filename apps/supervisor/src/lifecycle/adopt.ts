@@ -2,7 +2,7 @@ import { spawnSpec, type Policy, type RunRecord, type StateRecord } from '@gsm/c
 import { stat } from 'node:fs/promises';
 import { verifyRun } from '../identity/verify.ts';
 import type { UnitShow } from '../systemd/client.ts';
-import { checkReady, readyInTime, TIMED_OUT, watchReadiness, type ReadyDeps } from './ready.ts';
+import { checkReady, readyInTime, TIMED_OUT, watchReadiness, type Ready, type ReadyDeps } from './ready.ts';
 import { type Evidence, stopOverdue } from './report.ts';
 import { bind, ENDED, LEFT_OVER, marked, save } from './settle.ts';
 
@@ -82,11 +82,11 @@ async function bindStart(deps: AdoptDeps, record: StateRecord, live: Live): Prom
     await save(deps.store, record, change);
     return undefined;
   }
-  const bound = { ...record, run: change.run as RunRecord };
-  const { lifecycle, desired, detail = '' } = bound;
+  const bound: StateRecord = { ...record, run: change.run };
   // A start that timed out is over. One marked `stale` is still under way, and keeps its operation.
-  const op = lifecycle === 'stale' ? bound.op : undefined;
-  await save(deps.store, record, { lifecycle, desired, detail, run: bound.run, ...(op === undefined ? {} : { op }) });
+  if (bound.lifecycle !== 'stale') delete bound.op;
+  const { lifecycle, desired, detail = '', run, op } = bound;
+  await save(deps.store, record, { lifecycle, desired, detail, run, ...(op === undefined ? {} : { op }) });
   return bound;
 }
 
@@ -132,15 +132,16 @@ function restarted(record: StateRecord, live: Live): StateRecord {
  * @param holder - What the holder recorded.
  * @returns True when it did.
  */
-function wasReady(run: RunRecord, holder: Evidence['holder']): boolean {
+function wasReady(run: RunRecord, holder: Evidence['holder']): holder is Ready {
   if (run.readyBy !== undefined) return readyInTime(run.readyBy, holder);
-  return typeof holder !== 'string' && holder.readyAt !== undefined;
+  return typeof holder !== 'string' && holder.game !== undefined && holder.readyAt !== undefined;
 }
 
 /**
  * Lifts the `stale` mark, or `unknown`, from a server whose run is now verified. A stop, restart or forced
  * termination goes on as `stopping` with its operation as it was, and a start is watched on. With no operation,
- * a game not ready by its deadline is still a start that failed.
+ * a game not ready by its deadline is still a start that failed, one that was is checked as a watched start is,
+ * and a holder's record that cannot be read leaves the server as it is.
  * @param deps - What adopting works with.
  * @param record - The record, its run just verified.
  * @param live - The unit and the holder's record.
@@ -156,9 +157,30 @@ async function restore(deps: AdoptDeps, record: StateRecord, live: Live): Promis
     if (op.kind === 'start') resume(deps, { ...record, lifecycle }, live.argv);
     return;
   }
-  // A restarted run has no deadline, so nothing is lost by saying of it that it was restarted.
-  const found = wasReady(run, live.holder) ? { lifecycle: 'running' as const, ...note } : { lifecycle: 'failed' as const, detail: note.detail ?? TIMED_OUT };
-  await save(deps.store, record, { ...found, desired, run });
+  await restoreIdle(deps, { ...record, run }, live, note);
+}
+
+/**
+ * {@link restore} for a run with no operation.
+ * @param deps - What adopting works with.
+ * @param record - The record, with its run.
+ * @param live - The unit and the holder's record.
+ * @param note - What to keep saying of a run that goes on.
+ * @param note.detail - The note of a restart, where there is one.
+ */
+async function restoreIdle(deps: AdoptDeps, record: StateRecord & { run: RunRecord }, live: Live, note: { detail?: string }): Promise<void> {
+  const { run, desired } = record;
+  const { holder, argv } = live;
+  // A record that cannot be read says nothing of whether the game was ready.
+  if (typeof holder === 'string') return;
+  if (!wasReady(run, holder)) {
+    // A restarted run has no deadline, so nothing is lost by saying of it that it was restarted.
+    await save(deps.store, record, { lifecycle: 'failed', desired, detail: note.detail ?? TIMED_OUT, run });
+    return;
+  }
+  const { change } = await checkReady(deps, record, holder, argv);
+  if (change === undefined) return;
+  await save(deps.store, record, change.lifecycle === 'running' ? { ...change, desired, ...note } : change);
 }
 
 /**
