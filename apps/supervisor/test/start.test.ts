@@ -38,11 +38,13 @@ describe('start', () => {
 
   it('reports a game that exits at once as failed, and starts again under a new startId', async () => {
     await register({ arguments: ['-e', 'process.exit(3)'] });
-    await start();
+    // One lock for both starts, as in the supervisor: the first start's watcher may still be writing.
+    const deps = depsOf();
+    await start(deps);
     await vi.waitFor(async () => { expect(await state()).toMatchObject({ state: 'failed' }); }, { timeout: 5000 });
     await vi.waitFor(async () => { expect((await fake.show(UNIT))?.activeState).toBe('inactive'); }, { timeout: 5000 });
     const [earlier] = runs();
-    await start();
+    await start(deps);
     await vi.waitFor(() => { expect(runs()).toHaveLength(2); }, { timeout: 5000 });
     expect(runs()).toContain(earlier);
     expect(fake.launches(UNIT)).toBe(2);
