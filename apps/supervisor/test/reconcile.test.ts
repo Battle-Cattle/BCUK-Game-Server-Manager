@@ -8,7 +8,8 @@ import { isIdle } from '../src/lifecycle/idle.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
-import { actor, audited, depsOf, EXIT, holderRecord, log, record, register, RUN, script, scripted, setUp, store, tearDown, unit, active, start, fake, UNIT, REGISTRATION, goneGame } from './lifecycle-fixture.ts';
+import { createAuditSink } from '../src/ipc/audit.ts';
+import { actor, audited, depsOf, EXIT, holderRecord, log, logger, record, register, RUN, script, scripted, setUp, store, tearDown, unit, active, start, fake, UNIT, REGISTRATION, goneGame } from './lifecycle-fixture.ts';
 
 beforeEach(setUp);
 afterEach(tearDown);
@@ -177,8 +178,12 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     await holderRecord(START, { runId: RUN });
     await left({ lifecycle: 'stopping', desired: 'stopped', run: await runOf(), op: operation({ kind: 'stop', attemptId: STOP }) });
     const deps = ended();
-    await settle({ ...deps, audit: { ...deps.audit, stopped: () => false }, bootedAt: 0 });
+    // The real sink, over a directory that is a file.
+    const blocked = join(mkdtempSync(join(tmpdir(), 'gsm-blocked-')), 'audit');
+    writeFileSync(blocked, '');
+    await settle({ ...deps, audit: createAuditSink(blocked, logger), bootedAt: 0 });
     expect(await record()).toMatchObject({ op: { attemptId: STOP } });
+    rmSync(dirname(blocked), { recursive: true });
     await settle({ ...deps, bootedAt: 0 });
     expect(await record()).toMatchObject({ lifecycle: 'stopped' });
     expect(audited('server.stop')).toMatchObject([{ outcome: 'failure' }]);

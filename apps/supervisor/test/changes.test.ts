@@ -319,7 +319,7 @@ describe('a line that cannot be written', () => {
   it('keeps a missed stop deadline, and writes it later, once', async () => {
     breakAudit();
     audit.stopped({ type: 'server.stop', ...actor, outcome: 'failure', timedOut: true });
-    expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' })).toBe(true);
+    expect(audit.stopped({ type: 'server.stop', ...actor, outcome: 'success' })).toBe(false);
     mend();
     await restart();
     await restart();

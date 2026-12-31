@@ -167,7 +167,7 @@ export interface AuditSink {
    * never thrown: a stop that the holder was sent stands. The line of a missed deadline is kept to be
    * written later.
    * @param record - The stop.
-   * @returns False when a missed deadline's line could neither be written nor kept.
+   * @returns False when the line is not in the file and, for a missed deadline, not kept either.
    */
   stopped(record: StopRecord): boolean;
   /**
@@ -378,8 +378,7 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
       // A missed deadline is found by a watcher, so no caller will ask again.
       if (timedOut !== undefined) return timeouts.add(line);
-      put(line);
-      return true;
+      return put(line);
     },
     forceKilled: (record) => {
       const { event, role } = requested(record);
