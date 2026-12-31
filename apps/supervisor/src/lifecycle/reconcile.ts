@@ -9,6 +9,7 @@ import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { HolderRead } from './holder-record.ts';
 import type { Evidence } from './report.ts';
 import { ENDED, over, save, type Verdict } from './settle.ts';
+import { keepStartLine } from './start-audit.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 
 /** What settling the records a supervisor finds at startup works with. */
@@ -91,21 +92,9 @@ function launched(found: Found, op: OperationRecord): boolean {
  * @throws {Error} When the line cannot be written: the record must then stay as it is.
  */
 function auditStart(deps: ReconcileDeps, found: Found): void {
-  const { op, serverId } = found.record;
+  const { op } = found.record;
   if (op?.kind !== 'start' || !launched(found, op)) return;
-  const { userId, role, requestId } = op.actor;
-  const written = deps.audit.started({
-    serverId,
-    userId,
-    role,
-    requestId,
-    applyUpdate: op.applyUpdate,
-    outcome: 'success',
-    handoff: 'unknown',
-    attempt: { id: op.attemptId, requestedAt: op.requestedAt },
-    once: true,
-  });
-  if (!written) throw new Error('the line of a start cannot be written');
+  if (!keepStartLine(deps.audit, found.record)) throw new Error('the line of a start cannot be written');
 }
 
 /**

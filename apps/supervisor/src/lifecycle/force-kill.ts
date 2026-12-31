@@ -13,6 +13,7 @@ import { reportOf, type Evidence } from './report.ts';
 import { marked, save } from './settle.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 import { follow, type StopDeps } from './stop-watch.ts';
+import { keepStartLine } from './start-audit.ts';
 import { requireVerified, writeStop } from './stop.ts';
 
 /** How long a confirmation can be used. */
@@ -168,6 +169,8 @@ async function signal(deps: ForceKillDeps, request: ConfirmBody, record: StateRe
   const { serverId, actor } = request;
   const { run } = record;
   if (run === undefined) throw new RefusedError('conflict');
+  // Written if it can be before the operation replaces the start's: a termination is not held up for it.
+  keepStartLine(deps.audit, record);
   const op: KillOperation = {
     kind: 'forceKill',
     attemptId: randomUUID(),

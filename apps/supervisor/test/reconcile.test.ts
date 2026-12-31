@@ -154,6 +154,18 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     expect(log.error).toHaveBeenCalled();
   });
 
+  it('does not let a later start take the line of one it could not write', async () => {
+    await holderRecord(START, { runId: RUN, exit: EXIT });
+    await left({ lifecycle: 'starting', desired: 'running', op: operation() });
+    const deps = ended();
+    const broken = { ...deps, audit: { ...deps.audit, started: () => false } };
+    await settle(broken);
+    await expect(start(depsOf({ audit: broken.audit }))).rejects.toMatchObject({ code: 'busy' });
+    expect(await record()).toMatchObject({ op: { attemptId: ATTEMPT } });
+    await start(depsOf({ systemctl: scripted(script()), watchMs: 0 }));
+    expect(audited()).toMatchObject([{ id: ATTEMPT }, { outcome: 'success' }]);
+  });
+
   it.each<[string, 'running' | 'stopped', OperationRecord['kind'] | undefined, string]>([
     ['wanted running', 'running', undefined, 'stopped'],
     ['restarting', 'running', 'restart', 'stopped'],
