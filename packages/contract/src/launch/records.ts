@@ -84,6 +84,8 @@ const RunRecordSchema = Type.Object(
     workingDirectory: directory,
     definitionHash: stored.definitionHash,
     startedAt: Type.String({ minLength: 1, maxLength: 40 }),
+    /** By when the game had to be ready. A start that timed out keeps no operation to say it. */
+    readyBy: Type.Optional(Instant),
     /** The user the supervisor that started the run ran as. */
     supervisorUid: Type.Integer({ minimum: 0 }),
   },

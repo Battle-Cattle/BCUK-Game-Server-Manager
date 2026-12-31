@@ -29,10 +29,13 @@ export interface ReadyDeps extends EvidenceDeps {
 }
 
 /** The answer of a holder record that says the game is ready. */
-type Ready = HolderRecord & { readonly game: NonNullable<HolderRecord['game']>; readonly readyAt: string };
+export type Ready = HolderRecord & { readonly game: NonNullable<HolderRecord['game']>; readonly readyAt: string };
 
 /** Why an attested run is not the registered one, however often it is asked again. */
 const NOT_THE_REGISTERED: ReadonlySet<string> = new Set(['executable', 'command']);
+
+/** Why a start failed that was not ready by its deadline. */
+export const TIMED_OUT = 'the game was not ready within the startup timeout';
 
 /**
  * A start that is over because the game did not become ready in time. The game is left running, and what
@@ -42,7 +45,7 @@ const NOT_THE_REGISTERED: ReadonlySet<string> = new Set(['executable', 'command'
  * @returns The verdict.
  */
 function timedOut(record: StateRecord): Verdict {
-  const change = marked(record, 'failed', 'the game was not ready within the startup timeout');
+  const change = marked(record, 'failed', TIMED_OUT);
   if (record.run === undefined) return { done: true, change };
   const { lifecycle, desired, detail, run } = change;
   return { done: true, change: { lifecycle, desired, ...(detail === undefined ? {} : { detail }), ...(run === undefined ? {} : { run }) } };
@@ -73,7 +76,7 @@ async function runsRegistered(argv: readonly string[], game: Ready['game']): Pro
  * @param argv - The registered command line.
  * @returns The verdict: `running`, `stale` for another program, or more waiting while it cannot be told.
  */
-async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, argv: readonly string[]): Promise<Verdict> {
+export async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, argv: readonly string[]): Promise<Verdict> {
   const { run } = record;
   if (run === undefined) return WAIT;
   // Recorded again at readiness, as a launcher may have `exec`ed the game since the run was bound.
@@ -94,13 +97,13 @@ async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, ar
 /**
  * Whether the holder saw the game ready before the deadline, which counts even when it is only now seen or
  * cannot yet be verified: such a start is not timed out.
- * @param record - The record.
+ * @param deadline - By when it had to be ready.
  * @param holder - What the holder recorded.
- * @returns False also without a readable record.
+ * @returns False also without a readable record or a deadline.
  */
-function readyInTime(record: StateRecord, holder: Evidence['holder']): holder is Ready {
+export function readyInTime(deadline: string | undefined, holder: Evidence['holder']): holder is Ready {
   if (typeof holder === 'string' || holder.game === undefined || holder.readyAt === undefined) return false;
-  return Date.parse(holder.readyAt) <= Date.parse(record.op?.deadline ?? '');
+  return Date.parse(holder.readyAt) <= Date.parse(deadline ?? '');
 }
 
 /**
@@ -119,7 +122,7 @@ async function liveVerdict(deps: ReadyDeps, record: StateRecord, evidence: Evide
     return { done: true, change: marked(record, 'stale', 'the running game cannot be identified') };
   }
   if (record.run === undefined) return { ...bind(record, unit, holder, argv), done: false };
-  return readyInTime(record, holder) ? checkReady(deps, record, holder, argv) : WAIT;
+  return readyInTime(record.op?.deadline, holder) ? checkReady(deps, record, holder, argv) : WAIT;
 }
 
 /**
@@ -130,7 +133,7 @@ async function liveVerdict(deps: ReadyDeps, record: StateRecord, evidence: Evide
  * @returns The verdict.
  */
 function overdue(record: StateRecord, holder: Evidence['holder']): Verdict {
-  const spared = holder === 'unusable' || hasExit(holder) || readyInTime(record, holder);
+  const spared = holder === 'unusable' || hasExit(holder) || readyInTime(record.op?.deadline, holder);
   return spared ? WAIT : timedOut(record);
 }
 

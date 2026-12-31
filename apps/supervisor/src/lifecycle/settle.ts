@@ -96,6 +96,7 @@ function runFrom(record: StateRecord, unit: UnitShow, holder: HolderRead): { run
     workingDirectory: record.directories.working,
     definitionHash: record.definitionHash,
     startedAt: new Date().toISOString(),
+    ...(record.op?.deadline === undefined ? {} : { readyBy: record.op.deadline }),
     supervisorUid: process.getuid?.() ?? 0,
   };
   return { run, argv };
