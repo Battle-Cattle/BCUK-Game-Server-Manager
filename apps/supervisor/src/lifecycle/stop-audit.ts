@@ -59,37 +59,43 @@ export function missedDeadline(record: StateRecord, evidence: Evidence): boolean
   return typeof holder !== 'string' && holder.exit !== undefined && Date.parse(holder.exit.at) > Date.parse(record.op?.deadline ?? '');
 }
 
+/** The stops whose timeout line this process has written. */
+const timeoutsAudited = new Set<string>();
+
+/** The stops this process has recorded as ending with nothing to show when. */
+const unjudgedAudited = new Set<string>();
+
 /**
  * Records that a stop past its deadline ended with nothing to show whether it met it, so that dropping the
  * operation does not drop the question. No deadline is claimed to have been missed.
  * @param deps - Where the line is written.
  * @param record - The record, with its stop.
- * @param evidence - What can be seen of the ended server.
+ * @param evidence - What can be seen.
  * @throws {Error} When the line cannot be written: the record must then stay as it is.
  */
-export function auditUnjudged(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
+function auditUnjudged(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
   const { op, serverId } = record;
   const { holder } = evidence;
-  if (op?.kind !== 'stop' || op.phase === 'timed-out' || !stopPastDeadline(record)) return;
-  if (typeof holder !== 'string' && holder.exit !== undefined) return;
+  if (op?.kind !== 'stop' || op.phase === 'timed-out' || unjudgedAudited.has(op.attemptId)) return;
+  if (!stopPastDeadline(record) || !nothingLeft(evidence) || (typeof holder !== 'string' && holder.exit !== undefined)) return;
   // Not the attempt's ID, which is the missed-deadline line's.
   if (!audit(deps, 'stop', { serverId, actor: op.actor }, { outcome: 'failure' })) {
     throw new Error('the line of a stop with no known end cannot be written');
   }
+  unjudgedAudited.add(op.attemptId);
 }
 
-/** The stops whose timeout line this process has written. */
-const timeoutsAudited = new Set<string>();
-
 /**
- * Writes the audit line of a stop that missed its deadline, once. It comes before the record is changed,
- * so that neither a failed write nor another operation taking the record can lose it.
+ * Writes the audit line of a stop that missed its deadline, or that ended with nothing to show whether it
+ * did, once. It comes before the record is changed, so that neither a failed write nor another operation
+ * taking the record can lose it.
  * @param deps - Where the line is written.
  * @param record - The record, with its stop.
  * @param evidence - What can be seen.
  * @throws {Error} When the line can neither be written nor kept: the record must then stay as it is.
  */
 export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
+  auditUnjudged(deps, record, evidence);
   const { op, serverId } = record;
   // A `timed-out` phase was stored after its line, by this process or an earlier one.
   if (op === undefined || op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId) || !missedDeadline(record, evidence)) return;

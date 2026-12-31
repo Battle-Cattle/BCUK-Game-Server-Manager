@@ -9,6 +9,7 @@ import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts'
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
 import { createAuditSink } from '../src/ipc/audit.ts';
+import { stopHandlers } from '../src/lifecycle/stop.ts';
 import { actor, audited, depsOf, EXIT, holderRecord, log, logger, record, register, RUN, script, scripted, setUp, store, tearDown, unit, active, start, fake, UNIT, REGISTRATION, goneGame } from './lifecycle-fixture.ts';
 
 beforeEach(setUp);
@@ -18,6 +19,9 @@ const START = '44444444-4444-4444-8444-444444444444';
 const ATTEMPT = '55555555-5555-4555-8555-555555555555';
 const STOP = '66666666-6666-4666-8666-666666666666';
 const REQUESTED = '2026-12-30T12:00:00.500Z';
+
+const stopped = (deps: ReturnType<typeof depsOf>): Promise<unknown> =>
+  stopHandlers({ ...deps, consoleDir: tmpdir() }).gracefulStop?.({ serverId: 'alpha', actor }) as Promise<unknown>;
 
 const operation = (change: Partial<OperationRecord> = {}): OperationRecord => ({
   kind: 'start',
@@ -188,6 +192,21 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     expect(await record()).toMatchObject({ lifecycle: 'stopped' });
     expect(audited('server.stop')).toMatchObject([{ outcome: 'failure' }]);
     expect(audited('server.stop')).not.toMatchObject([{ details: { timedOut: true } }]);
+  });
+
+  it('does not let a later stop request drop a stop whose end nothing shows before it is recorded', async () => {
+    await register({ stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 30_000 } });
+    await holderRecord(START, { runId: RUN });
+    await left({ lifecycle: 'stopping', desired: 'stopped', run: await runOf(), op: operation({ kind: 'stop', attemptId: ATTEMPT }) });
+    const deps = depsOf({ systemctl: scripted(script({ shown: unit({}) })) });
+    const blocked = join(mkdtempSync(join(tmpdir(), 'gsm-blocked-')), 'audit');
+    writeFileSync(blocked, '');
+    await expect(stopped({ ...deps, audit: createAuditSink(blocked, logger) })).rejects.toThrow();
+    expect(await record()).toMatchObject({ op: { attemptId: ATTEMPT } });
+    await stopped(deps);
+    expect(audited('server.stop')).toContainEqual(expect.objectContaining({ outcome: 'failure', requestId: actor.requestId }));
+    expect(audited('server.stop')).toHaveLength(2);
+    rmSync(dirname(blocked), { recursive: true });
   });
 
   it('answers busy when the audit file of an earlier start cannot be read', async () => {

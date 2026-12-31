@@ -9,6 +9,15 @@ interface Sinks {
 }
 
 /**
+ * The name under which the line of a start is owed.
+ * @param attemptId - The start.
+ * @returns The key.
+ */
+export function owedStartKey(attemptId: string): string {
+  return `start:${attemptId}`;
+}
+
+/**
  * Makes sure the audit line of a launched start is written while its operation is still on record: a
  * supervisor that stopped before writing it can only rebuild it from there. The line is the start's own, so
  * one already written is not repeated.
@@ -32,7 +41,7 @@ export function keepStartLine(deps: Sinks, record: StateRecord): boolean {
     once: true,
   } as const;
   // Owed until it is known to be in the file: another line getting through says nothing about this one.
-  const key = `start:${op.attemptId}`;
+  const key = owedStartKey(op.attemptId);
   let written = false;
   try {
     written = deps.audit.started(line);

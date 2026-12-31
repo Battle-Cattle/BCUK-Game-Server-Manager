@@ -17,7 +17,7 @@ import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import { watchReadiness } from './ready.ts';
 import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
-import { keepStartLine } from './start-audit.ts';
+import { keepStartLine, owedStartKey } from './start-audit.ts';
 import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
 import { auditTimeout } from './stop-audit.ts';
 
@@ -340,7 +340,9 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
 export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt, handed?: (outcome: SystemctlOutcome) => void): Promise<ServerStateReport> {
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
   const named = { id: attempt.attemptId, requestedAt: attempt.requestedAt };
-  deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome, attempt: named });
+  const written = deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome, attempt: named });
+  // A later request may have found it missing and left it owed.
+  if (written) deps.audit.paid(owedStartKey(attempt.attemptId));
   handed?.(outcome);
   try {
     return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
