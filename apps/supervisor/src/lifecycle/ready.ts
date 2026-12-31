@@ -3,12 +3,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { HolderRecord, StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { verifyRun, type IdentitySources, type Verification } from '../identity/verify.ts';
+import type { AuditSink } from '../ipc/audit.ts';
 import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome } from '../systemd/client.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
-import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
+import { mayEndStart } from './start-audit.ts';
+import { bind, ENDED, endedStart, hasExit, marked, restartOwed, save, type Attempt, type Verdict, WAIT } from './settle.ts';
 
 /** How often a start that is not yet ready is looked at. */
 const POLL_MS = 500;
@@ -21,6 +23,7 @@ export interface ReadyDeps extends EvidenceDeps {
   readonly store: DefinitionStore;
   readonly serverLock: KeyedLock;
   readonly sources: IdentitySources;
+  readonly audit: AuditSink;
   readonly log: Logger;
   readonly signal?: AbortSignal;
   /** Only tests shorten these. */
@@ -29,10 +32,13 @@ export interface ReadyDeps extends EvidenceDeps {
 }
 
 /** The answer of a holder record that says the game is ready. */
-type Ready = HolderRecord & { readonly game: NonNullable<HolderRecord['game']>; readonly readyAt: string };
+export type Ready = HolderRecord & { readonly game: NonNullable<HolderRecord['game']>; readonly readyAt: string };
 
 /** Why an attested run is not the registered one, however often it is asked again. */
 const NOT_THE_REGISTERED: ReadonlySet<string> = new Set(['executable', 'command']);
+
+/** Why a start failed that was not ready by its deadline. */
+export const TIMED_OUT = 'the game was not ready within the startup timeout';
 
 /**
  * A start that is over because the game did not become ready in time. The game is left running, and what
@@ -42,7 +48,7 @@ const NOT_THE_REGISTERED: ReadonlySet<string> = new Set(['executable', 'command'
  * @returns The verdict.
  */
 function timedOut(record: StateRecord): Verdict {
-  const change = marked(record, 'failed', 'the game was not ready within the startup timeout');
+  const change = marked(record, 'failed', TIMED_OUT);
   if (record.run === undefined) return { done: true, change };
   const { lifecycle, desired, detail, run } = change;
   return { done: true, change: { lifecycle, desired, ...(detail === undefined ? {} : { detail }), ...(run === undefined ? {} : { run }) } };
@@ -73,7 +79,7 @@ async function runsRegistered(argv: readonly string[], game: Ready['game']): Pro
  * @param argv - The registered command line.
  * @returns The verdict: `running`, `stale` for another program, or more waiting while it cannot be told.
  */
-async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, argv: readonly string[]): Promise<Verdict> {
+export async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, argv: readonly string[]): Promise<Verdict> {
   const { run } = record;
   if (run === undefined) return WAIT;
   // Recorded again at readiness, as a launcher may have `exec`ed the game since the run was bound.
@@ -94,13 +100,13 @@ async function checkReady(deps: ReadyDeps, record: StateRecord, ready: Ready, ar
 /**
  * Whether the holder saw the game ready before the deadline, which counts even when it is only now seen or
  * cannot yet be verified: such a start is not timed out.
- * @param record - The record.
+ * @param deadline - By when it had to be ready.
  * @param holder - What the holder recorded.
- * @returns False also without a readable record.
+ * @returns False also without a readable record or a deadline.
  */
-function readyInTime(record: StateRecord, holder: Evidence['holder']): holder is Ready {
+export function readyInTime(deadline: string | undefined, holder: Evidence['holder']): holder is Ready {
   if (typeof holder === 'string' || holder.game === undefined || holder.readyAt === undefined) return false;
-  return Date.parse(holder.readyAt) <= Date.parse(record.op?.deadline ?? '');
+  return Date.parse(holder.readyAt) <= Date.parse(deadline ?? '');
 }
 
 /**
@@ -119,7 +125,7 @@ async function liveVerdict(deps: ReadyDeps, record: StateRecord, evidence: Evide
     return { done: true, change: marked(record, 'stale', 'the running game cannot be identified') };
   }
   if (record.run === undefined) return { ...bind(record, unit, holder, argv), done: false };
-  return readyInTime(record, holder) ? checkReady(deps, record, holder, argv) : WAIT;
+  return readyInTime(record.op?.deadline, holder) ? checkReady(deps, record, holder, argv) : WAIT;
 }
 
 /**
@@ -130,8 +136,38 @@ async function liveVerdict(deps: ReadyDeps, record: StateRecord, evidence: Evide
  * @returns The verdict.
  */
 function overdue(record: StateRecord, holder: Evidence['holder']): Verdict {
-  const spared = holder === 'unusable' || hasExit(holder) || readyInTime(record, holder);
+  const spared = holder === 'unusable' || hasExit(holder) || readyInTime(record.op?.deadline, holder);
   return spared ? WAIT : timedOut(record);
+}
+
+/** How a start is being looked at. */
+interface Look {
+  /** What `systemctl start` answered. */
+  readonly outcome: SystemctlOutcome;
+  /** Whether the start is past its deadline. */
+  readonly late: boolean;
+  /** Whether an earlier supervisor made the start. */
+  readonly resumed: boolean;
+}
+
+/**
+ * What a look settles for a unit that has ended.
+ * @param deps - What watching works with.
+ * @param record - The record, still on this start.
+ * @param evidence - What can be seen.
+ * @param look - How the start is being looked at.
+ * @returns The verdict.
+ */
+function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, look: Look): Verdict {
+  const { outcome, late } = look;
+  // An expected restart is owed: the start and its run are what reconciliation finds the exit by (#227).
+  if (look.resumed && !evidence.processes && restartOwed(record, evidence.holder)) return { done: true };
+  const settled = endedStart(record, evidence, outcome);
+  // A settlement held back for the start's audit line is waited for, however late: nothing else would make it.
+  if (settled.done) return mayEndStart(deps, record, outcome) ? settled : WAIT;
+  // While something of it is left, its going can still settle the start.
+  // Nor is a record that cannot be used given up on: it may be read at the next look.
+  return { done: late && !evidence.processes && evidence.holder !== 'unusable' };
 }
 
 /**
@@ -149,12 +185,7 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   // What cannot be settled by the deadline, with no live unit to time out, is left to reconciliation (#25).
   // A unit that cannot be read says nothing: looked at again, however late.
   if (unit === undefined) return WAIT;
-  if (ENDED.has(unit.activeState)) {
-    const settled = endedStart(record, evidence, outcome);
-    // While something of it is left, its going can still settle the start.
-    // Nor is a record that cannot be used given up on: it may be read at the next look.
-    return settled.done ? settled : { done: late && !evidence.processes && evidence.holder !== 'unusable' };
-  }
+  if (ENDED.has(unit.activeState)) return afterEnd(deps, record, evidence, { outcome, late, resumed: attempt.resumed === true });
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
   return !late || found.done || found.change !== undefined ? found : overdue(record, evidence.holder);

@@ -17,7 +17,7 @@ import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import { watchReadiness } from './ready.ts';
 import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
-import { keepStartLine, owedStartKey } from './start-audit.ts';
+import { keepStartLine, mayEndStart, owedStartKey } from './start-audit.ts';
 import { bind, ENDED, endedStart, LEFT_OVER, marked, over, save, hasExit, WAIT, type Attempt, type Verdict } from './settle.ts';
 import { auditTimeout } from './stop-audit.ts';
 
@@ -289,7 +289,9 @@ async function look(deps: StartDeps, attempt: Attempt, outcome: SystemctlOutcome
   const evidence = await evidenceOf(deps, record);
   // A forced termination names the start whose run it ends, and is not this start's to settle.
   const current = record.registrationId === attempt.registrationId && record.op?.kind === 'start' && record.op.startId === attempt.startId;
-  const verdict = current ? verdictOf(record, evidence, attempt, outcome) : { done: true };
+  const found = current ? verdictOf(record, evidence, attempt, outcome) : { done: true };
+  const ends = found.change !== undefined && evidence.unit !== undefined && ENDED.has(evidence.unit.activeState);
+  const verdict = ends && !mayEndStart(deps, record, outcome) ? WAIT : found;
   const after = verdict.change === undefined ? record : (await save(deps.store, record, verdict.change), await recordOf(deps, attempt.serverId));
   return { report: reportOf(after, evidence), done: verdict.done, refused: verdict.refused === true };
 }

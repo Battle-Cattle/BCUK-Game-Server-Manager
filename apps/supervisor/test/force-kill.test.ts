@@ -281,7 +281,8 @@ describe('forced termination', () => {
     const { request, confirm } = handlers(depsFor({ signal: ended.signal }));
     await confirm((await request()).confirmation);
     await vi.waitFor(async () => { expect(await state()).toMatchObject({ state: 'stopped' }); });
-    await vi.waitFor(async () => { await start(); });
+    // A start that is accepted is watched for up to two seconds, longer than `waitFor` gives by default.
+    await vi.waitFor(async () => { await start(); }, { timeout: 10_000 });
     await settled('running');
     expect(fake.launches(UNIT)).toBe(2);
   });

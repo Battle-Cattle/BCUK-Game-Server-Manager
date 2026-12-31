@@ -1,6 +1,7 @@
 import type { StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import type { AuditSink } from '../ipc/audit.ts';
+import type { SystemctlOutcome } from '../systemd/client.ts';
 
 /** Where a start's line is written, and where a failure to is logged. */
 interface Sinks {
@@ -51,4 +52,16 @@ export function keepStartLine(deps: Sinks, record: StateRecord): boolean {
   if (written) deps.audit.paid(key);
   else deps.audit.owing(key);
   return written;
+}
+
+/**
+ * Whether a start that has ended may be settled. Its operation is all a line not yet written can be rebuilt
+ * from, so it is kept until the line is in the file. A start systemd refused has its own line.
+ * @param deps - The audit sink and the logger.
+ * @param record - The record, whose operation settling would drop.
+ * @param outcome - What `systemctl start` answered.
+ * @returns False while the line is not known to be in the file.
+ */
+export function mayEndStart(deps: Sinks, record: StateRecord, outcome: SystemctlOutcome): boolean {
+  return outcome === 'failed' || keepStartLine(deps, record);
 }
