@@ -190,12 +190,12 @@ function crashed(found: Found): Change | undefined {
 function endedChange(found: Found): Change | undefined {
   const { record, evidence, rebooted } = found;
   const { op } = record;
-  if (op?.kind === 'forceKill') return stopped();
   if (updateInterrupted(record, evidence.holder)) return { lifecycle: 'stopped', desired: record.desired, detail: 'the update was interrupted', op };
   if (rebooted) return afterReboot(record);
-  if (op?.kind === 'stop' || record.desired === 'stopped') return stopped();
-  if (op?.kind === 'restart' || op?.kind === 'updateRestart') return undefined;
-  return crashed(found);
+  // A forced termination ends as stopped, as a stop does.
+  if (op?.kind === 'stop' || op?.kind === 'forceKill' || record.desired === 'stopped') return stopped();
+  const startOwed = op?.kind === 'restart' || op?.kind === 'updateRestart';
+  return startOwed ? undefined : crashed(found);
 }
 
 /**
