@@ -31,10 +31,15 @@ export function keepStartLine(deps: Sinks, record: StateRecord): boolean {
     attempt: { id: op.attemptId, requestedAt: op.requestedAt },
     once: true,
   } as const;
+  // Owed until it is known to be in the file: another line getting through says nothing about this one.
+  const key = `start:${op.attemptId}`;
+  let written = false;
   try {
-    return deps.audit.started(line);
+    written = deps.audit.started(line);
   } catch (error) {
     deps.log.error({ serverId, err: error }, 'the audit line of a start cannot be confirmed');
-    return false;
   }
+  if (written) deps.audit.paid(key);
+  else deps.audit.owing(key);
+  return written;
 }

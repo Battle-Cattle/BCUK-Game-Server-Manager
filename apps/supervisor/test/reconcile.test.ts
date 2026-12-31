@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { OperationRecord, RunRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readBootId } from '../src/identity/proc.ts';
@@ -170,6 +173,18 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     expect(await record()).toMatchObject({ lifecycle: 'stopping', op: { attemptId: STOP } });
   });
 
+  it('records a stop past its deadline whose end nothing shows, and claims no missed deadline', async () => {
+    await holderRecord(START, { runId: RUN });
+    await left({ lifecycle: 'stopping', desired: 'stopped', run: await runOf(), op: operation({ kind: 'stop', attemptId: STOP }) });
+    const deps = ended();
+    await settle({ ...deps, audit: { ...deps.audit, stopped: () => false }, bootedAt: 0 });
+    expect(await record()).toMatchObject({ op: { attemptId: STOP } });
+    await settle({ ...deps, bootedAt: 0 });
+    expect(await record()).toMatchObject({ lifecycle: 'stopped' });
+    expect(audited('server.stop')).toMatchObject([{ outcome: 'failure' }]);
+    expect(audited('server.stop')).not.toMatchObject([{ details: { timedOut: true } }]);
+  });
+
   it('answers busy when the audit file of an earlier start cannot be read', async () => {
     await holderRecord(START, { runId: RUN, exit: EXIT });
     await left({ lifecycle: 'starting', desired: 'running', op: operation() });
@@ -185,6 +200,9 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     const deps = ended();
     const broken = { ...deps, audit: { ...deps.audit, started: () => false } };
     await settle(broken);
+    // Another line getting through does not clear what this one owes.
+    deps.audit.refused({ code: 'conflict', status: 409 });
+    expect(deps.audit.failing()).toBe(true);
     await expect(start(depsOf({ audit: broken.audit }))).rejects.toMatchObject({ code: 'busy' });
     expect(await record()).toMatchObject({ op: { attemptId: ATTEMPT } });
     await start(depsOf({ systemctl: scripted(script()), watchMs: 0 }));
@@ -243,10 +261,13 @@ describe('reconciliation of servers that ended while the supervisor was away', (
   });
 
   it('settles a game that died while no supervisor watched it, before a later request for it', async () => {
-    await register({ arguments: ['-e', 'setTimeout(() => process.exit(3), 500)'] });
+    // The game ends when told to, which is only once nothing watches it.
+    const release = join(mkdtempSync(join(tmpdir(), 'gsm-release-')), 'exit');
+    await register({ arguments: ['-e', `setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(release)})) process.exit(3); }, 20)`] });
     const away = new AbortController();
     await start(depsOf({ signal: away.signal, watchMs: 100 }));
     away.abort();
+    writeFileSync(release, '');
     await vi.waitFor(async () => { expect((await fake.show(UNIT))?.activeState).not.toBe('active'); }, { timeout: 5000 });
     const serverLock = createKeyedLock();
     const settling = reconcileAll(depsOf({ serverLock }), ['alpha']);
@@ -254,5 +275,6 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     await settling;
     expect(seen).toMatchObject({ lifecycle: 'failed', detail: 'the game exited unexpectedly with code 3' });
     expect(audited()).toHaveLength(1);
+    rmSync(dirname(release), { recursive: true });
   });
 });

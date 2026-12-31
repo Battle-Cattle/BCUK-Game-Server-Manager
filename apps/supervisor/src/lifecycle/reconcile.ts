@@ -10,7 +10,7 @@ import type { HolderRead } from './holder-record.ts';
 import type { Evidence } from './report.ts';
 import { ENDED, over, save, type Verdict } from './settle.ts';
 import { keepStartLine } from './start-audit.ts';
-import { auditTimeout, nothingLeft } from './stop-audit.ts';
+import { auditTimeout, auditUnjudged, nothingLeft } from './stop-audit.ts';
 
 /** What settling the records a supervisor finds at startup works with. */
 export interface ReconcileDeps extends EvidenceDeps {
@@ -212,6 +212,7 @@ async function reconcile(deps: ReconcileDeps, serverId: string): Promise<void> {
   // A live unit, or one with processes left, is adopted or marked by #225 and #226.
   if (!nothingLeft(evidence) || stopUntold(found)) return;
   auditTimeout(deps, record, evidence);
+  auditUnjudged(deps, record, evidence);
   const change = endedChange(found);
   if (change === undefined) return;
   await save(deps.store, record, change);

@@ -59,6 +59,25 @@ export function missedDeadline(record: StateRecord, evidence: Evidence): boolean
   return typeof holder !== 'string' && holder.exit !== undefined && Date.parse(holder.exit.at) > Date.parse(record.op?.deadline ?? '');
 }
 
+/**
+ * Records that a stop past its deadline ended with nothing to show whether it met it, so that dropping the
+ * operation does not drop the question. No deadline is claimed to have been missed.
+ * @param deps - Where the line is written.
+ * @param record - The record, with its stop.
+ * @param evidence - What can be seen of the ended server.
+ * @throws {Error} When the line cannot be written: the record must then stay as it is.
+ */
+export function auditUnjudged(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
+  const { op, serverId } = record;
+  const { holder } = evidence;
+  if (op?.kind !== 'stop' || op.phase === 'timed-out' || !stopPastDeadline(record)) return;
+  if (typeof holder !== 'string' && holder.exit !== undefined) return;
+  // Not the attempt's ID, which is the missed-deadline line's.
+  if (!audit(deps, 'stop', { serverId, actor: op.actor }, { outcome: 'failure' })) {
+    throw new Error('the line of a stop with no known end cannot be written');
+  }
+}
+
 /** The stops whose timeout line this process has written. */
 const timeoutsAudited = new Set<string>();
 
