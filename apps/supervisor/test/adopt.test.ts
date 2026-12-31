@@ -1,14 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration } from '@gsm/contract';
-import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
+import type { HolderRecord, OperationRecord, StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { TIMED_OUT } from '../src/lifecycle/ready.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
-import { actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT } from './lifecycle-fixture.ts';
+import { actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs } from './lifecycle-fixture.ts';
 
 let gate: string;
 let away: AbortController;
@@ -105,6 +105,16 @@ const operation = (change: Partial<OperationRecord>): OperationRecord => ({
   ...change,
 });
 
+/**
+ * Changes what the holder has on record for the start.
+ * @param change - What differs.
+ */
+function holderSays(change: (held: HolderRecord) => Partial<HolderRecord>): void {
+  const path = join(dir, 'game/runs/alpha', runs()[0] ?? '');
+  const held = JSON.parse(readFileSync(path, 'utf8')) as HolderRecord;
+  writeFileSync(path, JSON.stringify({ ...held, ...change(held) }));
+}
+
 describe('adoption of runs that are live when the supervisor starts', () => {
   it('adopts a running server without starting or changing it', async () => {
     const before = await running();
@@ -194,6 +204,23 @@ describe('adoption of runs that are live when the supervisor starts', () => {
     expect(await record()).toMatchObject({ lifecycle: 'starting', run: { runId: run?.runId } });
     release();
     await reaches('running');
+  });
+
+  it('marks a start with no run stale when the holder ran another command', async () => {
+    await begin();
+    await stopSupervisor();
+    const { op } = await current();
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'failed', desired: 'running', detail: TIMED_OUT, op: op });
+    holderSays(({ game }) => ({ game: { ...(game as NonNullable<HolderRecord['game']>), argv: ['/bin/other'] } }));
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'the running command is not the registered one' });
+  });
+
+  it('marks a run the holder could not identify as stale', async () => {
+    await running();
+    holderSays(() => ({ unrecordable: true }));
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'the running game cannot be identified' });
   });
 
   it('updates and notes a run the unit was restarted on', async () => {
