@@ -62,14 +62,15 @@ async function beforeThisBoot(deps: ReconcileDeps, record: StateRecord, holder: 
 }
 
 /**
- * Whether the unit has started since an operation was asked for. systemd gives whole seconds.
+ * Whether the unit has started since an operation was asked for. systemd gives whole seconds, so a start in
+ * the second of the request may be an earlier one and does not count.
  * @param evidence - What can be seen.
  * @param op - The operation.
  * @returns False also when the time of the last start cannot be read.
  */
 function startedSince(evidence: Evidence, op: OperationRecord): boolean {
   const at = evidence.unit?.lastStartedAt;
-  return at !== undefined && Date.parse(at) >= Math.floor(Date.parse(op.requestedAt) / 1000) * 1000;
+  return at !== undefined && Date.parse(at) > Math.floor(Date.parse(op.requestedAt) / 1000) * 1000;
 }
 
 /**
@@ -81,7 +82,7 @@ function startedSince(evidence: Evidence, op: OperationRecord): boolean {
 function launched(found: Found, op: OperationRecord): boolean {
   const { record, evidence } = found;
   const live = evidence.unit !== undefined && !ENDED.has(evidence.unit.activeState);
-  return record.run !== undefined || evidence.holder !== 'absent' || live || startedSince(evidence, op);
+  return record.run !== undefined || typeof evidence.holder !== 'string' || live || startedSince(evidence, op);
 }
 
 /**
@@ -94,7 +95,7 @@ function launched(found: Found, op: OperationRecord): boolean {
 function auditStart(deps: ReconcileDeps, found: Found): void {
   const { op } = found.record;
   if (op?.kind !== 'start' || !launched(found, op)) return;
-  if (!keepStartLine(deps.audit, found.record)) throw new Error('the line of a start cannot be written');
+  if (!keepStartLine(deps, found.record)) throw new Error('the line of a start cannot be written');
 }
 
 /**

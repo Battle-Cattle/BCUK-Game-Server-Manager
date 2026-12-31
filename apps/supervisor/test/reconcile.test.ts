@@ -114,7 +114,8 @@ describe('reconciliation of servers that ended while the supervisor was away', (
   });
 
   it.each<[string, string | undefined, string]>([
-    ['started since it was asked for', '2026-12-30T12:00:00.000Z', 'failed'],
+    ['started since it was asked for', '2026-12-30T12:00:01.000Z', 'failed'],
+    ['started in the second it was asked for', '2026-12-30T12:00:00.000Z', 'starting'],
     ['not started since', '2026-12-30T11:00:00.000Z', 'starting'],
     ['of no known start time', undefined, 'starting'],
   ])('takes a start with no record and a unit %s', async (_, lastStartedAt, lifecycle) => {
@@ -152,6 +153,23 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     await settle({ ...deps, audit: { ...deps.audit, started: () => false } });
     expect(await record()).toMatchObject({ lifecycle: 'starting', op: { attemptId: ATTEMPT } });
     expect(log.error).toHaveBeenCalled();
+  });
+
+  it('writes no line on the strength of a holder record it cannot use', async () => {
+    await holderRecord(START, { startId: STOP });
+    await left({ lifecycle: 'starting', desired: 'running', op: operation() });
+    await settle({ ...ended(), bootedAt: 0 });
+    expect(audited()).toHaveLength(0);
+    expect(await record()).toMatchObject({ op: { attemptId: ATTEMPT } });
+  });
+
+  it('answers busy when the audit file of an earlier start cannot be read', async () => {
+    await holderRecord(START, { runId: RUN, exit: EXIT });
+    await left({ lifecycle: 'starting', desired: 'running', op: operation() });
+    const deps = ended();
+    const unreadable = () => { throw new Error('EIO'); };
+    await expect(start(depsOf({ audit: { ...deps.audit, started: unreadable } }))).rejects.toMatchObject({ code: 'busy' });
+    expect(await record()).toMatchObject({ op: { attemptId: ATTEMPT } });
   });
 
   it('does not let a later start take the line of one it could not write', async () => {

@@ -170,7 +170,7 @@ async function signal(deps: ForceKillDeps, request: ConfirmBody, record: StateRe
   const { run } = record;
   if (run === undefined) throw new RefusedError('conflict');
   // Written if it can be before the operation replaces the start's: a termination is not held up for it.
-  keepStartLine(deps.audit, record);
+  keepStartLine(deps, record);
   const op: KillOperation = {
     kind: 'forceKill',
     attemptId: randomUUID(),

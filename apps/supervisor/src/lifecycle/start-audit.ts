@@ -1,19 +1,26 @@
 import type { StateRecord } from '@gsm/contract/launch';
+import type { Logger } from '@gsm/contract/runtime';
 import type { AuditSink } from '../ipc/audit.ts';
+
+/** Where a start's line is written, and where a failure to is logged. */
+interface Sinks {
+  readonly audit: AuditSink;
+  readonly log: Logger;
+}
 
 /**
  * Makes sure the audit line of a launched start is written while its operation is still on record: a
  * supervisor that stopped before writing it can only rebuild it from there. The line is the start's own, so
  * one already written is not repeated.
- * @param audit - Where the line is written.
+ * @param deps - The audit sink and the logger.
  * @param record - The record, whose operation is about to be dropped or replaced.
- * @returns False when a start's line is not in the file.
+ * @returns False when a start's line is not known to be in the file, also when the file cannot be read.
  */
-export function keepStartLine(audit: AuditSink, record: StateRecord): boolean {
+export function keepStartLine(deps: Sinks, record: StateRecord): boolean {
   const { op, serverId } = record;
   if (op?.kind !== 'start') return true;
   const { userId, role, requestId } = op.actor;
-  return audit.started({
+  const line = {
     serverId,
     userId,
     role,
@@ -23,5 +30,11 @@ export function keepStartLine(audit: AuditSink, record: StateRecord): boolean {
     handoff: 'unknown',
     attempt: { id: op.attemptId, requestedAt: op.requestedAt },
     once: true,
-  });
+  } as const;
+  try {
+    return deps.audit.started(line);
+  } catch (error) {
+    deps.log.error({ serverId, err: error }, 'the audit line of a start cannot be confirmed');
+    return false;
+  }
 }

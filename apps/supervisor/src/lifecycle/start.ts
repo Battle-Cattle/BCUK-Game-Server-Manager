@@ -225,7 +225,7 @@ export async function prepare(deps: StartDeps, request: StartBody, replaces?: st
   const record = await recordOf(deps, serverId);
   await requireIdleUnit(deps, record, replaces);
   // An earlier start still on record launched; the new one must not take its line with it.
-  if (!keepStartLine(deps.audit, record)) throw new RefusedError('busy');
+  if (!keepStartLine(deps, record)) throw new RefusedError('busy');
   const loaded = await deps.store.loadForStart(serverId);
   if (!loaded.ok) throw new RefusedError('refused');
   await requireDirectories(deps, record);
