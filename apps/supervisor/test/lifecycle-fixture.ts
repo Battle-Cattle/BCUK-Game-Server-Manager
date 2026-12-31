@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Registration, ServerStateReport } from '@gsm/contract';
@@ -123,7 +123,7 @@ export const record = async (): Promise<Record<string, unknown>> => ({ ...(await
 export const startFile = (): Record<string, unknown> => JSON.parse(readFileSync(join(dir, 'state/start/alpha.json'), 'utf8')) as Record<string, unknown>;
 export const runs = (): string[] => readdirSync(join(dir, 'game/runs/alpha'));
 export const audited = (type = 'server.start'): Record<string, unknown>[] =>
-  readdirSync(join(dir, 'audit'))
+  (existsSync(join(dir, 'audit')) ? readdirSync(join(dir, 'audit')) : [])
     .flatMap((file) => readFileSync(join(dir, 'audit', file), 'utf8').split('\n').filter(Boolean))
     .map((line) => JSON.parse(line) as Record<string, unknown>)
     .filter((line) => line['type'] === type);

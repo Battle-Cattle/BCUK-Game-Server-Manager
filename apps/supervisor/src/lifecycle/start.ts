@@ -227,19 +227,21 @@ export async function prepare(deps: StartDeps, request: StartBody, replaces?: st
   await requireDirectories(deps, record);
   const argv = await managedCommand(deps, loaded.registration);
   const startId = randomUUID();
+  const attemptId = randomUUID();
   const now = Date.now();
+  const requestedAt = new Date(now).toISOString();
   await writeIntent(deps, record, {
     kind: 'start',
-    attemptId: randomUUID(),
+    attemptId,
     startId,
     actor,
-    requestedAt: new Date(now).toISOString(),
+    requestedAt,
     deadline: new Date(now + loaded.registration.definition.readiness.timeoutMs).toISOString(),
     phase: 'requested',
     prevDesired: record.desired,
     applyUpdate: false,
   });
-  return { serverId, registrationId: record.registrationId, startId, argv };
+  return { serverId, registrationId: record.registrationId, startId, attemptId, requestedAt, argv };
 }
 
 /**
@@ -333,7 +335,8 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
  */
 export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt, handed?: (outcome: SystemctlOutcome) => void): Promise<ServerStateReport> {
   const outcome = await deps.systemctl.start(unitName(attempt.serverId));
-  deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome });
+  const named = { id: attempt.attemptId, requestedAt: attempt.requestedAt };
+  deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome, attempt: named });
   handed?.(outcome);
   try {
     return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));

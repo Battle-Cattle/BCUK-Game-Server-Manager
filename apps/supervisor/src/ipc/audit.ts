@@ -62,6 +62,10 @@ export interface StartRecord {
   readonly outcome: 'success' | 'failure' | 'denied';
   /** What `systemctl start` answered; absent when it was not asked. */
   readonly handoff?: 'done' | 'failed' | 'unknown';
+  /** The start's own name for its line, which reconciliation may write in its place. */
+  readonly attempt?: { readonly id: string; readonly requestedAt: string };
+  /** The line may be there already: it is looked for first. */
+  readonly once?: true;
 }
 
 /** A graceful stop or restart that was asked for, or a stop that ran past its deadline. */
@@ -155,8 +159,9 @@ export interface AuditSink {
    * Writes one audit line for a start. A failed write is logged and remembered, never thrown: a start
    * that systemd was asked for stands.
    * @param record - The start.
+   * @returns False when the line is not in the file.
    */
-  started(record: StartRecord): void;
+  started(record: StartRecord): boolean;
   /**
    * Writes one audit line for a graceful stop or restart. A failed write is logged and remembered,
    * never thrown: a stop that the holder was sent stands. The line of a missed deadline is kept to be
@@ -239,6 +244,19 @@ export function changeEvent(record: ChangeRecord): ActivityEvent {
   const { event, role } = requested(record);
   const details = { definitionHash: record.definitionHash, ...role };
   return { id: randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type: record.type, outcome: record.outcome, details };
+}
+
+/**
+ * The audit event of a start.
+ * @param record - The start.
+ * @returns The event, named for its attempt when it has one, so that writing it again adds nothing.
+ */
+function startLine(record: StartRecord): ActivityEvent {
+  const { event, role } = requested(record);
+  const { outcome, applyUpdate, handoff, attempt } = record;
+  const details = { reason: 'user', applyUpdate, ...(handoff === undefined ? {} : { handoff }), ...role };
+  const named = { id: attempt?.id ?? randomUUID(), occurredAt: attempt?.requestedAt ?? new Date().toISOString() };
+  return { ...named, source: 'supervisor', ...event, type: 'server.start', outcome, details };
 }
 
 /**
@@ -328,11 +346,9 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       );
     },
     started: (record) => {
-      const { event, role } = requested(record);
-      append(
-        { ...event, type: 'server.start', outcome: record.outcome, details: { reason: 'user', applyUpdate: record.applyUpdate, ...(record.handoff === undefined ? {} : { handoff: record.handoff }), ...role } },
-        { type: 'server.start', serverId: record.serverId },
-      );
+      const line = startLine(record);
+      if (record.once === true && confirm(line)) return true;
+      return put(line, { type: 'server.start', serverId: record.serverId });
     },
     stopped: (record) => {
       const { event, role } = requested(record);
