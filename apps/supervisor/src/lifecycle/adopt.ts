@@ -156,7 +156,8 @@ async function restore(deps: AdoptDeps, record: StateRecord, live: Live): Promis
     if (op.kind === 'start') resume(deps, { ...record, lifecycle }, live.argv);
     return;
   }
-  const found = wasReady(run, live.holder) ? { lifecycle: 'running' as const, ...note } : { lifecycle: 'failed' as const, detail: TIMED_OUT };
+  // A restarted run has no deadline, so nothing is lost by saying of it that it was restarted.
+  const found = wasReady(run, live.holder) ? { lifecycle: 'running' as const, ...note } : { lifecycle: 'failed' as const, detail: note.detail ?? TIMED_OUT };
   await save(deps.store, record, { ...found, desired, run });
 }
 

@@ -329,6 +329,14 @@ describe('adoption of runs that are live when the supervisor starts', () => {
     expect(await record()).toMatchObject({ lifecycle: 'stale', op: { attemptId: op?.attemptId }, run: {} });
   });
 
+  it('keeps the note of a restart for a run not yet seen ready', async () => {
+    const { run } = await running();
+    await left({ lifecycle: 'stale', detail: 'the run could not be verified', run: { ...(run as NonNullable<typeof run>), runId: 'a'.repeat(32) } });
+    holderSays(() => ({ readyAt: undefined }));
+    await restartSupervisor();
+    expect(await record()).toMatchObject({ lifecycle: 'failed', detail: 'the server was restarted while the supervisor was away' });
+  });
+
   it('keeps the note of a restart when it lifts a stale mark', async () => {
     const { run } = await running();
     await left({ lifecycle: 'stale', detail: 'the run could not be verified', run: { ...(run as NonNullable<typeof run>), runId: 'a'.repeat(32) } });
