@@ -12,6 +12,8 @@ import { actor, audited, depsOf, fake, record, register, REGISTRATION, script, s
 
 let gate: string;
 let away: AbortController;
+/** What the supervisor that {@link begin} started works with. */
+let supervisor: ReturnType<typeof depsOf>;
 
 beforeEach(async () => {
   await setUp();
@@ -48,17 +50,17 @@ async function reaches(lifecycle: StateRecord['lifecycle']): Promise<void> {
  */
 async function begin(timeoutMs = 60_000): Promise<void> {
   await register({ arguments: ['-e', GATED, join(gate, 'ready')], readiness: readiness(timeoutMs) });
-  await start(depsOf({ signal: away.signal, watchMs: 100 }));
+  supervisor = depsOf({ signal: away.signal, watchMs: 100 });
+  await start(supervisor);
   await vi.waitFor(async () => { expect(await record()).toHaveProperty('run'); }, { timeout: 10_000 });
 }
 
 /**
  * The supervisor stops: its watches end, and a look already queued finishes.
- * @param deps - What it worked with.
  */
-async function stopSupervisor(deps = depsOf()): Promise<void> {
+async function stopSupervisor(): Promise<void> {
   away.abort();
-  await deps.serverLock('alpha', () => Promise.resolve());
+  await supervisor.serverLock('alpha', () => Promise.resolve());
   await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
