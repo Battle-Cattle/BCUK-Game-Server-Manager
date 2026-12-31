@@ -6,7 +6,7 @@ import { adopt, type AdoptDeps } from './adopt.ts';
 import { evidenceOf } from './evidence.ts';
 import type { HolderRead } from './holder-record.ts';
 import type { Evidence } from './report.ts';
-import { ENDED, over, save, startedSince, type Verdict } from './settle.ts';
+import { restartOwed, ENDED, over, save, startedSince, type Verdict } from './settle.ts';
 import { keepStartLine } from './start-audit.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 
@@ -123,17 +123,6 @@ function exitedAway(holder: Exclude<HolderRead, 'unusable'>): Change {
   if (exit === undefined) return over('failed', 'running', 'the server ended and there is no record of how');
   const how = 'code' in exit ? `with code ${String(exit.code)}` : `on ${exit.signal}`;
   return over('failed', 'running', `the game exited unexpectedly ${how}`);
-}
-
-/**
- * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
- * @param record - The record.
- * @param holder - The holder's record.
- * @returns True when a restart is owed (#227).
- */
-function restartOwed(record: StateRecord, holder: HolderRead): boolean {
-  if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
-  return record.registration.definition.expectedRestartExitCodes.includes(holder.exit.code);
 }
 
 /**

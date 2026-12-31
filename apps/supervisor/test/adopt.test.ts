@@ -8,7 +8,7 @@ import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { TIMED_OUT } from '../src/lifecycle/ready.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
-import { actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs, policy, uid } from './lifecycle-fixture.ts';
+import { EXIT, holderRecord, actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs, policy, uid } from './lifecycle-fixture.ts';
 
 let gate: string;
 let away: AbortController;
@@ -47,9 +47,10 @@ async function reaches(lifecycle: StateRecord['lifecycle']): Promise<void> {
 /**
  * Starts the gated game under a supervisor that can be taken away.
  * @param timeoutMs - How long it may take to be ready.
+ * @param expectedRestartExitCodes - The exit codes that ask for a restart.
  */
-async function begin(timeoutMs = 60_000): Promise<void> {
-  await register({ arguments: ['-e', GATED, join(gate, 'ready')], readiness: readiness(timeoutMs) });
+async function begin(timeoutMs = 60_000, expectedRestartExitCodes: number[] = []): Promise<void> {
+  await register({ arguments: ['-e', GATED, join(gate, 'ready')], readiness: readiness(timeoutMs), expectedRestartExitCodes });
   supervisor = depsOf({ signal: away.signal, watchMs: 100 });
   await start(supervisor);
   await vi.waitFor(async () => { expect(await record()).toHaveProperty('run'); }, { timeout: 10_000 });
@@ -154,6 +155,20 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     await reaches('failed');
     expect(await record()).toMatchObject({ detail: 'the unit ended before the start was recorded' });
     expect(await record()).not.toHaveProperty('op');
+  });
+
+  it('keeps a resumed start whose game exited to be started again', async () => {
+    await begin(60_000, [8]);
+    await stopSupervisor();
+    const startId = (await current()).op?.startId ?? '';
+    const shown = script({ shown: unit({ activeState: 'activating', subState: 'start' }) });
+    await restartSupervisor({ systemctl: scripted(shown) });
+    // The game ends, leaving nothing, and its holder records why.
+    await fake.kill(UNIT);
+    await holderRecord(startId, { exit: { ...EXIT, code: 8 } });
+    shown.shown = unit();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await record()).toMatchObject({ lifecycle: 'starting', op: { kind: 'start', startId }, run: { startId } });
   });
 
   it('ends a start whose deadline passed while it was away as failed', async () => {

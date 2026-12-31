@@ -10,7 +10,7 @@ import type { SystemctlOutcome } from '../systemd/client.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
 import { mayEndStart } from './start-audit.ts';
-import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
+import { bind, ENDED, endedStart, hasExit, marked, restartOwed, save, type Attempt, type Verdict, WAIT } from './settle.ts';
 
 /** How often a start that is not yet ready is looked at. */
 const POLL_MS = 500;
@@ -140,16 +140,28 @@ function overdue(record: StateRecord, holder: Evidence['holder']): Verdict {
   return spared ? WAIT : timedOut(record);
 }
 
+/** How a start is being looked at. */
+interface Look {
+  /** What `systemctl start` answered. */
+  readonly outcome: SystemctlOutcome;
+  /** Whether the start is past its deadline. */
+  readonly late: boolean;
+  /** Whether an earlier supervisor made the start. */
+  readonly resumed: boolean;
+}
+
 /**
  * What a look settles for a unit that has ended.
  * @param deps - What watching works with.
  * @param record - The record, still on this start.
  * @param evidence - What can be seen.
- * @param outcome - What `systemctl start` answered.
- * @param late - Whether the start is past its deadline.
+ * @param look - How the start is being looked at.
  * @returns The verdict.
  */
-function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome, late: boolean): Verdict {
+function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, look: Look): Verdict {
+  const { outcome, late } = look;
+  // An expected restart is owed: the start and its run are what reconciliation finds the exit by (#227).
+  if (look.resumed && !evidence.processes && restartOwed(record, evidence.holder)) return { done: true };
   const settled = endedStart(record, evidence, outcome);
   // A settlement held back for the start's audit line is waited for, however late: nothing else would make it.
   if (settled.done) return mayEndStart(deps, record, outcome) ? settled : WAIT;
@@ -173,7 +185,7 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   // What cannot be settled by the deadline, with no live unit to time out, is left to reconciliation (#25).
   // A unit that cannot be read says nothing: looked at again, however late.
   if (unit === undefined) return WAIT;
-  if (ENDED.has(unit.activeState)) return afterEnd(deps, record, evidence, outcome, late);
+  if (ENDED.has(unit.activeState)) return afterEnd(deps, record, evidence, { outcome, late, resumed: attempt.resumed === true });
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
   return !late || found.done || found.change !== undefined ? found : overdue(record, evidence.holder);

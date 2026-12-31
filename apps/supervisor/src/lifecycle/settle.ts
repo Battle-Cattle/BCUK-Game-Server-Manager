@@ -19,6 +19,8 @@ export interface Attempt {
   readonly requestedAt: string;
   /** The command line the holder must have run. */
   readonly argv: readonly string[];
+  /** Watched again by a later supervisor, which must leave what startup reconciliation would (#227). */
+  readonly resumed?: true;
 }
 
 /** What a look at a started unit changes, and whether there is more to wait for. */
@@ -52,6 +54,17 @@ export async function save(store: DefinitionStore, record: StateRecord, change: 
 export function marked(record: StateRecord, lifecycle: ServerState, detail: string): NonNullable<Verdict['change']> {
   const { desired, run, op } = record;
   return { lifecycle, desired, detail, ...(run === undefined ? {} : { run }), ...(op === undefined ? {} : { op }) };
+}
+
+/**
+ * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
+ * @param record - The record.
+ * @param holder - The holder's record.
+ * @returns True when a restart is owed (#227).
+ */
+export function restartOwed(record: StateRecord, holder: HolderRead): boolean {
+  if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
+  return record.registration.definition.expectedRestartExitCodes.includes(holder.exit.code);
 }
 
 /**
