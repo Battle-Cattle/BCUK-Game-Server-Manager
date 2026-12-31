@@ -2,7 +2,8 @@ import { spawnSpec, type Policy, type RunRecord, type StateRecord } from '@gsm/c
 import { stat } from 'node:fs/promises';
 import { verifyRun } from '../identity/verify.ts';
 import type { UnitShow } from '../systemd/client.ts';
-import { checkReady, readyInTime, TIMED_OUT, watchReadiness, type Ready, type ReadyDeps } from './ready.ts';
+import type { ReadyDeps } from './ready.ts';
+import { RESTARTED, resume, settle } from './restore.ts';
 import { type Evidence, stopOverdue } from './report.ts';
 import { bind, ENDED, LEFT_OVER, marked, save } from './settle.ts';
 
@@ -10,9 +11,6 @@ import { bind, ENDED, LEFT_OVER, marked, save } from './settle.ts';
 export interface AdoptDeps extends ReadyDeps {
   readonly policy: Policy;
 }
-
-/** Why a run differs from the one recorded, when the unit was restarted with no operation of the manager's. */
-const RESTARTED = 'the server was restarted while the supervisor was away';
 
 /** A record whose unit is not over, and what is seen of it. */
 interface Found {
@@ -50,22 +48,6 @@ async function markStale(deps: AdoptDeps, record: StateRecord, detail: string): 
 function commandOf(deps: AdoptDeps, record: StateRecord): readonly string[] | undefined {
   const result = spawnSpec(record.registration, deps.policy);
   return result.ok ? [result.spec.executable, ...result.spec.args] : undefined;
-}
-
-/**
- * Watches a start on for readiness, as the supervisor that made it would have. It takes the server's lock
- * for each look, so it is not awaited. What `systemctl start` answered is not known any more.
- * @param deps - What adopting works with.
- * @param record - The record, with its start.
- * @param argv - The registered command line.
- */
-function resume(deps: AdoptDeps, record: StateRecord, argv: readonly string[]): void {
-  const { op, serverId, registrationId } = record;
-  if (op?.startId === undefined) return;
-  const attempt = { serverId, registrationId, startId: op.startId, attemptId: op.attemptId, requestedAt: op.requestedAt, argv };
-  watchReadiness(deps, attempt, 'unknown').catch((error: unknown) => {
-    deps.log.error({ serverId, err: error }, 'the readiness of a start cannot be watched');
-  });
 }
 
 /**
@@ -124,81 +106,6 @@ function restarted(record: StateRecord, live: Live): StateRecord {
   // The deadline was the earlier run's.
   delete next.readyBy;
   return { ...record, run: next, detail: RESTARTED };
-}
-
-/**
- * Whether the holder saw the game ready in time. A run with no deadline only has to have been seen ready.
- * @param run - The run.
- * @param holder - What the holder recorded.
- * @returns True when it did.
- */
-function wasReady(run: RunRecord, holder: Evidence['holder']): holder is Ready {
-  if (run.readyBy !== undefined) return readyInTime(run.readyBy, holder);
-  return typeof holder !== 'string' && holder.game !== undefined && holder.readyAt !== undefined;
-}
-
-/**
- * Lifts the `stale` mark, or `unknown`, from a server whose run is now verified. A stop, restart or forced
- * termination goes on as `stopping` with its operation as it was, and a start is watched on. With no operation,
- * a game not ready by its deadline is still a start that failed, one that was is checked as a watched start is,
- * and a holder's record that cannot be read leaves the server as it is.
- * @param deps - What adopting works with.
- * @param record - The record, its run just verified.
- * @param live - The unit and the holder's record.
- */
-async function restore(deps: AdoptDeps, record: StateRecord, live: Live): Promise<void> {
-  const { run, desired, op } = record;
-  if (run === undefined) return;
-  // What `stale` said no longer holds; the note of a restart does.
-  const note = record.detail === RESTARTED ? { detail: RESTARTED } : {};
-  if (op !== undefined) {
-    const lifecycle = op.kind === 'start' ? ('starting' as const) : ('stopping' as const);
-    await save(deps.store, record, { lifecycle, desired, run, op, ...note });
-    if (op.kind === 'start') resume(deps, { ...record, lifecycle }, live.argv);
-    return;
-  }
-  await restoreIdle(deps, { ...record, run }, live, note);
-}
-
-/**
- * {@link restore} for a run with no operation.
- * @param deps - What adopting works with.
- * @param record - The record, with its run.
- * @param live - The unit and the holder's record.
- * @param note - What to keep saying of a run that goes on.
- * @param note.detail - The note of a restart, where there is one.
- */
-async function restoreIdle(deps: AdoptDeps, record: StateRecord & { run: RunRecord }, live: Live, note: { detail?: string }): Promise<void> {
-  const { run, desired } = record;
-  const { holder, argv } = live;
-  // A record that cannot be read says nothing of whether the game was ready.
-  if (typeof holder === 'string') return;
-  if (!wasReady(run, holder)) {
-    // A restarted run has no deadline, so nothing is lost by saying of it that it was restarted.
-    await save(deps.store, record, { lifecycle: 'failed', desired, detail: note.detail ?? TIMED_OUT, run });
-    return;
-  }
-  const { change } = await checkReady(deps, record, holder, argv);
-  if (change === undefined) return;
-  await save(deps.store, record, change.lifecycle === 'running' ? { ...change, desired, ...note } : change);
-}
-
-/**
- * Stores what a verified run settles. A start that timed out only because the holder could not say in time
- * that the game was ready is corrected. A `stale` mark is lifted.
- * @param deps - What adopting works with.
- * @param record - The record, its run just verified.
- * @param live - The unit and the holder's record.
- */
-async function settle(deps: AdoptDeps, record: StateRecord, live: Live): Promise<void> {
-  const { run, lifecycle, detail } = record;
-  const { holder, argv } = live;
-  if (lifecycle === 'failed' && detail === TIMED_OUT && readyInTime(run?.readyBy, holder)) {
-    const { change } = await checkReady(deps, record, holder, argv);
-    if (change !== undefined) await save(deps.store, record, change);
-    return;
-  }
-  if (lifecycle === 'stale' || lifecycle === 'unknown') await restore(deps, record, live);
 }
 
 /**
