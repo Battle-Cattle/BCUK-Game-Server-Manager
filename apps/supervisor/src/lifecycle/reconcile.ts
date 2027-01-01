@@ -1,24 +1,18 @@
 import { uptime } from 'node:os';
 import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
-import type { Logger } from '@gsm/contract/runtime';
 import { readBootId } from '../identity/proc.ts';
 import type { AuditSink } from '../ipc/audit.ts';
-import type { KeyedLock } from '../registration/lock.ts';
-import type { DefinitionStore } from '../store/definitions.ts';
-import { evidenceOf, type EvidenceDeps } from './evidence.ts';
+import { adopt, type AdoptDeps } from './adopt.ts';
+import { evidenceOf } from './evidence.ts';
 import type { HolderRead } from './holder-record.ts';
 import type { Evidence } from './report.ts';
-import { ENDED, over, save, type Verdict } from './settle.ts';
+import { restartOwed, ENDED, over, save, startedSince, type Verdict } from './settle.ts';
 import { keepStartLine } from './start-audit.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 
 /** What settling the records a supervisor finds at startup works with. */
-export interface ReconcileDeps extends EvidenceDeps {
-  readonly store: DefinitionStore;
+export interface ReconcileDeps extends AdoptDeps {
   readonly audit: AuditSink;
-  readonly log: Logger;
-  /** The per-server lock that every writer of a server's record takes. */
-  readonly serverLock: KeyedLock;
   /** When this boot began, in milliseconds since the epoch; only tests set it. */
   readonly bootedAt?: number;
 }
@@ -59,18 +53,6 @@ async function beforeThisBoot(deps: ReconcileDeps, record: StateRecord, holder: 
   }
   const bootedAt = deps.bootedAt ?? Date.now() - uptime() * 1000;
   return record.op !== undefined && Date.parse(record.op.requestedAt) < bootedAt;
-}
-
-/**
- * Whether the unit has started since an operation was asked for. systemd gives whole seconds, so a start in
- * the second of the request may be an earlier one and does not count.
- * @param evidence - What can be seen.
- * @param op - The operation.
- * @returns False also when the time of the last start cannot be read.
- */
-function startedSince(evidence: Evidence, op: OperationRecord): boolean {
-  const at = evidence.unit?.lastStartedAt;
-  return at !== undefined && Date.parse(at) > Math.floor(Date.parse(op.requestedAt) / 1000) * 1000;
 }
 
 /**
@@ -144,17 +126,6 @@ function exitedAway(holder: Exclude<HolderRead, 'unusable'>): Change {
 }
 
 /**
- * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
- * @param record - The record.
- * @param holder - The holder's record.
- * @returns True when a restart is owed (#227).
- */
-function restartOwed(record: StateRecord, holder: HolderRead): boolean {
-  if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
-  return record.registration.definition.expectedRestartExitCodes.includes(holder.exit.code);
-}
-
-/**
  * What the end of a unit settles for a server that is wanted running, in this boot.
  * @param found - The record and what is seen.
  * @returns The change, or undefined while something is still owed or cannot be explained.
@@ -199,7 +170,8 @@ function stopUntold(found: Found): boolean {
 }
 
 /**
- * Settles one server's record. Nothing is started and nothing is signalled. The caller holds its lock.
+ * Settles or adopts one server's record. Nothing is started and nothing is signalled. The caller holds its
+ * lock.
  * @param deps - What reconciliation works with.
  * @param serverId - The server.
  */
@@ -209,8 +181,12 @@ async function reconcile(deps: ReconcileDeps, serverId: string): Promise<void> {
   const evidence = await evidenceOf(deps, record);
   const found: Found = { record, evidence, rebooted: await beforeThisBoot(deps, record, evidence.holder) };
   auditStart(deps, found);
-  // A live unit, or one with processes left, is adopted or marked by #225 and #226.
-  if (!nothingLeft(evidence) || stopUntold(found)) return;
+  // A live unit, or one with processes left, is adopted or marked. What it has in flight is #226's.
+  if (!nothingLeft(evidence)) {
+    await adopt(deps, found);
+    return;
+  }
+  if (stopUntold(found)) return;
   auditTimeout(deps, record, evidence);
   const change = endedChange(found);
   if (change === undefined) return;
@@ -220,7 +196,8 @@ async function reconcile(deps: ReconcileDeps, serverId: string): Promise<void> {
 
 /**
  * Settles every server's record at startup. Every lock is asked for before the first wait, so a request for
- * a server is served after its record is settled. One that fails is logged and left as it is.
+ * a server is served after its record is settled. One that fails is logged and left as it is. A start still
+ * under way is watched on after this has returned.
  * @param deps - What reconciliation works with.
  * @param serverIds - The registered servers.
  */

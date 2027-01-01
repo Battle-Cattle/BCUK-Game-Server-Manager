@@ -1,5 +1,5 @@
 import type { ServerState } from '@gsm/contract';
-import type { RunRecord, StateRecord } from '@gsm/contract/launch';
+import type { OperationRecord, RunRecord, StateRecord } from '@gsm/contract/launch';
 import { unitName } from '../identity/verify.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
@@ -19,6 +19,8 @@ export interface Attempt {
   readonly requestedAt: string;
   /** The command line the holder must have run. */
   readonly argv: readonly string[];
+  /** Watched again by a later supervisor, which must leave what startup reconciliation would (#227). */
+  readonly resumed?: true;
 }
 
 /** What a look at a started unit changes, and whether there is more to wait for. */
@@ -52,6 +54,17 @@ export async function save(store: DefinitionStore, record: StateRecord, change: 
 export function marked(record: StateRecord, lifecycle: ServerState, detail: string): NonNullable<Verdict['change']> {
   const { desired, run, op } = record;
   return { lifecycle, desired, detail, ...(run === undefined ? {} : { run }), ...(op === undefined ? {} : { op }) };
+}
+
+/**
+ * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
+ * @param record - The record.
+ * @param holder - The holder's record.
+ * @returns True when a restart is owed (#227).
+ */
+export function restartOwed(record: StateRecord, holder: HolderRead): boolean {
+  if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
+  return record.registration.definition.expectedRestartExitCodes.includes(holder.exit.code);
 }
 
 /**
@@ -96,6 +109,7 @@ function runFrom(record: StateRecord, unit: UnitShow, holder: HolderRead): { run
     workingDirectory: record.directories.working,
     definitionHash: record.definitionHash,
     startedAt: new Date().toISOString(),
+    ...(record.op?.deadline === undefined ? {} : { readyBy: record.op.deadline }),
     supervisorUid: process.getuid?.() ?? 0,
   };
   return { run, argv };
@@ -123,17 +137,30 @@ export function bind(record: StateRecord, unit: UnitShow, holder: HolderRead, ar
 }
 
 /**
+ * Whether the unit has started since an operation was asked for. systemd gives whole seconds, so a start in
+ * the second of the request may be an earlier one and does not count.
+ * @param evidence - What can be seen.
+ * @param op - The operation.
+ * @returns False also when the time of the last start cannot be read.
+ */
+export function startedSince(evidence: Evidence, op: OperationRecord | undefined): boolean {
+  const at = evidence.unit?.lastStartedAt;
+  return at !== undefined && op !== undefined && Date.parse(at) > Math.floor(Date.parse(op.requestedAt) / 1000) * 1000;
+}
+
+/**
  * A unit that systemd started, or may have, and that has ended.
  * @param record - The record.
  * @param evidence - What can be seen.
  * @param outcome - What `systemctl start` answered.
- * @returns The verdict: over only when the holder recorded the exit, or systemd said it started the unit
- * and the holder left no record. Anything else is left to reconciliation (#25).
+ * @returns The verdict: over only when the holder recorded the exit, or systemd said or shows that it started
+ * the unit and the holder left no record. Anything else is left to reconciliation (#25).
  */
 export function endedStart(record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome): Verdict {
   const { holder, processes } = evidence;
   if (processes) return WAIT;
   if (hasExit(holder)) return { done: true, change: over('failed', record.desired, 'the game has exited') };
-  if (holder !== 'absent' || outcome !== 'done') return WAIT;
+  const launched = outcome === 'done' || (outcome === 'unknown' && startedSince(evidence, record.op));
+  if (holder !== 'absent' || !launched) return WAIT;
   return { done: true, change: over('failed', record.desired, 'the unit ended before the start was recorded') };
 }

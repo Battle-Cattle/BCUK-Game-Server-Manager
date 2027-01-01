@@ -260,13 +260,16 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     expect(await record()).toMatchObject({ lifecycle: 'stopped', desired: 'running', detail: 'the update was interrupted', op });
   });
 
-  it.each<[string, Partial<UnitShow> | 'unreadable']>([
-    ['a live unit', active],
-    ['a unit that cannot be read', 'unreadable'],
-  ])('leaves %s as it is', async (_, shown) => {
+  it('leaves the record of a unit that cannot be read as it is', async () => {
     await left({ lifecycle: 'running', desired: 'running', run: await runOf() });
-    await settle(depsOf({ systemctl: scripted(script({ shown: shown === 'unreadable' ? undefined : unit(shown) })) }));
+    await settle(depsOf({ systemctl: scripted(script({ shown: undefined })) }));
     expect(await record()).toMatchObject({ lifecycle: 'running', run: { runId: RUN } });
+  });
+
+  it('marks a live unit whose recorded game is gone as stale, keeping the run', async () => {
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf() });
+    await settle(depsOf({ systemctl: scripted(script({ shown: active })) }));
+    expect(await record()).toMatchObject({ lifecycle: 'stale', detail: 'the run could not be verified', run: { runId: RUN } });
   });
 
   it('frees a stale server once nothing of it is left', async () => {
