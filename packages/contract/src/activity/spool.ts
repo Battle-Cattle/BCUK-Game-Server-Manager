@@ -37,7 +37,7 @@ function hasUnfinishedTail(fd: number): boolean {
  * @throws {Error} When the file accepts no more bytes before the record is complete.
  */
 function writeAll(fd: number, bytes: Buffer, write: WriteFn): void {
-  let done: number = 0;
+  let done = 0;
   while (done < bytes.length) {
     const wrote: number = write(fd, bytes.subarray(done));
     if (wrote <= 0) throw new Error('audit file did not accept the whole record');

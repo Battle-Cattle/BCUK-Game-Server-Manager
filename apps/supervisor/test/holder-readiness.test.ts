@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listensOn } from '../src/holder/listening.ts';
 import { run } from '../src/holder/main.ts';
 import { createReadiness } from '../src/holder/readiness.ts';
+import type { Logger } from '@gsm/contract/runtime';
 
 const uid = process.getuid?.() ?? 0;
 const START = '11111111-1111-4111-8111-111111111111';
@@ -185,7 +186,7 @@ describe('readiness in the holder', () => {
 
 describe('createReadiness', () => {
   /** A logger for a watch that should log nothing; asserted here, where no parameter type is there to accept it. */
-  const silent = {} as never;
+  const silent = {} as unknown as Logger;
 
   it('dates readiness from when the signal was seen, not from when it is recorded', async () => {
     const added: Partial<HolderRecord>[] = [];
