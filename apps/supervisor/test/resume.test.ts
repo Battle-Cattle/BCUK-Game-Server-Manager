@@ -102,7 +102,7 @@ const restartSupervisor = (change: Partial<ReconcileDeps> = {}): Promise<void> =
  * @param drops - How many it drops.
  * @returns The console directory it is under, and its server.
  */
-async function deaf(drops: number): Promise<{ consoleDir: string; close: () => void }> {
+async function deaf(drops: number): Promise<{ consoleDir: string; taken: () => number; close: () => void }> {
   const consoleDir = join(gate, 'deaf');
   const path = holderSocketPath(consoleDir, 'alpha');
   mkdirSync(dirname(path), { recursive: true });
@@ -118,7 +118,7 @@ async function deaf(drops: number): Promise<{ consoleDir: string; close: () => v
     socket.on('error', () => real.destroy());
   });
   await new Promise<void>((resolve) => server.listen(path, resolve));
-  return { consoleDir, close: () => { server.close(); } };
+  return { consoleDir, taken: () => taken, close: () => { server.close(); } };
 }
 
 // Each case runs real processes, which a loaded machine is slow to start.
@@ -205,6 +205,31 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     open();
     await reaches('stopped');
     expect(audited('server.stop')).toMatchObject([{ details: { handoff: 'unknown' } }, { details: { handoff: 'done' } }]);
+    socket.close();
+  });
+
+  it('does not move the deadline of a stop that goes unanswered, and reports it missed', async () => {
+    await running();
+    await left({ deadline: PAST });
+    const socket = await deaf(Number.POSITIVE_INFINITY);
+    await restartSupervisor({ consoleDir: socket.consoleDir });
+    await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(2); }, { timeout: 10_000 });
+    expect(await current()).toMatchObject({ op: { deadline: PAST, phase: 'timed-out' } });
+    expect(audited('server.stop').filter((line) => (line['details'] as { timedOut?: boolean }).timedOut === true)).toHaveLength(1);
+    socket.close();
+  });
+
+  it('sends a stop again when the resend of one read as accepted gets no answer', async () => {
+    await running();
+    await left();
+    const first = new AbortController();
+    await restartSupervisor({ signal: first.signal });
+    first.abort();
+    await supervisor.serverLock('alpha', () => Promise.resolve());
+    expect(held().stopAccepted).toMatchObject({ attemptId: ATTEMPT });
+    const socket = await deaf(Number.POSITIVE_INFINITY);
+    await restartSupervisor({ consoleDir: socket.consoleDir });
+    await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(2); }, { timeout: 10_000 });
     socket.close();
   });
 

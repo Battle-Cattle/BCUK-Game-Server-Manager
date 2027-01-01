@@ -9,7 +9,7 @@ import type { Evidence } from './report.ts';
 import { wasReady } from './restore.ts';
 import { marked, save } from './settle.ts';
 import { audit, type Kind } from './stop-audit.ts';
-import type { StopDeps } from './stop-watch.ts';
+import { noteDeadline, type StopDeps } from './stop-watch.ts';
 import { requireVerified, STOP_MS } from './stop.ts';
 
 /** What is said of a forced termination an earlier supervisor asked for and that has not ended the game. */
@@ -51,24 +51,22 @@ function acceptedAt(holder: HolderRead, op: OperationRecord): string | undefined
 async function clear(deps: StopDeps, stopping: Stopping, holder: HolderRead): Promise<void> {
   const { record, op, run } = stopping;
   const state = wasReady(run, holder) ? { lifecycle: 'running' as const } : { lifecycle: 'failed' as const, detail: TIMED_OUT };
-  audit(deps, op.kind as Kind, { serverId: record.serverId, actor: op.actor }, { outcome: 'failure', handoff: 'failed' });
   await save(deps.store, record, { ...state, desired: op.prevDesired, run });
+  // Only now: a stop left on the record is sent again, so its refusal is not final before that.
+  audit(deps, op.kind as Kind, { serverId: record.serverId, actor: op.actor }, { outcome: 'failure', handoff: 'failed' });
 }
 
 /**
  * Gives a stop that is only now delivered its whole time again.
  * @param deps - What resuming works with.
  * @param stopping - The stop.
- * @returns The stop as it is now stored.
  */
-async function renew(deps: StopDeps, stopping: Stopping): Promise<Stopping> {
+async function renew(deps: StopDeps, stopping: Stopping): Promise<void> {
   const { record, op, run } = stopping;
   const { stop } = record.registration.definition;
   const timeout = stop.kind === 'none' ? 0 : Math.min(stop.timeoutMs, deps.policy.caps.stopTimeoutMs);
   const next = { ...op, phase: 'requested', deadline: new Date(Date.now() + timeout).toISOString() };
-  const renewed = { ...record, lifecycle: 'stopping' as const, op: next };
   await save(deps.store, record, { lifecycle: 'stopping', desired: record.desired, run, op: next });
-  return { record: renewed, op: next, run };
 }
 
 /**
@@ -99,29 +97,32 @@ async function turnedDown(deps: StopDeps, stopping: Stopping, code: ErrorCode, h
 
 /**
  * Sends a stop to the holder under its own `attemptId`, which the holder carries out once however often it
- * is sent. So a stop read as accepted is sent too: the holder may have taken that back since.
+ * is sent. So a stop read as accepted is sent too: the holder may have taken that back since. Its deadline
+ * is moved only once it is known to be handed over.
  * @param deps - What resuming works with.
  * @param stopping - The stop, on a run just verified.
- * @param before - When the holder's record said it was accepted, if it did.
+ * @param evidence - What was seen before it was sent.
  * @returns What is left to do.
  */
-async function deliver(deps: StopDeps, stopping: Stopping, before: string | undefined): Promise<Resumed> {
-  const current = before === undefined ? await renew(deps, stopping) : stopping;
-  const { record, op, run } = current;
+async function deliver(deps: StopDeps, stopping: Stopping, evidence: Evidence): Promise<Resumed> {
+  const { record, op, run } = stopping;
   const { serverId } = record;
+  const before = acceptedAt(evidence.holder, op);
   const answer = await askHolder(holderSocketPath(deps.consoleDir, serverId), 'stop', { startId: run.startId, attemptId: op.attemptId, actor: op.actor }, STOP_MS);
   const holder = await readHolderRecord(deps.gameStateDir, serverId, run.startId);
-  if (answer.kind === 'refused') return turnedDown(deps, current, answer.code, holder);
+  if (answer.kind === 'refused') return turnedDown(deps, stopping, answer.code, holder);
   const after = acceptedAt(holder, op);
-  // Not answered, and not on the holder's record: it may never have arrived, so it is sent again.
-  if (answer.kind !== 'ok' && after === undefined) {
-    if (answer.kind === 'no-answer') sayUnanswered(deps, current);
+  // Not answered, and the holder's record says nothing new: it may not have arrived, so it is sent again.
+  if (answer.kind !== 'ok' && (after === undefined || after === before)) {
+    if (answer.kind === 'no-answer' && before === undefined) sayUnanswered(deps, stopping);
+    await noteDeadline(deps, record, evidence);
     return 'retry';
   }
-  // Accepted anew: the first acceptance had been taken back, so the game only now has the stop.
-  const anew = before !== undefined && after !== undefined && after !== before;
-  if (anew) await renew(deps, current);
-  if (before === undefined || anew) audit(deps, op.kind as Kind, { serverId, actor: op.actor }, { outcome: 'success', handoff: answer.kind === 'ok' ? 'done' : 'unknown' });
+  // Newly handed over, or accepted anew after the first acceptance was taken back: the game only now has it.
+  if (before === undefined || (after !== undefined && after !== before)) {
+    await renew(deps, stopping);
+    audit(deps, op.kind as Kind, { serverId, actor: op.actor }, { outcome: 'success', handoff: answer.kind === 'ok' ? 'done' : 'unknown' });
+  }
   return 'watch';
 }
 
@@ -139,8 +140,7 @@ async function resumeStop(deps: StopDeps, stopping: Stopping, evidence: Evidence
   if (holder === 'unusable') return 'retry';
   // A game that has ended, or a unit on its way down, has nothing to be sent.
   if ((holder !== 'absent' && holder.exit !== undefined) || unit?.activeState === 'deactivating') return 'watch';
-  const before = acceptedAt(holder, op);
-  if (before === undefined && op.inactivity === true) {
+  if (acceptedAt(holder, op) === undefined && op.inactivity === true) {
     await clear(deps, stopping, holder);
     return 'cleared';
   }
@@ -150,7 +150,7 @@ async function resumeStop(deps: StopDeps, stopping: Stopping, evidence: Evidence
     if (error instanceof RefusedError) return 'retry';
     throw error;
   }
-  return deliver(deps, stopping, before);
+  return deliver(deps, stopping, evidence);
 }
 
 /**

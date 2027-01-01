@@ -42,6 +42,18 @@ async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord,
 }
 
 /**
+ * Records a missed deadline of a stop that no watch is on yet. The caller holds the server's lock.
+ * @param deps - What stopping works with.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ */
+export async function noteDeadline(deps: StopDeps, record: StateRecord, evidence: Evidence): Promise<void> {
+  if (record.op === undefined) return;
+  auditTimeout(deps, record, evidence);
+  await overdue(deps, record, record.op, evidence);
+}
+
+/**
  * Launches the start half of a restart. A start systemd refused is the restart's failure too.
  * @param deps - What stopping works with.
  * @param request - The restart.

@@ -166,7 +166,7 @@ describe('reconciliation of servers that ended while the supervisor was away', (
     await left({ lifecycle: 'starting', desired: 'running', op });
     await settle(launchedSince());
     await left({ lifecycle: 'starting', desired: 'running', op });
-    await settle();
+    await settle(launchedSince());
     expect(audited()).toMatchObject([{ id: ATTEMPT, occurredAt: REQUESTED, requestId: actor.requestId, outcome: 'success', details: { handoff: 'unknown' } }]);
   });
 
