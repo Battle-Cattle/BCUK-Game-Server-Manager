@@ -14,8 +14,11 @@ export interface UnitShow {
   readonly invocationId: string;
   /** The unit's cgroup path; empty while it has none. */
   readonly controlGroup: string;
-  /** When the unit last began to start (UTC); absent when it has not, or that cannot be read. */
-  readonly lastStartedAt?: string;
+  /**
+   * When the unit last began to start, as `CLOCK_MONOTONIC` microseconds of this boot: `0` when it has not, or
+   * systemd has since forgotten it. Absent when it cannot be read.
+   */
+  readonly lastStartedMonotonicUs?: string;
 }
 
 /**
@@ -57,21 +60,9 @@ const PROPERTIES = {
   controlGroup: ['ControlGroup', /^(?:\/.{0,4000})?$/u],
 } as const;
 
-/** When the unit last left `inactive`, which `systemctl` prints as `Thu 2026-12-31 03:00:00 UTC`. */
-const STARTED_PROPERTY = 'InactiveExitTimestamp';
-const UTC_TIMESTAMP = /^[A-Za-z]{3} (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/u;
-
-/**
- * Reads the time of a unit's last start. Nothing else of the answer depends on it.
- * @param value - The property's value, or undefined when it was not printed.
- * @returns The time, or undefined for a unit never started and for anything unreadable.
- */
-function startedAt(value: string | undefined): string | undefined {
-  const match = UTC_TIMESTAMP.exec(value ?? '');
-  if (match === null) return undefined;
-  const at = new Date(`${String(match[1])}T${String(match[2])}Z`);
-  return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
-}
+/** When the unit last left `inactive`. A wall-clock time would not do: the clock can be stepped. */
+const STARTED_PROPERTY = 'InactiveExitTimestampMonotonic';
+const MICROSECONDS = /^\d{1,20}$/u;
 
 /**
  * Whether a name is a server's unit, the only kind the supervisor may name (ADR 0002 section 5, rule 1).
@@ -104,8 +95,8 @@ function parseShow(text: string): UnitShow | undefined {
     if (value === undefined || !shape.test(value)) return undefined;
     fields.push([field, value]);
   }
-  const lastStartedAt = startedAt(values.get(STARTED_PROPERTY));
-  if (lastStartedAt !== undefined) fields.push(['lastStartedAt', lastStartedAt]);
+  const started = values.get(STARTED_PROPERTY) ?? '';
+  if (MICROSECONDS.test(started)) fields.push(['lastStartedMonotonicUs', started]);
   return Object.fromEntries(fields) as unknown as UnitShow;
 }
 

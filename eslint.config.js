@@ -15,6 +15,7 @@ const NEEDS_RESOLVED_TYPES = [
   '@typescript-eslint/no-unsafe-assignment',
   '@typescript-eslint/no-unsafe-call',
   '@typescript-eslint/no-unsafe-member-access',
+  '@typescript-eslint/no-unsafe-never',
   '@typescript-eslint/no-unsafe-return',
   '@typescript-eslint/no-redundant-type-constituents',
   '@typescript-eslint/restrict-template-expressions',

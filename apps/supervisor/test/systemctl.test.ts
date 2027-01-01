@@ -35,18 +35,18 @@ describe('the systemctl client', () => {
       invocationId: INVOCATION,
       controlGroup: '/gsm.slice/gsm-server@alpha.service',
     });
-    expect(called()).toEqual(['--no-ask-password', 'show', '--property=ActiveState,SubState,Result,InvocationID,ControlGroup,InactiveExitTimestamp', '--', UNIT]);
+    expect(called()).toEqual(['--no-ask-password', 'show', '--property=ActiveState,SubState,Result,InvocationID,ControlGroup,InactiveExitTimestampMonotonic', '--', UNIT]);
   });
 
-  it('reads when the unit last started', async () => {
-    const answer = await answering([...ANSWER, 'InactiveExitTimestamp=Thu 2026-12-31 03:04:05 UTC']).show(UNIT);
-    expect(answer?.lastStartedAt).toBe('2026-12-31T03:04:05.000Z');
+  it.each(['0', '123456789'])('reads %s as when the unit last started, on the monotonic clock', async (value) => {
+    const answer = await answering([...ANSWER, `InactiveExitTimestampMonotonic=${value}`]).show(UNIT);
+    expect(answer?.lastStartedMonotonicUs).toBe(value);
   });
 
-  it.each(['', 'n/a', 'Thu 2026-12-31 03:04:05 CET', 'Thu 2026-13-31 03:04:05 UTC'])('reads no last start from %j, and the rest as usual', async (value) => {
-    const answer = await answering([...ANSWER, `InactiveExitTimestamp=${value}`]).show(UNIT);
+  it.each(['', 'n/a', '-1', '1.5'])('reads no last start from %j, and the rest as usual', async (value) => {
+    const answer = await answering([...ANSWER, `InactiveExitTimestampMonotonic=${value}`]).show(UNIT);
     expect(answer).toMatchObject({ activeState: 'active' });
-    expect(answer).not.toHaveProperty('lastStartedAt');
+    expect(answer).not.toHaveProperty('lastStartedMonotonicUs');
   });
 
   it('reads a unit that has never run', async () => {

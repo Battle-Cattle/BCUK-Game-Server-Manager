@@ -42,6 +42,18 @@ async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord,
 }
 
 /**
+ * Records a missed deadline of a stop that no watch is on yet. The caller holds the server's lock.
+ * @param deps - What stopping works with.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ */
+export async function noteDeadline(deps: StopDeps, record: StateRecord, evidence: Evidence): Promise<void> {
+  if (record.op === undefined) return;
+  auditTimeout(deps, record, evidence);
+  await overdue(deps, record, record.op, evidence);
+}
+
+/**
  * Launches the start half of a restart. A start systemd refused is the restart's failure too.
  * @param deps - What stopping works with.
  * @param request - The restart.
@@ -87,7 +99,7 @@ async function saveRefused(deps: StopDeps, record: StateRecord): Promise<void> {
 async function startAgain(deps: StopDeps, record: StateRecord, op: OperationRecord, watch: Watch): Promise<Looked> {
   const request = { serverId: record.serverId, actor: op.actor };
   try {
-    return { start: await prepare(deps, request, op.attemptId), request };
+    return { start: await prepare(deps, request, { replaces: op.attemptId }), request };
   } catch (error) {
     // Anything else is tried again. A restart no longer on record by then is recorded as failed by that look.
     if (!(error instanceof RefusedError)) throw error;

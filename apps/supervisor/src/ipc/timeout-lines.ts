@@ -65,6 +65,20 @@ function flush(lines: Lines): void {
 }
 
 /**
+ * Whether a line of the same ID is in its month's file.
+ * @param lines - What it works with.
+ * @param line - The line.
+ * @returns False also when the file cannot be read: writing it again adds no second event.
+ */
+function written(lines: Lines, line: ActivityEvent): boolean {
+  try {
+    return confirmAuditLine(lines.auditDir, line);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether the line reached the file, now or since it was held.
  * @param lines - What it works with.
  * @param line - The line.
@@ -74,6 +88,8 @@ function flush(lines: Lines): void {
 function reached(lines: Lines, line: ActivityEvent, before: ActivityEvent | undefined): boolean {
   if (lines.placed.has(line.id)) return true;
   if (before !== undefined) return place(lines, before);
+  // A supervisor that stopped before recording that it wrote the line finds it here.
+  if (written(lines, line)) return true;
   if (!lines.write(line)) return false;
   flush(lines);
   return true;

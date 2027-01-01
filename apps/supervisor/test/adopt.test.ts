@@ -8,7 +8,7 @@ import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { TIMED_OUT } from '../src/lifecycle/ready.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
-import { EXIT, holderRecord, actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs, policy, uid } from './lifecycle-fixture.ts';
+import { monotonic, EXIT, holderRecord, actor, audited, depsOf, fake, record, register, REGISTRATION, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, dir, runs, policy, uid } from './lifecycle-fixture.ts';
 
 let gate: string;
 let away: AbortController;
@@ -50,7 +50,8 @@ async function reaches(lifecycle: StateRecord['lifecycle']): Promise<void> {
  * @param expectedRestartExitCodes - The exit codes that ask for a restart.
  */
 async function begin(timeoutMs = 60_000, expectedRestartExitCodes: number[] = []): Promise<void> {
-  await register({ arguments: ['-e', GATED, join(gate, 'ready')], readiness: readiness(timeoutMs), expectedRestartExitCodes });
+  const stop = { kind: 'stdin-command' as const, command: 'stop', timeoutMs: 30_000 };
+  await register({ arguments: ['-e', GATED, join(gate, 'ready')], readiness: readiness(timeoutMs), expectedRestartExitCodes, stop });
   supervisor = depsOf({ signal: away.signal, watchMs: 100 });
   await start(supervisor);
   await vi.waitFor(async () => { expect(await record()).toHaveProperty('run'); }, { timeout: 10_000 });
@@ -151,7 +152,7 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     rmSync(join(dir, 'game/runs/alpha', runs()[0] ?? ''));
     const shown = script({ shown: unit({ activeState: 'activating', subState: 'start' }) });
     await restartSupervisor({ systemctl: scripted(shown) });
-    shown.shown = unit({ lastStartedAt: new Date(Date.now() + 2000).toISOString() });
+    shown.shown = unit({ lastStartedMonotonicUs: monotonic(1000) });
     await reaches('failed');
     expect(await record()).toMatchObject({ detail: 'the unit ended before the start was recorded' });
     expect(await record()).not.toHaveProperty('op');
@@ -284,12 +285,13 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     expect(fake.launches(UNIT)).toBe(1);
   });
 
-  it.each<[OperationRecord['kind']]>([['stop'], ['restart'], ['forceKill']])('leaves a %s in flight as it is', async (kind) => {
+  it.each<[OperationRecord['kind']]>([['stop'], ['restart'], ['forceKill']])('keeps the run and attempt of a %s in flight', async (kind) => {
     const { run } = await running();
-    await left({ lifecycle: 'stopping', op: operation({ kind, runId: run?.runId, startId: run?.startId }) });
-    const before = await current();
+    const op = operation({ kind, runId: run?.runId, startId: run?.startId });
+    await left({ lifecycle: 'stopping', op });
     await restartSupervisor();
-    expect(await current()).toEqual(before);
+    expect(await record()).toMatchObject({ lifecycle: 'stopping', run, op: { kind, attemptId: op.attemptId } });
+    expect(fake.launches(UNIT)).toBe(1);
   });
 
   it('marks a live unit with no record of a start as stale', async () => {
@@ -361,7 +363,7 @@ describe('adoption of runs that are live when the supervisor starts', { timeout:
     await left({ lifecycle: 'stale', op });
     const kill = vi.spyOn(fake, 'kill');
     await restartSupervisor();
-    expect(await record()).toMatchObject({ lifecycle: 'stopping', op });
+    expect(await record()).toMatchObject({ lifecycle: 'stopping', op: { kind, attemptId: op.attemptId } });
     expect(kill).not.toHaveBeenCalled();
   });
 

@@ -11,7 +11,7 @@ import { askHolder, type HolderAnswer } from '../holder/client.ts';
 import { holderSocketPath } from '../holder/socket-path.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf } from './evidence.ts';
-import { reportOf, stopOverdue, stopPastDeadline } from './report.ts';
+import { reportOf, stopOverdue, stopPastDeadline, unreadableReport } from './report.ts';
 import { marked, save, type Attempt, type Verdict } from './settle.ts';
 import { prepare } from './start.ts';
 import { audit, auditTimeout, nothingLeft, type Kind, type StopBody } from './stop-audit.ts';
@@ -20,16 +20,21 @@ import { follow, launchAgain, saveStopped, type StopDeps } from './stop-watch.ts
 /** How long a stop is watched before it is answered. */
 const WATCH_MS = 2000;
 /** How long the holder has to acknowledge a stop: it waits at most a second for its write. */
-const STOP_MS = 5000;
+export const STOP_MS = 5000;
+/** How often a record is tried again that cannot be put back. */
+const RESTORE_MS = 5000;
+
+/** What is answered when a stop the holder refused cannot be taken off the record. */
+const UNRECORDED = 'the stop was refused, but that could not be recorded, so it may still be carried out';
 
 /** A stop's operation record, which names the run it acts on. */
 type StopOperation = OperationRecord & { readonly deadline: string };
 
 /**
- * What the request settled under the lock: a stop to watch, a server with nothing left to stop, or, for a
- * restart of such a server, the start to launch.
+ * What the request settled under the lock: a stop to watch, a server with nothing left to stop, for a
+ * restart of such a server the start to launch, or a refusal that could not be recorded.
  */
-type Begun = { readonly watch: string } | { readonly start: Attempt } | { readonly over: true };
+type Begun = { readonly watch: string } | { readonly start: Attempt } | { readonly over: true } | { readonly unrecorded: true };
 
 /**
  * Verifies the recorded run immediately before it is signalled (ADR 0002 section 5). A mismatch, or a
@@ -73,10 +78,10 @@ function refusalOf(answer: HolderAnswer): ErrorCode {
  * @param kind - What was asked.
  * @param request - The request.
  * @param record - The record, read under the lock still held.
- * @returns The `attemptId` of the stop.
+ * @returns The stop to watch, or that the holder refused it and the record still holds it.
  * @throws {RefusedError} As {@link requireVerified}, or when the holder refuses.
  */
-async function send(deps: StopDeps, kind: Kind, request: StopBody, record: StateRecord): Promise<string> {
+async function send(deps: StopDeps, kind: Kind, request: StopBody, record: StateRecord): Promise<Begun> {
   const run = await requireVerified(deps, record);
   const { stop } = record.registration.definition;
   if (stop.kind === 'none') throw new RefusedError('refused');
@@ -107,11 +112,13 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
   } else if (answer.kind === 'no-answer') {
     audit(deps, kind, request, { outcome: 'success', handoff: 'unknown' });
   } else {
-    audit(deps, kind, request, { outcome: 'failure', handoff: 'failed' });
-    await restore(deps, record);
+    // A stop left on the record may be delivered by a later supervisor, so the refusal is not final then.
+    const back = await restore(deps, record, op.attemptId);
+    audit(deps, kind, request, { outcome: 'failure', handoff: back ? 'failed' : 'unknown' });
+    if (!back) return { unrecorded: true };
     throw new RefusedError(refusalOf(answer));
   }
-  return op.attemptId;
+  return { watch: op.attemptId };
 }
 
 /**
@@ -126,18 +133,18 @@ export async function writeStop(deps: StopDeps, before: StateRecord, change: Non
   try {
     await save(deps.store, before, change);
   } catch (error) {
-    await restore(deps, before);
+    await restore(deps, before, change.op?.attemptId);
     throw error;
   }
 }
 
 /**
- * Puts a record's process state back as it was before a stop that was not sent. A failure is logged: the
- * caller has its own to report.
+ * Puts a record's process state back as it was before a stop that was not sent.
  * @param deps - What stopping works with.
  * @param before - The record as it was.
+ * @throws {Error} When it cannot be written.
  */
-async function restore(deps: StopDeps, before: StateRecord): Promise<void> {
+async function putBack(deps: StopDeps, before: StateRecord): Promise<void> {
   const { lifecycle, desired, detail, run, op } = before;
   await save(deps.store, before, {
     lifecycle,
@@ -145,9 +152,46 @@ async function restore(deps: StopDeps, before: StateRecord): Promise<void> {
     ...(detail === undefined ? {} : { detail }),
     ...(run === undefined ? {} : { run }),
     ...(op === undefined ? {} : { op }),
-  }).catch((error: unknown) => {
-    deps.log.error({ serverId: before.serverId, err: error }, 'a stop that was not sent cannot be taken off the record');
   });
+}
+
+/**
+ * Tries until the stop that was not sent is off the record, or another operation has taken its place: left
+ * there, it would keep the server reserved with nothing watching it.
+ * @param deps - What stopping works with.
+ * @param before - The record as it was.
+ * @param attemptId - The stop to take off.
+ */
+async function keepPuttingBack(deps: StopDeps, before: StateRecord, attemptId: string): Promise<void> {
+  while (deps.signal?.aborted !== true) {
+    await sleep(deps.pollStopMs ?? RESTORE_MS, undefined, { ref: false, signal: deps.signal }).catch(() => undefined);
+    try {
+      await deps.serverLock(before.serverId, async () => {
+        if ((await deps.store.read(before.serverId))?.op?.attemptId === attemptId) await putBack(deps, before);
+      });
+      return;
+    } catch (error) {
+      deps.log.error({ serverId: before.serverId, err: error }, 'a stop that was not sent cannot be taken off the record');
+    }
+  }
+}
+
+/**
+ * {@link putBack}, tried again later when it fails: the caller has its own failure to report.
+ * @param deps - What stopping works with.
+ * @param before - The record as it was.
+ * @param attemptId - The stop to take off.
+ * @returns True when it is off the record now.
+ */
+async function restore(deps: StopDeps, before: StateRecord, attemptId: string | undefined): Promise<boolean> {
+  try {
+    await putBack(deps, before);
+    return true;
+  } catch (error) {
+    deps.log.error({ serverId: before.serverId, err: error }, 'a stop that was not sent cannot be taken off the record');
+    if (attemptId !== undefined) void keepPuttingBack(deps, before, attemptId);
+    return false;
+  }
 }
 
 /**
@@ -175,7 +219,7 @@ async function alreadyStopped(deps: StopDeps, kind: Kind, request: StopBody, rec
   let start: Attempt | undefined;
   try {
     if (kind === 'stop') await saveStopped(deps, record);
-    else start = await prepare(deps, request, record.op?.attemptId);
+    else start = await prepare(deps, request, { replaces: record.op?.attemptId });
   } catch (error) {
     audit(deps, kind, request, { outcome: 'failure' });
     throw error;
@@ -206,7 +250,7 @@ async function begin(deps: StopDeps, kind: Kind, request: StopBody): Promise<Beg
   auditTimeout(deps, record, evidence);
   if (nothingLeft(evidence)) return alreadyStopped(deps, kind, request, record);
   if (record.run === undefined) throw new RefusedError('conflict');
-  return { watch: await send(deps, kind, request, record) };
+  return send(deps, kind, request, record);
 }
 
 /**
@@ -240,6 +284,7 @@ async function stopOrRestart(deps: StopDeps, kind: Kind, request: StopBody): Pro
   const { serverId } = request;
   const begun = await deps.serverLock(serverId, () => begin(deps, kind, request));
   if ('start' in begun) return launchAgain(deps, request, begun.start);
+  if ('unrecorded' in begun) return unreadableReport(serverId, UNRECORDED);
   if ('watch' in begun) {
     const following = follow(deps, serverId, begun.watch, kind === 'restart' ? request : undefined).catch((error: unknown) => {
       deps.log.error({ serverId, err: error }, 'a stop could not be followed to its end');

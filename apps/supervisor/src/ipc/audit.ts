@@ -85,6 +85,8 @@ export interface StopRecord {
   readonly timedOut?: true;
   /** The line's ID, where the same line may be written again: a missed deadline's is its attempt's. */
   readonly id?: string;
+  /** The line may be there already: it is looked for first. */
+  readonly once?: true;
 }
 
 /** A forced termination that was asked for, or confirmed and carried out. The operator's reason is free text and is not recorded. */
@@ -260,6 +262,25 @@ function startLine(record: StartRecord): ActivityEvent {
 }
 
 /**
+ * The audit event of a stop or restart.
+ * @param record - The stop.
+ * @returns The event.
+ */
+function stopLine(record: StopRecord): ActivityEvent {
+  const { event, role } = requested(record);
+  const { type, applyUpdate, handoff, timedOut, outcome } = record;
+  const details = {
+    reason: 'user',
+    ...(type === 'server.stop' ? { graceful: true } : {}),
+    ...(applyUpdate === undefined ? {} : { applyUpdate }),
+    ...(handoff === undefined ? {} : { handoff }),
+    ...(timedOut === undefined ? {} : { timedOut }),
+    ...role,
+  };
+  return { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome, details };
+}
+
+/**
  * Appends events to the audit directory and remembers whether the last append failed.
  * @param auditDir - The audit directory.
  * @param log - The logger.
@@ -365,19 +386,10 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       return put(line, { type: 'server.start', serverId: record.serverId });
     },
     stopped: (record) => {
-      const { event, role } = requested(record);
-      const { type, applyUpdate, handoff, timedOut } = record;
-      const details = {
-        reason: 'user',
-        ...(type === 'server.stop' ? { graceful: true } : {}),
-        ...(applyUpdate === undefined ? {} : { applyUpdate }),
-        ...(handoff === undefined ? {} : { handoff }),
-        ...(timedOut === undefined ? {} : { timedOut }),
-        ...role,
-      };
-      const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
+      const line = stopLine(record);
       // A missed deadline is found by a watcher, so no caller will ask again.
-      if (timedOut !== undefined) return timeouts.add(line);
+      if (record.timedOut !== undefined) return timeouts.add(line);
+      if (record.once === true && confirm(line)) return true;
       return put(line);
     },
     forceKilled: (record) => {

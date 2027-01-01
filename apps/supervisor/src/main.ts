@@ -89,7 +89,8 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const numbers = await eventNumbers(config.stateDir, log);
     // A directory that cannot be listed leaves the records unsettled, and the socket up to report it.
     const serverIds = await store.list().then(
-      ({ records }) => records.map((record) => record.serverId),
+      // One that cannot be read just now is looked at again until it can.
+      ({ records, unreadable }) => [...records.map((record) => record.serverId), ...unreadable],
       (error: unknown) => {
         log.error({ err: error }, 'the records of the servers cannot be listed, so none is settled');
         return [];
@@ -116,7 +117,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     });
     // Once the socket is ours, so that a second supervisor writes nothing. Each takes its servers' locks
     // before anything else can run, so a request for a server waits its turn.
-    await Promise.all([changes.recoverAll(serverLock), reconcileAll(lifecycle, serverIds)]);
+    await Promise.all([changes.recoverAll(serverLock), reconcileAll({ ...lifecycle, consoleDir: config.consoleDir }, serverIds)]);
     log.info({ stateDir: config.stateDir, socketPath: config.socketPath }, 'listening on the local socket');
     await stopped(signal);
     await ipc.close();

@@ -10,7 +10,7 @@ import { startHandlers } from '../src/lifecycle/start.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { DefinitionStore } from '../src/store/definitions.ts';
 import type { SystemctlClient, UnitShow } from '../src/systemd/client.ts';
-import { audit, uid, UNIT, REGISTRATION, OTHER, RUN, actor, RUNNING_GAME, log, dir, store, fake, install, depsOf, start, state, record, startFile, runs, audited, unit, active, scripted, script, holderRecord, goneGame, EXIT, refused, register, setUp, tearDown } from './lifecycle-fixture.ts';
+import { monotonic, audit, uid, UNIT, REGISTRATION, OTHER, RUN, actor, RUNNING_GAME, log, dir, store, fake, install, depsOf, start, state, record, startFile, runs, audited, unit, active, scripted, script, holderRecord, goneGame, EXIT, refused, register, setUp, tearDown } from './lifecycle-fixture.ts';
 
 beforeEach(setUp);
 afterEach(tearDown);
@@ -91,7 +91,7 @@ describe('start', () => {
   it('keeps an ended start on record until its audit line is in the file', async () => {
     const shown = script({ outcome: 'unknown' });
     shown.onStart = () => {
-      shown.shown = unit({ activeState: 'failed', lastStartedAt: new Date(Date.now() + 2000).toISOString() });
+      shown.shown = unit({ activeState: 'failed', lastStartedMonotonicUs: monotonic(1000) });
     };
     let written = false;
     const deps = depsOf({ systemctl: scripted(shown), watchMs: 150, audit: { ...audit, started: (line) => written && audit.started(line) } });

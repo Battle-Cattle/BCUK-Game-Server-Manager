@@ -21,11 +21,15 @@ export interface Seen {
  */
 export function resume(deps: ReadyDeps, record: StateRecord, argv: readonly string[]): void {
   const { op, serverId, registrationId } = record;
-  if (op?.startId === undefined) return;
+  if (op?.startId === undefined || deps.watching?.has(op.startId) === true) return;
+  const { startId } = op;
+  deps.watching?.add(startId);
   const attempt = { serverId, registrationId, startId: op.startId, attemptId: op.attemptId, requestedAt: op.requestedAt, argv, resumed: true as const };
-  watchReadiness(deps, attempt, 'unknown').catch((error: unknown) => {
-    deps.log.error({ serverId, err: error }, 'the readiness of a start cannot be watched');
-  });
+  watchReadiness(deps, attempt, 'unknown')
+    .catch((error: unknown) => {
+      deps.log.error({ serverId, err: error }, 'the readiness of a start cannot be watched');
+    })
+    .finally(() => deps.watching?.delete(startId));
 }
 
 /**
@@ -34,7 +38,7 @@ export function resume(deps: ReadyDeps, record: StateRecord, argv: readonly stri
  * @param holder - What the holder recorded.
  * @returns True when it did.
  */
-function wasReady(run: RunRecord, holder: Evidence['holder']): holder is Ready {
+export function wasReady(run: RunRecord, holder: Evidence['holder']): holder is Ready {
   if (run.readyBy !== undefined) return readyInTime(run.readyBy, holder);
   return typeof holder !== 'string' && holder.game !== undefined && holder.readyAt !== undefined;
 }

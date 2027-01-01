@@ -147,6 +147,8 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 - **Start-on-boot** per server: `always`, `never`, or `restore` (start only if the desired state was running at shutdown). The supervisor is enabled at boot; game units are not. A host reboot removes nothing the supervisor needs, because its state is on disk. A reboot or power loss may leave a world in a state the game recovers from itself, which is not guaranteed (host-assessment 7), so recovery points come from backups (Phase 5), not from this ADR.
 - **The supervisor's own crash policy:** `process.exit` on any uncaught error, `Restart=always`, a short `RestartSec`. Because games are separate units, a supervisor crash changes nothing for them, and reconciliation repairs its view.
 
+**Amended 2027-01-01 (#226), for step 4 of reconciliation.** "The unit's last start time" is systemd's `InactiveExitTimestampMonotonic`, compared with the `CLOCK_MONOTONIC` time the supervisor stored in the start's `op` (with its boot ID), not a wall-clock time against `op.requestedAt`: a stepped clock, or a start in the same second, would otherwise make an earlier activation look like this one. A unit that systemd says has not started since, including one it has never run or has since forgotten (`0`), with no holder record, is a pending start. A holder record with no such evidence from systemd neither records the start nor retires it, as the game user writes it: the start stays unresolved until the operator starts the server again.
+
 ## 10. Console capture (part of D1)
 
 - The holder owns the game's stdin and stdout and stderr (pipes, no pty: a pty needs a native addon, which ADR 0001 D12 avoids, and Minecraft and the other planned games take piped console input).
