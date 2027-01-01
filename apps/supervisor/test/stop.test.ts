@@ -480,10 +480,11 @@ describe('audit', () => {
     }
   });
 
-  it('records a refused handoff though the record cannot be put back', async () => {
+  it('records a refused handoff though the record cannot be put back, and does not answer it as final', async () => {
     await running(CLOSED);
-    await expect(ask('gracefulStop', stopDeps({ store: failingAfter('running') }))).rejects.toMatchObject(refused('conflict'));
-    expect(audited('server.stop')).toMatchObject([{ outcome: 'failure', details: { handoff: 'failed' } }]);
+    const report = await ask('gracefulStop', stopDeps({ store: failingAfter('running') }));
+    expect(report).toMatchObject({ state: 'unknown', detail: expect.stringContaining('may still be carried out') as string });
+    expect(audited('server.stop')).toMatchObject([{ outcome: 'failure', details: { handoff: 'unknown' } }]);
   });
 
   it('records a restart of a stopped server that must not be started', async () => {

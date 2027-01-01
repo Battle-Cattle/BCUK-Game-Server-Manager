@@ -80,6 +80,8 @@ function auditStart(deps: ReconcileDeps, found: Found): void {
  */
 async function reconcile(deps: ReconcileDeps, record: StateRecord): Promise<Pass> {
   if (!unsettled(record)) return SETTLED;
+  // A start being watched is left to its watch until that ends.
+  if (record.op?.kind === 'start' && deps.watching?.has(record.op.startId ?? '') === true) return UNSETTLED;
   const evidence = await evidenceOf(deps, record);
   if (evidence.unit === undefined) return UNSETTLED;
   const found: Found = { record, evidence, rebooted: await beforeThisBoot(deps, record, evidence.holder) };
@@ -95,7 +97,8 @@ async function reconcile(deps: ReconcileDeps, record: StateRecord): Promise<Pass
  */
 function subject(record: StateRecord | undefined): string {
   const { registrationId, op, run } = record ?? {};
-  return [registrationId, op?.attemptId, run?.startId].join('/');
+  // A start's run is bound part of the way, under the start ID the operation already names.
+  return [registrationId, op?.attemptId, run?.startId ?? op?.startId].join('/');
 }
 
 /** One look at a server, and what the record is on after it; absent while it has not been read. */

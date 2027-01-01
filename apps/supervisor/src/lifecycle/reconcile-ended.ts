@@ -162,6 +162,15 @@ function startOwed(found: Found): boolean {
 }
 
 /**
+ * Whether the holder's record shows that no game was spawned: there is none, or it names no game.
+ * @param holder - The holder's record.
+ * @returns False too for a record that cannot be used, which shows nothing.
+ */
+function neverRan(holder: HolderRead): boolean {
+  return holder === 'absent' || (holder !== 'unusable' && holder.game === undefined);
+}
+
+/**
  * Stores what the end of a server settles.
  * @param deps - What reconciliation works with.
  * @param found - The record and what is seen.
@@ -172,7 +181,7 @@ async function apply(deps: ReconcileDeps, found: Found, change: Change): Promise
   const { record, evidence } = found;
   const { serverId, op } = record;
   // The start of a restart that never ran its game.
-  if (op?.kind === 'start' && record.run === undefined && evidence.holder === 'absent') auditRestartLost(deps, record);
+  if (op?.kind === 'start' && record.run === undefined && neverRan(evidence.holder)) auditRestartLost(deps, record);
   if (change.lifecycle !== record.lifecycle || change.detail !== record.detail || change.op === undefined) {
     await save(deps.store, record, change);
     deps.log.info({ serverId, state: change.lifecycle, detail: change.detail }, 'the record of a server that had ended is settled');

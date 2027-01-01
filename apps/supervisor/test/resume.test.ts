@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { StopStrategy } from '@gsm/contract';
 import type { HolderRecord, OperationRecord, StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,7 @@ import { TIMED_OUT } from '../src/lifecycle/ready.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
-import { actor, audited, depsOf, dir, fake, monotonic, record, register, REGISTRATION, runs, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, active } from './lifecycle-fixture.ts';
+import { actor, audited, depsOf, dir, fake, monotonic, record, holderRecord, register, REGISTRATION, runs, script, scripted, setUp, start, state, store, tearDown, unit, UNIT, active } from './lifecycle-fixture.ts';
 
 let gate: string;
 let away: AbortController;
@@ -96,6 +97,30 @@ const held = (): HolderRecord => JSON.parse(readFileSync(heldPath(), 'utf8')) as
 const restartSupervisor = (change: Partial<ReconcileDeps> = {}): Promise<void> =>
   reconcileAll({ ...depsOf(change), pollStopMs: 50, retryMs: 50, ...change }, ['alpha']);
 
+/**
+ * A holder's socket that drops its first connections, then passes the rest on to the real one.
+ * @param drops - How many it drops.
+ * @returns The console directory it is under, and its server.
+ */
+async function deaf(drops: number): Promise<{ consoleDir: string; close: () => void }> {
+  const consoleDir = join(gate, 'deaf');
+  const path = holderSocketPath(consoleDir, 'alpha');
+  mkdirSync(dirname(path), { recursive: true });
+  let taken = 0;
+  const server = createServer((socket) => {
+    if (++taken <= drops) {
+      socket.once('data', () => socket.destroy());
+      return;
+    }
+    const real = connect(holderSocketPath(dir, 'alpha'));
+    socket.pipe(real).pipe(socket);
+    real.on('error', () => socket.destroy());
+    socket.on('error', () => real.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  return { consoleDir, close: () => { server.close(); } };
+}
+
 // Each case runs real processes, which a loaded machine is slow to start.
 describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => {
   it.each<['gracefulStop' | 'restart']>([['gracefulStop'], ['restart']])('carries on a %s that was under way', async (asked) => {
@@ -165,9 +190,58 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     let writes = 0;
     const broken = { ...store, setProcessState: (...args: Parameters<typeof store.setProcessState>) => (++writes === 2 ? Promise.reject(new Error('EIO')) : store.setProcessState(...args)) };
     const deps = { ...depsOf({ store: broken }), pollStopMs: 50 };
-    await expect(stopHandlers(deps).gracefulStop?.({ serverId: 'alpha', actor })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(stopHandlers(deps).gracefulStop?.({ serverId: 'alpha', actor })).resolves.toMatchObject({ state: 'unknown' });
     await reaches('running');
     expect(await record()).not.toHaveProperty('op');
+  });
+
+  it('sends a stop again that got no answer and is not on the holder\'s record', async () => {
+    await running();
+    await left();
+    const socket = await deaf(2);
+    // Verification asks the holder's real socket; only the stop goes through the deaf one.
+    await restartSupervisor({ consoleDir: socket.consoleDir });
+    await vi.waitFor(() => { expect(held().stopAccepted).toMatchObject({ attemptId: ATTEMPT }); }, { timeout: 10_000 });
+    open();
+    await reaches('stopped');
+    expect(audited('server.stop')).toMatchObject([{ details: { handoff: 'unknown' } }, { details: { handoff: 'done' } }]);
+    socket.close();
+  });
+
+  it('keeps a game ready only after its deadline as a failed start when its stop is refused', async () => {
+    await running(CLOSED);
+    const { run } = await current();
+    if (run === undefined) throw new Error('no run');
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'stopping', desired: 'stopped', run: { ...run, readyBy: PAST }, op: operation({ runId: run.runId, startId: run.startId }) });
+    await restartSupervisor();
+    await vi.waitFor(async () => { expect(await record()).not.toHaveProperty('op'); }, { timeout: 10_000 });
+    expect(await record()).toMatchObject({ lifecycle: 'failed', detail: TIMED_OUT });
+  });
+
+  it('writes one restart failure for a start half whose holder never spawned the game', async () => {
+    await register();
+    await holderRecord(START);
+    const op = operation({ kind: 'start', startId: START, restartLineId: LINE, requestedMonotonicUs: '5' });
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'starting', desired: 'running', op });
+    const deps = { systemctl: scripted(script({ shown: unit({ activeState: 'failed', lastStartedMonotonicUs: '6' }) })) };
+    await restartSupervisor(deps);
+    await restartSupervisor(deps);
+    expect(audited('server.restart')).toMatchObject([{ id: LINE, outcome: 'failure' }]);
+    expect(await record()).not.toHaveProperty('op');
+  });
+
+  it('settles a start whose watch ended without doing so', async () => {
+    await register();
+    const op = operation({ kind: 'start', startId: START, deadline: new Date(Date.now() + 300).toISOString(), requestedMonotonicUs: '5' });
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'starting', desired: 'running', op });
+    let shown = unit({ activeState: 'activating' });
+    await restartSupervisor({ systemctl: { ...fake, show: () => Promise.resolve(shown) }, readyGraceMs: 0 });
+    shown = unit({ activeState: 'failed' });
+    // Past the deadline the watch gives up: the unit's last start cannot be told yet.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(await record()).toMatchObject({ lifecycle: 'starting' });
+    shown = unit({ activeState: 'failed', lastStartedMonotonicUs: '6' });
+    await reaches('failed');
   });
 
   it('writes the line of a missed deadline once, though it was written before the phase was', async () => {

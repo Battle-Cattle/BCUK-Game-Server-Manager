@@ -38,7 +38,7 @@ export function resume(deps: ReadyDeps, record: StateRecord, argv: readonly stri
  * @param holder - What the holder recorded.
  * @returns True when it did.
  */
-function wasReady(run: RunRecord, holder: Evidence['holder']): holder is Ready {
+export function wasReady(run: RunRecord, holder: Evidence['holder']): holder is Ready {
   if (run.readyBy !== undefined) return readyInTime(run.readyBy, holder);
   return typeof holder !== 'string' && holder.game !== undefined && holder.readyAt !== undefined;
 }
