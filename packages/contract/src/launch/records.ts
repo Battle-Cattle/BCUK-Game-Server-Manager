@@ -64,6 +64,13 @@ const OperationRecordSchema = Type.Object(
     phase: Type.String({ minLength: 1, maxLength: 32 }),
     prevDesired: Desired,
     applyUpdate: Type.Boolean(),
+    /** For a start: `CLOCK_MONOTONIC` in microseconds when it was asked for, and the boot that counts in. */
+    requestedMonotonicUs: Type.Optional(FileNumber),
+    bootId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+    /** For a start that is the second half of a restart: the ID of the line if the restart fails. */
+    restartLineId: Type.Optional(Uuid),
+    /** For a stop the inactivity countdown asked for (#61): it is not delivered late. */
+    inactivity: Type.Optional(Type.Literal(true)),
     /** For a forced termination, why it was first allowed: a later one records the same. */
     reason: Type.Optional(Type.Enum(['stop_timeout', 'user_requested'])),
   },

@@ -5,6 +5,7 @@ import type { Actor, OperationName, Registration, ServerStateReport } from '@gsm
 import { RECORD_VERSION, spawnSpec, type OperationRecord, type Policy, type StateRecord } from '@gsm/contract/launch';
 import type { Logger } from '@gsm/contract/runtime';
 import { DirectoryError, verifyDirectoryIdentity } from '../directories/verify.ts';
+import { readBootId } from '../identity/proc.ts';
 import { unitName, type IdentitySources } from '../identity/verify.ts';
 import type { AuditSink, StartRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
@@ -154,7 +155,7 @@ async function isNative(path: string): Promise<boolean> {
  * @throws {RefusedError} `refused` for a runtime that is not a native executable, which the run could not be verified
  * against.
  */
-async function managedCommand(deps: StartDeps, registration: Registration): Promise<readonly string[]> {
+export async function managedCommand(deps: StartDeps, registration: Registration): Promise<readonly string[]> {
   const result = spawnSpec(registration, deps.policy);
   if (!result.ok || !(await isNative(result.spec.executable))) throw new RefusedError('refused');
   return [result.spec.executable, ...result.spec.args];
@@ -166,13 +167,23 @@ async function managedCommand(deps: StartDeps, registration: Registration): Prom
  * @param record - The record.
  * @throws {RefusedError} `refused` for a directory that is no longer the registered one.
  */
-async function requireDirectories(deps: StartDeps, record: StateRecord): Promise<void> {
+export async function requireDirectories(deps: StartDeps, record: StateRecord): Promise<void> {
   try {
     await verifyDirectoryIdentity(deps, record);
   } catch (error) {
     if (error instanceof DirectoryError) throw new RefusedError('refused');
     throw error;
   }
+}
+
+/**
+ * When a start is asked for, on the clock its unit's start is later compared with.
+ * @param deps - What starting works with.
+ * @returns The fields of the operation record. The boot is left out when it cannot be read.
+ */
+export async function askedAt(deps: StartDeps): Promise<Pick<OperationRecord, 'requestedMonotonicUs' | 'bootId'>> {
+  const bootId = await readBootId(deps.roots?.proc).catch(() => undefined);
+  return { requestedMonotonicUs: String(process.hrtime.bigint() / 1000n), ...(bootId === undefined ? {} : { bootId }) };
 }
 
 /**
@@ -214,16 +225,17 @@ async function abandon(deps: StartDeps, before: StateRecord, startId: string): P
  * Checks a start and writes its intent. The caller holds the server's lock.
  * @param deps - What starting works with.
  * @param request - The request.
- * @param replaces - See {@link requireIdleUnit}.
+ * @param restart - Given for the start half of a restart.
+ * @param restart.replaces - The `attemptId` of the restart's stop, while that is on record.
  * @returns The attempt.
  * @throws {RefusedError} `unknown-server`, `conflict` while anything of the server may run, `busy` while the
  * audit line of the last start cannot be written, or `refused` for a definition, directory or runtime that
  * must not be started.
  */
-export async function prepare(deps: StartDeps, request: StartBody, replaces?: string): Promise<Attempt> {
+export async function prepare(deps: StartDeps, request: StartBody, restart?: { readonly replaces: string | undefined }): Promise<Attempt> {
   const { serverId, actor } = request;
   const record = await recordOf(deps, serverId);
-  await requireIdleUnit(deps, record, replaces);
+  await requireIdleUnit(deps, record, restart?.replaces);
   // An earlier start still on record launched; the new one must not take its line with it.
   if (!keepStartLine(deps, record)) throw new RefusedError('busy');
   const loaded = await deps.store.loadForStart(serverId);
@@ -244,6 +256,8 @@ export async function prepare(deps: StartDeps, request: StartBody, replaces?: st
     phase: 'requested',
     prevDesired: record.desired,
     applyUpdate: false,
+    ...(await askedAt(deps)),
+    ...(restart === undefined ? {} : { restartLineId: randomUUID() }),
   });
   return { serverId, registrationId: record.registrationId, startId, attemptId, requestedAt, argv };
 }

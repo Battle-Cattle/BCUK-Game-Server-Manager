@@ -1,31 +1,22 @@
 import { uptime } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
 import { readBootId } from '../identity/proc.ts';
-import type { AuditSink } from '../ipc/audit.ts';
-import { adopt, type AdoptDeps } from './adopt.ts';
+import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
 import type { HolderRead } from './holder-record.ts';
-import type { Evidence } from './report.ts';
-import { restartOwed, ENDED, over, save, startedSince, type Verdict } from './settle.ts';
+import { SETTLED, UNSETTLED, type Found, type FollowUp, type Pass, type ReconcileDeps } from './pass.ts';
+import { reconcileEnded } from './reconcile-ended.ts';
+import { reconcileLive } from './reconcile-live.ts';
+import { ENDED, startedSince } from './settle.ts';
 import { keepStartLine } from './start-audit.ts';
-import { auditTimeout, nothingLeft } from './stop-audit.ts';
+import { nothingLeft } from './stop-audit.ts';
 
-/** What settling the records a supervisor finds at startup works with. */
-export interface ReconcileDeps extends AdoptDeps {
-  readonly audit: AuditSink;
-  /** When this boot began, in milliseconds since the epoch; only tests set it. */
-  readonly bootedAt?: number;
-}
+export type { ReconcileDeps } from './pass.ts';
 
-type Change = NonNullable<Verdict['change']>;
-
-/** A record and what is seen of its server. */
-interface Found {
-  readonly record: StateRecord;
-  readonly evidence: Evidence;
-  /** What it records was before the host's last boot. */
-  readonly rebooted: boolean;
-}
+/** How long until a record left unsettled is looked at again, at first and at most. */
+const RETRY_MS = 5000;
+const RETRY_MAX_MS = 60_000;
 
 /**
  * Whether there is anything a supervisor that was away may have missed.
@@ -38,25 +29,26 @@ function unsettled(record: StateRecord): boolean {
 }
 
 /**
- * Whether what a record holds is from before this boot. The run and the holder's record name their boot;
- * an operation with neither is judged by when it was asked for.
+ * Whether what a record holds is from before this boot. The run, the holder's record and a start name their
+ * boot; an operation with none is judged by when it was asked for.
  * @param deps - What reconciliation works with.
  * @param record - The record.
  * @param holder - The holder's record.
- * @returns False when it cannot be told.
+ * @returns Undefined when this boot's ID cannot be read and one was recorded.
  */
-async function beforeThisBoot(deps: ReconcileDeps, record: StateRecord, holder: HolderRead): Promise<boolean> {
-  const then = record.run?.bootId ?? (typeof holder === 'string' ? undefined : holder.bootId);
+async function beforeThisBoot(deps: ReconcileDeps, record: StateRecord, holder: HolderRead): Promise<boolean | undefined> {
+  const then = record.run?.bootId ?? (typeof holder === 'string' ? undefined : holder.bootId) ?? record.op?.bootId;
   if (then !== undefined) {
     const now = await readBootId(deps.roots?.proc).catch(() => undefined);
-    return now !== undefined && now !== then;
+    return now === undefined ? undefined : now !== then;
   }
   const bootedAt = deps.bootedAt ?? Date.now() - uptime() * 1000;
   return record.op !== undefined && Date.parse(record.op.requestedAt) < bootedAt;
 }
 
 /**
- * Whether there is evidence that the unit of a start was launched.
+ * Whether there is evidence that the unit of a start was launched. The holder's record is none: the game user,
+ * which all games share, writes it.
  * @param found - The record and what is seen.
  * @param op - Its start.
  * @returns False when nothing shows that it was.
@@ -64,7 +56,7 @@ async function beforeThisBoot(deps: ReconcileDeps, record: StateRecord, holder: 
 function launched(found: Found, op: OperationRecord): boolean {
   const { record, evidence } = found;
   const live = evidence.unit !== undefined && !ENDED.has(evidence.unit.activeState);
-  return record.run !== undefined || typeof evidence.holder !== 'string' || live || startedSince(evidence, op);
+  return record.run !== undefined || live || startedSince(evidence, op);
 }
 
 /**
@@ -81,132 +73,109 @@ function auditStart(deps: ReconcileDeps, found: Found): void {
 }
 
 /**
- * Whether a start that was to apply an update may have been cut off during it. The holder writes its record
- * before the pre-start action, so without one the update was never begun.
- * @param record - The record.
- * @param holder - The holder's record.
- * @returns True unless the record shows that the action succeeded.
- */
-function updateInterrupted(record: StateRecord, holder: HolderRead): boolean {
-  if (record.op?.applyUpdate !== true || record.op.kind !== 'start' || holder === 'absent') return false;
-  return holder === 'unusable' || holder.preStart !== 'succeeded';
-}
-
-/**
- * The state of a server whose stop or forced termination is complete.
- * @returns The process state.
- */
-const stopped = (): Change => ({ lifecycle: 'stopped', desired: 'stopped' });
-
-/**
- * A server whose run the host's restart ended. Whether it is started again is the startup policy's (#228).
- * @param record - The record.
- * @returns The process state.
- */
-function afterReboot(record: StateRecord): Change {
-  if (record.desired === 'stopped' || record.op?.kind === 'stop') return stopped();
-  return over('stopped', record.desired, 'the host was restarted');
-}
-
-/**
- * How a game that ended with no operation of the manager's asking for it is recorded. Exit code 0 alone
- * proves no clean end, as a death by a real-time signal looks the same (#187), and a missing exit is never
- * taken to mean that the game runs.
- * @param holder - The holder's record.
- * @returns `stopped` only for a stop systemd asked the holder for, which names no actor.
- */
-function exitedAway(holder: Exclude<HolderRead, 'unusable'>): Change {
-  const exit = holder === 'absent' ? undefined : holder.exit;
-  if (holder !== 'absent' && exit !== undefined && holder.stopAccepted !== undefined && holder.stopAccepted.actor === undefined) {
-    return over('stopped', 'running', 'the server was stopped by the host');
-  }
-  if (exit === undefined) return over('failed', 'running', 'the server ended and there is no record of how');
-  const how = 'code' in exit ? `with code ${String(exit.code)}` : `on ${exit.signal}`;
-  return over('failed', 'running', `the game exited unexpectedly ${how}`);
-}
-
-/**
- * What the end of a unit settles for a server that is wanted running, in this boot.
- * @param found - The record and what is seen.
- * @returns The change, or undefined while something is still owed or cannot be explained.
- */
-function crashed(found: Found): Change | undefined {
-  const { record, evidence } = found;
-  const { holder } = evidence;
-  const { op, run } = record;
-  if (holder === 'unusable' || restartOwed(record, holder)) return undefined;
-  // A start nothing shows as launched is pending, or its fate cannot be told (#226).
-  if (op?.kind === 'start' && run === undefined && holder === 'absent') {
-    return startedSince(evidence, op) ? over('failed', record.desired, 'the unit ended before the start was recorded') : undefined;
-  }
-  return exitedAway(holder);
-}
-
-/**
- * What can be settled for a server with nothing left of it (ADR 0002 section 9). A follow-up start that is
- * owed keeps its operation and what is wanted of the server.
- * @param found - The record and what is seen.
- * @returns The change, or undefined to leave the record as it is.
- */
-function endedChange(found: Found): Change | undefined {
-  const { record, evidence, rebooted } = found;
-  const { op } = record;
-  if (updateInterrupted(record, evidence.holder)) return { lifecycle: 'stopped', desired: record.desired, detail: 'the update was interrupted', op };
-  if (rebooted) return afterReboot(record);
-  // A forced termination ends as stopped, as a stop does.
-  if (op?.kind === 'stop' || op?.kind === 'forceKill' || record.desired === 'stopped') return stopped();
-  const startOwed = op?.kind === 'restart' || op?.kind === 'updateRestart';
-  return startOwed ? undefined : crashed(found);
-}
-
-/**
- * Whether it cannot be told what a stop still owes: whether it missed its deadline is in the holder's
- * record, so a stop with a record that cannot be used stays as it is.
- * @param found - The record and what is seen.
- * @returns True when the record must be kept.
- */
-function stopUntold(found: Found): boolean {
-  return found.record.op?.kind === 'stop' && found.evidence.holder === 'unusable';
-}
-
-/**
- * Settles or adopts one server's record. Nothing is started and nothing is signalled. The caller holds its
- * lock.
+ * Settles, adopts or resumes one server's record. The caller holds its lock.
  * @param deps - What reconciliation works with.
- * @param serverId - The server.
+ * @param record - The record.
+ * @returns What is left to do.
  */
-async function reconcile(deps: ReconcileDeps, serverId: string): Promise<void> {
-  const record = await deps.store.read(serverId);
-  if (record === undefined || !unsettled(record)) return;
+async function reconcile(deps: ReconcileDeps, record: StateRecord): Promise<Pass> {
+  if (!unsettled(record)) return SETTLED;
   const evidence = await evidenceOf(deps, record);
+  if (evidence.unit === undefined) return UNSETTLED;
   const found: Found = { record, evidence, rebooted: await beforeThisBoot(deps, record, evidence.holder) };
   auditStart(deps, found);
-  // A live unit, or one with processes left, is adopted or marked. What it has in flight is #226's.
-  if (!nothingLeft(evidence)) {
-    await adopt(deps, found);
-    return;
+  return nothingLeft(evidence) ? reconcileEnded(deps, found) : reconcileLive(deps, found);
+}
+
+/**
+ * What names the operation and run a record is on. A request that acts on the server changes it, and the
+ * record is then that request's to finish.
+ * @param record - The record.
+ * @returns The name.
+ */
+function subject(record: StateRecord | undefined): string {
+  const { registrationId, op, run } = record ?? {};
+  return [registrationId, op?.attemptId, run?.startId].join('/');
+}
+
+/** One look at a server, and what the record is on after it; absent while it has not been read. */
+interface Looked extends Pass {
+  readonly subject?: string | undefined;
+}
+
+/**
+ * Looks at one server under its lock. One that fails is logged, left as it is and looked at again.
+ * @param deps - What reconciliation works with.
+ * @param serverId - The server.
+ * @param expected - What the record was on after the last look, unless this is the first.
+ * @returns What is left to do.
+ */
+async function pass(deps: ReconcileDeps, serverId: string, expected?: string): Promise<Looked> {
+  return deps.serverLock(serverId, async () => {
+    let before = expected;
+    try {
+      const record = await deps.store.read(serverId);
+      before = subject(record);
+      if (record === undefined || (expected !== undefined && before !== expected)) return { ...SETTLED, subject: before };
+      const result = await reconcile(deps, record);
+      return { ...result, subject: subject(await deps.store.read(serverId)) };
+    } catch (error) {
+      deps.log.error({ serverId, err: error }, 'the record of a server cannot be settled');
+      // What the record is on after a look that failed part of the way.
+      return { ...UNSETTLED, subject: await deps.store.read(serverId).then(subject, () => before) };
+    }
+  });
+}
+
+/**
+ * Begins what a look left to do. It is not awaited: a watch lasts as long as the game takes to end.
+ * @param deps - What reconciliation works with.
+ * @param serverId - The server.
+ * @param next - What to begin.
+ */
+function begin(deps: ReconcileDeps, serverId: string, next: FollowUp | undefined): void {
+  next?.().catch((error: unknown) => {
+    // A start systemd refused is on record and in the audit log already.
+    const level = error instanceof RefusedError ? 'warn' : 'error';
+    deps.log[level]({ serverId, err: error }, 'an interrupted operation cannot be carried on');
+  });
+}
+
+/**
+ * Looks at a server again, ever less often, until it is settled or a request has taken it over.
+ * @param deps - What reconciliation works with.
+ * @param serverId - The server.
+ * @param first - The first look.
+ */
+async function lookAgain(deps: ReconcileDeps, serverId: string, first: Looked): Promise<void> {
+  let looked = first;
+  let wait = deps.retryMs ?? RETRY_MS;
+  const stopping = (): boolean => deps.signal?.aborted === true;
+  while (looked.again && !stopping()) {
+    await sleep(wait, undefined, { ref: false, signal: deps.signal }).catch(() => undefined);
+    if (stopping()) return;
+    wait = Math.min(wait * 2, RETRY_MAX_MS);
+    looked = await pass(deps, serverId, looked.subject);
+    begin(deps, serverId, looked.next);
   }
-  if (stopUntold(found)) return;
-  auditTimeout(deps, record, evidence);
-  const change = endedChange(found);
-  if (change === undefined) return;
-  await save(deps.store, record, change);
-  deps.log.info({ serverId, state: change.lifecycle, detail: change.detail }, 'the record of a server that had ended is settled');
 }
 
 /**
  * Settles every server's record at startup. Every lock is asked for before the first wait, so a request for
- * a server is served after its record is settled. One that fails is logged and left as it is. A start still
- * under way is watched on after this has returned.
+ * a server is served after its record is first looked at. What cannot be settled yet is looked at again, and
+ * operations still under way are carried on, after this has returned.
  * @param deps - What reconciliation works with.
  * @param serverIds - The registered servers.
  */
 export async function reconcileAll(deps: ReconcileDeps, serverIds: readonly string[]): Promise<void> {
+  const withWatches = { ...deps, watching: deps.watching ?? new Set<string>() };
   await Promise.all(
-    serverIds.map((serverId) =>
-      deps.serverLock(serverId, () => reconcile(deps, serverId)).catch((error: unknown) => {
-        deps.log.error({ serverId, err: error }, 'the record of a server cannot be settled');
-      }),
-    ),
+    serverIds.map(async (serverId) => {
+      const first = await pass(withWatches, serverId);
+      begin(withWatches, serverId, first.next);
+      void lookAgain(withWatches, serverId, first).catch((error: unknown) => {
+        deps.log.error({ serverId, err: error }, 'the record of a server cannot be looked at again');
+      });
+    }),
   );
 }

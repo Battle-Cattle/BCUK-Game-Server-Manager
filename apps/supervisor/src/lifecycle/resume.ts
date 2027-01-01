@@ -1,0 +1,151 @@
+import type { OperationRecord, RunRecord, StateRecord } from '@gsm/contract/launch';
+import { askHolder } from '../holder/client.ts';
+import { holderSocketPath } from '../holder/socket-path.ts';
+import { RefusedError } from '../ipc/refusal.ts';
+import { readHolderRecord, type HolderRead } from './holder-record.ts';
+import { TIMED_OUT } from './ready.ts';
+import type { Evidence } from './report.ts';
+import { marked, save } from './settle.ts';
+import { audit, type Kind } from './stop-audit.ts';
+import type { StopDeps } from './stop-watch.ts';
+import { requireVerified, STOP_MS } from './stop.ts';
+
+/** What is said of a forced termination an earlier supervisor asked for and that has not ended the game. */
+const UNKNOWN_KILL = 'the outcome of the forced termination is unknown';
+
+/**
+ * What resuming an operation leaves to do: `watch` it to its end, look at it again later, or nothing, for
+ * one taken off the record.
+ */
+export type Resumed = 'watch' | 'retry' | 'cleared';
+
+/** A record with a stop or restart on a run. */
+interface Stopping {
+  readonly record: StateRecord;
+  readonly op: OperationRecord;
+  readonly run: RunRecord;
+}
+
+/**
+ * The holder's acceptance of this attempt. One of an earlier stop on the same run says nothing of it.
+ * @param holder - The holder's record.
+ * @param op - The operation.
+ * @returns When it was accepted, or undefined.
+ */
+function acceptedAt(holder: HolderRead, op: OperationRecord): string | undefined {
+  if (typeof holder === 'string' || holder.stopAccepted?.attemptId !== op.attemptId) return undefined;
+  return holder.stopAccepted.at;
+}
+
+/**
+ * Takes a stop the holder never took off the record: the game goes on as it was.
+ * @param deps - What resuming works with.
+ * @param stopping - The stop.
+ * @param holder - The holder's record.
+ */
+async function clear(deps: StopDeps, stopping: Stopping, holder: HolderRead): Promise<void> {
+  const { record, op, run } = stopping;
+  const ready = typeof holder !== 'string' && holder.readyAt !== undefined;
+  const state = ready ? { lifecycle: 'running' as const } : { lifecycle: 'failed' as const, detail: TIMED_OUT };
+  audit(deps, op.kind as Kind, { serverId: record.serverId, actor: op.actor }, { outcome: 'failure', handoff: 'failed' });
+  await save(deps.store, record, { ...state, desired: op.prevDesired, run });
+}
+
+/**
+ * Gives a stop that is only now delivered its whole time again.
+ * @param deps - What resuming works with.
+ * @param stopping - The stop.
+ * @returns The stop as it is now stored.
+ */
+async function renew(deps: StopDeps, stopping: Stopping): Promise<Stopping> {
+  const { record, op, run } = stopping;
+  const { stop } = record.registration.definition;
+  const timeout = stop.kind === 'none' ? 0 : Math.min(stop.timeoutMs, deps.policy.caps.stopTimeoutMs);
+  const next = { ...op, phase: 'requested', deadline: new Date(Date.now() + timeout).toISOString() };
+  const renewed = { ...record, lifecycle: 'stopping' as const, op: next };
+  await save(deps.store, record, { lifecycle: 'stopping', desired: record.desired, run, op: next });
+  return { record: renewed, op: next, run };
+}
+
+/**
+ * Sends a stop to the holder under its own `attemptId`, which the holder carries out once however often it
+ * is sent. So a stop read as accepted is sent too: the holder may have taken that back since.
+ * @param deps - What resuming works with.
+ * @param stopping - The stop, on a run just verified.
+ * @param before - When the holder's record said it was accepted, if it did.
+ * @returns What is left to do.
+ */
+async function deliver(deps: StopDeps, stopping: Stopping, before: string | undefined): Promise<Resumed> {
+  const current = before === undefined ? await renew(deps, stopping) : stopping;
+  const { record, op, run } = current;
+  const { serverId } = record;
+  const answer = await askHolder(holderSocketPath(deps.consoleDir, serverId), 'stop', { startId: run.startId, attemptId: op.attemptId, actor: op.actor }, STOP_MS);
+  const holder = await readHolderRecord(deps.gameStateDir, serverId, run.startId);
+  if (answer.kind === 'refused') {
+    // A holder that cannot take it just now says nothing of the stop: it is tried again.
+    if (answer.code !== 'conflict' && answer.code !== 'refused') return 'retry';
+    await clear(deps, current, holder);
+    return 'cleared';
+  }
+  // Accepted anew: the first acceptance had been taken back, so the game only now has the stop.
+  const after = acceptedAt(holder, op);
+  const anew = before !== undefined && after !== undefined && after !== before;
+  if (anew) await renew(deps, current);
+  if (before === undefined || anew) audit(deps, op.kind as Kind, { serverId, actor: op.actor }, { outcome: 'success', handoff: answer.kind === 'ok' ? 'done' : 'unknown' });
+  return 'watch';
+}
+
+/**
+ * Resumes a stop, or the stop half of a restart, whose game has not been seen to end (ADR 0002 section 9). An
+ * undelivered one is delivered, but for the inactivity countdown's, which is cancelled.
+ * @param deps - What resuming works with.
+ * @param stopping - The stop.
+ * @param evidence - What can be seen.
+ * @returns What is left to do.
+ */
+async function resumeStop(deps: StopDeps, stopping: Stopping, evidence: Evidence): Promise<Resumed> {
+  const { record, op } = stopping;
+  const { unit, holder } = evidence;
+  if (holder === 'unusable') return 'retry';
+  // A game that has ended, or a unit on its way down, has nothing to be sent.
+  if ((holder !== 'absent' && holder.exit !== undefined) || unit?.activeState === 'deactivating') return 'watch';
+  const before = acceptedAt(holder, op);
+  if (before === undefined && op.inactivity === true) {
+    await clear(deps, stopping, holder);
+    return 'cleared';
+  }
+  try {
+    await requireVerified(deps, record);
+  } catch (error) {
+    if (error instanceof RefusedError) return 'retry';
+    throw error;
+  }
+  return deliver(deps, stopping, before);
+}
+
+/**
+ * Says of a forced termination with processes left that it is not known to have been delivered. It is kept
+ * and never signalled again: that takes a new confirmation.
+ * @param deps - What resuming works with.
+ * @param record - The record.
+ * @returns It is watched, so that its end is recorded.
+ */
+async function resumeKill(deps: StopDeps, record: StateRecord): Promise<Resumed> {
+  if (record.detail !== UNKNOWN_KILL) await save(deps.store, record, marked(record, 'stopping', UNKNOWN_KILL));
+  return 'watch';
+}
+
+/**
+ * Resumes the operation of a server whose unit is live or has processes left. The caller holds its lock, and
+ * has adopted the run or marked it.
+ * @param deps - What resuming works with.
+ * @param record - The record, as adopting left it.
+ * @param evidence - What can be seen.
+ * @returns What is left to do.
+ */
+export async function resumeOperation(deps: StopDeps, record: StateRecord, evidence: Evidence): Promise<Resumed> {
+  const { op, run, lifecycle } = record;
+  if (op === undefined || run === undefined || lifecycle === 'stale' || evidence.unit === undefined) return 'retry';
+  if (op.kind === 'forceKill') return resumeKill(deps, record);
+  return op.kind === 'stop' || op.kind === 'restart' ? resumeStop(deps, { record, op, run }, evidence) : 'retry';
+}

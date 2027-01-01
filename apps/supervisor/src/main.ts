@@ -116,7 +116,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     });
     // Once the socket is ours, so that a second supervisor writes nothing. Each takes its servers' locks
     // before anything else can run, so a request for a server waits its turn.
-    await Promise.all([changes.recoverAll(serverLock), reconcileAll(lifecycle, serverIds)]);
+    await Promise.all([changes.recoverAll(serverLock), reconcileAll({ ...lifecycle, consoleDir: config.consoleDir }, serverIds)]);
     log.info({ stateDir: config.stateDir, socketPath: config.socketPath }, 'listening on the local socket');
     await stopped(signal);
     await ipc.close();

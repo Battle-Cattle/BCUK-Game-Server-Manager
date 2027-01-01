@@ -28,11 +28,11 @@ interface Unit {
   readonly child: ChildProcess;
   readonly invocationId: string;
   readonly controlGroup: string;
-  /** To the second, as systemd gives it. */
+  /** `CLOCK_MONOTONIC` in microseconds, as systemd gives it. */
   readonly startedAt: string;
 }
 
-const NEVER_STARTED: UnitShow = { activeState: 'inactive', subState: 'dead', result: 'success', invocationId: '', controlGroup: '' };
+const NEVER_STARTED: UnitShow = { activeState: 'inactive', subState: 'dead', result: 'success', invocationId: '', controlGroup: '', lastStartedMonotonicUs: '0' };
 
 const running = (unit: Unit): boolean => unit.child.exitCode === null && unit.child.signalCode === null;
 
@@ -85,13 +85,13 @@ function killGroup(unit: Unit): boolean {
  * @returns The properties.
  */
 function shown(unit: Unit, refused: boolean): UnitShow {
-  const { invocationId, controlGroup, child, startedAt: lastStartedAt } = unit;
-  if (running(unit)) return { activeState: 'active', subState: 'running', result: 'success', invocationId, controlGroup, lastStartedAt };
+  const { invocationId, controlGroup, child, startedAt: lastStartedMonotonicUs } = unit;
+  if (running(unit)) return { activeState: 'active', subState: 'running', result: 'success', invocationId, controlGroup, lastStartedMonotonicUs };
   const left = populated(unit) ? controlGroup : '';
   const clean = child.exitCode === 0 && !refused;
   const exit = child.signalCode === null ? 'exit-code' : 'signal';
   const result = refused ? 'resources' : clean ? 'success' : exit;
-  return { activeState: clean ? 'inactive' : 'failed', subState: clean ? 'dead' : 'failed', result, invocationId, controlGroup: left, lastStartedAt };
+  return { activeState: clean ? 'inactive' : 'failed', subState: clean ? 'dead' : 'failed', result, invocationId, controlGroup: left, lastStartedMonotonicUs };
 }
 
 /**
@@ -115,7 +115,7 @@ export function createFakeSystemctl(program: (unit: string) => UnitProgram): Fak
     }
     // Read before anything is awaited, so even a process that exits at once is still there to be read.
     const controlGroup = /^0::(.*)$/m.exec(readFileSync(`/proc/${String(child.pid)}/cgroup`, 'utf8'))?.[1] ?? '';
-    const unit = { child, invocationId, controlGroup, startedAt: new Date(Math.floor(Date.now() / 1000) * 1000).toISOString() };
+    const unit = { child, invocationId, controlGroup, startedAt: String(process.hrtime.bigint() / 1000n) };
     units.set(name, unit);
     all.push(unit);
     counts.set(name, (counts.get(name) ?? 0) + 1);

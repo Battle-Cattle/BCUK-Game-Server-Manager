@@ -137,15 +137,16 @@ export function bind(record: StateRecord, unit: UnitShow, holder: HolderRead, ar
 }
 
 /**
- * Whether the unit has started since an operation was asked for. systemd gives whole seconds, so a start in
- * the second of the request may be an earlier one and does not count.
+ * Whether the unit has started since a start was asked for. Both times are `CLOCK_MONOTONIC` of one boot, so
+ * neither a stepped clock nor a start in the same second is mistaken for this one.
  * @param evidence - What can be seen.
  * @param op - The operation.
- * @returns False also when the time of the last start cannot be read.
+ * @returns False also when either time cannot be told.
  */
 export function startedSince(evidence: Evidence, op: OperationRecord | undefined): boolean {
-  const at = evidence.unit?.lastStartedAt;
-  return at !== undefined && op !== undefined && Date.parse(at) > Math.floor(Date.parse(op.requestedAt) / 1000) * 1000;
+  const at = evidence.unit?.lastStartedMonotonicUs;
+  const asked = op?.requestedMonotonicUs;
+  return at !== undefined && asked !== undefined && BigInt(at) > BigInt(asked);
 }
 
 /**

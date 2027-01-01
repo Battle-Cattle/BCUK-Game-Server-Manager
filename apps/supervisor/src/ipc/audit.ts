@@ -85,6 +85,8 @@ export interface StopRecord {
   readonly timedOut?: true;
   /** The line's ID, where the same line may be written again: a missed deadline's is its attempt's. */
   readonly id?: string;
+  /** The line may be there already: it is looked for first. */
+  readonly once?: true;
 }
 
 /** A forced termination that was asked for, or confirmed and carried out. The operator's reason is free text and is not recorded. */
@@ -378,6 +380,7 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       const line: ActivityEvent = { id: record.id ?? randomUUID(), occurredAt: new Date().toISOString(), source: 'supervisor', ...event, type, outcome: record.outcome, details };
       // A missed deadline is found by a watcher, so no caller will ask again.
       if (timedOut !== undefined) return timeouts.add(line);
+      if (record.once === true && confirm(line)) return true;
       return put(line);
     },
     forceKilled: (record) => {

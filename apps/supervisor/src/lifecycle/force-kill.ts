@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Actor, OperationName, ServerStateReport } from '@gsm/contract';
-import type { OperationRecord, RunRecord, StateRecord } from '@gsm/contract/launch';
+import { spawnSpec, type OperationRecord, type RunRecord, type StateRecord } from '@gsm/contract/launch';
 import { unitName } from '../identity/verify.ts';
 import type { ForceKillRecord } from '../ipc/audit.ts';
 import { RefusedError } from '../ipc/refusal.ts';
@@ -9,7 +9,9 @@ import { stored } from '../ipc/stored.ts';
 import type { SystemctlOutcome } from '../systemd/client.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf } from './evidence.ts';
+import { TIMED_OUT } from './ready.ts';
 import { reportOf, type Evidence } from './report.ts';
+import { settle } from './restore.ts';
 import { marked, save } from './settle.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 import { follow, type StopDeps } from './stop-watch.ts';
@@ -85,6 +87,23 @@ async function look(deps: ForceKillDeps, serverId: string): Promise<{ record: St
 }
 
 /**
+ * {@link look}, after correcting a start that timed out only because the holder had not yet written that the
+ * game was ready in time: such a game is healthy and is not one to terminate.
+ * @param deps - What termination works with.
+ * @param serverId - The server.
+ * @returns The record, as it now is, and what can be seen.
+ * @throws {RefusedError} As {@link look}.
+ */
+async function lookAgain(deps: ForceKillDeps, serverId: string): Promise<{ record: StateRecord; evidence: Evidence }> {
+  const found = await look(deps, serverId);
+  const { record, evidence } = found;
+  const spec = spawnSpec(record.registration, deps.policy);
+  if (record.lifecycle !== 'failed' || record.detail !== TIMED_OUT || !spec.ok) return found;
+  await settle(deps, record, { holder: evidence.holder, argv: [spec.spec.executable, ...spec.spec.args] });
+  return look(deps, serverId);
+}
+
+/**
  * Refuses a server that may not be terminated (ADR 0002 section 8): only one whose stop timed out, one
  * that failed, or one running with no graceful stop, and only with a recorded run and something left of it.
  * @param record - The record.
@@ -113,7 +132,7 @@ function requireEligible(record: StateRecord, evidence: Evidence): { run: RunRec
  */
 async function requestKill(deps: ForceKillDeps, grants: Grants, request: RequestBody): Promise<{ confirmation: string; expiresInMs: number; runId: string }> {
   const { serverId, actor } = request;
-  const { record, evidence } = await look(deps, serverId);
+  const { record, evidence } = await lookAgain(deps, serverId);
   const { run, reason } = requireEligible(record, evidence);
   const now = Date.now();
   for (const [token, grant] of grants) {
@@ -212,7 +231,7 @@ async function signal(deps: ForceKillDeps, request: ConfirmBody, record: StateRe
  */
 async function confirmUnderLock(deps: ForceKillDeps, grants: Grants, request: ConfirmBody): Promise<string> {
   const grant = requireGrant(grants, request);
-  const { record, evidence } = await look(deps, request.serverId);
+  const { record, evidence } = await lookAgain(deps, request.serverId);
   // Used up from here, whatever comes of it. Asked again in case it ran out while the server was looked at.
   requireGrant(grants, request);
   grants.delete(request.confirmation);

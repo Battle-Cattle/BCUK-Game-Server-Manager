@@ -26,6 +26,8 @@ export interface ReadyDeps extends EvidenceDeps {
   readonly audit: AuditSink;
   readonly log: Logger;
   readonly signal?: AbortSignal;
+  /** The starts resumed watches are on, by `startId`, so that none is watched twice. */
+  readonly watching?: Set<string>;
   /** Only tests shorten these. */
   readonly pollReadyMs?: number;
   readonly readyGraceMs?: number;

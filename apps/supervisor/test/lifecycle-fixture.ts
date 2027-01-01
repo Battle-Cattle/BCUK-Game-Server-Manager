@@ -94,7 +94,8 @@ export async function tearDown(): Promise<void> {
   rmSync(dir, { recursive: true, force: true });
 }
 
-export const depsOf = (change: Partial<StartDeps> = {}): StartDeps => ({
+export const depsOf = (change: Partial<StartDeps> = {}): StartDeps & { readonly consoleDir: string } => ({
+  consoleDir: dir,
   store,
   systemctl: fake,
   gameStateDir: join(dir, 'game'),
@@ -130,6 +131,12 @@ export const audited = (type = 'server.start'): Record<string, unknown>[] =>
     .filter((line) => line['type'] === type);
 
 export const unit = (change: Partial<UnitShow> = {}): UnitShow => ({ activeState: 'inactive', subState: 'dead', result: 'success', invocationId: '', controlGroup: '', ...change });
+/**
+ * `CLOCK_MONOTONIC` in microseconds, as systemd gives a unit's last start.
+ * @param offsetUs - How far from now.
+ * @returns The time.
+ */
+export const monotonic = (offsetUs = 0): string => String(process.hrtime.bigint() / 1000n + BigInt(offsetUs));
 export const active = unit({ activeState: 'active', subState: 'running', invocationId: RUN });
 
 /** A `systemctl` that only says what a test tells it to. */

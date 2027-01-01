@@ -87,7 +87,7 @@ async function saveRefused(deps: StopDeps, record: StateRecord): Promise<void> {
 async function startAgain(deps: StopDeps, record: StateRecord, op: OperationRecord, watch: Watch): Promise<Looked> {
   const request = { serverId: record.serverId, actor: op.actor };
   try {
-    return { start: await prepare(deps, request, op.attemptId), request };
+    return { start: await prepare(deps, request, { replaces: op.attemptId }), request };
   } catch (error) {
     // Anything else is tried again. A restart no longer on record by then is recorded as failed by that look.
     if (!(error instanceof RefusedError)) throw error;

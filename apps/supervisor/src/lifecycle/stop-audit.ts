@@ -19,7 +19,7 @@ export interface StopBody {
 export type Kind = 'stop' | 'restart';
 
 /** What an audit line of a stop holds beyond the request. */
-type StopLine = Pick<StopRecord, 'outcome' | 'handoff' | 'timedOut' | 'id'>;
+type StopLine = Pick<StopRecord, 'outcome' | 'handoff' | 'timedOut' | 'id' | 'once'>;
 
 /**
  * One audit line for a stop or restart.
@@ -57,6 +57,20 @@ export function missedDeadline(record: StateRecord, evidence: Evidence): boolean
   if (unit === undefined || !stopPastDeadline(record)) return false;
   if (!nothingLeft(evidence)) return true;
   return typeof holder !== 'string' && holder.exit !== undefined && Date.parse(holder.exit.at) > Date.parse(record.op?.deadline ?? '');
+}
+
+/**
+ * Writes the failure a restart still owes when its start half is found not to have run the game, once. It
+ * comes before the start's operation is dropped, which is all that says it was a restart's.
+ * @param deps - Where the line is written.
+ * @param record - The record, with its start.
+ * @throws {Error} When the line cannot be written: the record must then stay as it is.
+ */
+export function auditRestartLost(deps: AuditDeps, record: StateRecord): void {
+  const { op, serverId } = record;
+  if (op?.restartLineId === undefined) return;
+  const line = { outcome: 'failure', id: op.restartLineId, once: true } as const;
+  if (!audit(deps, 'restart', { serverId, actor: op.actor }, line)) throw new Error('the line of a failed restart cannot be written');
 }
 
 /** The stops whose timeout line this process has written. */
