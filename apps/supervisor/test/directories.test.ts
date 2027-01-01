@@ -8,6 +8,7 @@ import { identifyDirectories } from '../src/directories/identity.ts';
 import { DirectoryError, verifyDirectoryIdentity, type VerifyDeps } from '../src/directories/verify.ts';
 import { createAuditSink } from '../src/ipc/audit.ts';
 import { createDefinitionStore } from '../src/store/definitions.ts';
+import type { Logger } from '@gsm/contract/runtime';
 
 const policy: Policy = {
   runtimes: { java: '/usr/bin/java' },
@@ -16,7 +17,7 @@ const policy: Policy = {
 };
 const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debug: vi.fn() };
 /** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
-const logger = log as never;
+const logger = log as unknown as Logger;
 
 let dir: string;
 let deps: VerifyDeps;

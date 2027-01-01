@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isValidResponse, SERVER_STATES, type Registration } from '@gsm/contract';
 import { definitionHash, type Policy, type StateRecord } from '@gsm/contract/launch';
-import { Secret } from '@gsm/contract/runtime';
+import { Secret, type Logger } from '@gsm/contract/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuditSink } from '../src/ipc/audit.ts';
 import { startIpcServer, type IpcServer } from '../src/ipc/server.ts';
@@ -112,7 +112,7 @@ const log = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), fatal: vi.fn(), debu
  */
 const logged = (): unknown[] => Object.values(log).map((method) => method.mock.calls);
 /** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
-const logger = log as never;
+const logger = log as unknown as Logger;
 const toolsDir = (): string => join(dir, 'tools');
 /**
  * Admits a tool to the registry, as the manager would.

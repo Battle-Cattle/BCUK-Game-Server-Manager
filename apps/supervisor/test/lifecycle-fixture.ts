@@ -14,6 +14,7 @@ import { createKeyedLock } from '../src/registration/lock.ts';
 import { createDefinitionStore, type DefinitionStore } from '../src/store/definitions.ts';
 import type { SystemctlClient, SystemctlOutcome, UnitShow } from '../src/systemd/client.ts';
 import { createFakeSystemctl, type FakeSystemctl } from './fake-systemctl.ts';
+import type { Logger } from '@gsm/contract/runtime';
 
 export const uid = process.getuid?.() ?? 0;
 export const UNIT = 'gsm-server@alpha.service';
@@ -25,7 +26,7 @@ export const RUNNING_GAME = 'setInterval(() => {}, 1000)';
 const holderMain = join(import.meta.dirname, '../src/holder/main.ts');
 export const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), fatal: vi.fn() };
 /** The mock as the logger the code takes; asserted once, where no parameter type is there to accept the mock itself. */
-export const logger = log as never;
+export const logger = log as unknown as Logger;
 
 export let dir: string;
 export let policy: Policy;

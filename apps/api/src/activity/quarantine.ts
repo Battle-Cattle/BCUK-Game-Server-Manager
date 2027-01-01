@@ -121,7 +121,7 @@ export function quarantineLine(db: Db, file: string, line: Buffer): void {
   const hash = createHash('sha256').update(line).digest('hex');
   if (db.prepare('SELECT 1 FROM activity_quarantine WHERE line_hash = ?').get(hash) === undefined) {
     const held = quarantineStatus(db);
-    const size: number = line.length;
+    const size = line.length;
     if (held.lines >= MAX_QUARANTINED_LINES || held.bytes + size > MAX_QUARANTINED_BYTES) throw new QuarantineFullError();
     db.prepare('INSERT INTO activity_quarantine (line_hash, line, quarantined_at) VALUES (?, ?, ?)').run(hash, line, new Date().toISOString());
   }

@@ -122,7 +122,7 @@ export function readNewLines(fd: number, end: number, from: { start: number; has
  * @returns The offset and digest.
  */
 function stoppedAt(lineStart: number, position: number, data: Buffer, hash: Hash, committed: Hash): { offset: number; digest: string; stopped: true } {
-  const inChunk: number = lineStart - position;
+  const inChunk = lineStart - position;
   const digest = inChunk <= 0 ? committed.digest('hex') : hash.update(data.subarray(0, inChunk)).digest('hex'); // a line begun in an earlier chunk starts at the last newline there
   return { offset: lineStart, digest, stopped: true };
 }
