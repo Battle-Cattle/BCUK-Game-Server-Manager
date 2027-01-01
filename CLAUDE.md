@@ -41,7 +41,17 @@ Update #89 **in the same session** as the change, with a dated note, whenever yo
 - accept or change an ADR, or find in a review that the release needs something no issue covers (open the issue first);
 - merge a PR that finishes a listed issue: tick it, saying when and in which PR.
 
-After a change, check that every open blocker of a listed issue is itself listed. Read the body back after editing. If unsure whether something is required, ask the owner rather than leaving it off both lists.
+**The `first-release` label (decided 2027-01-01)** marks the same set as #89's "Order of work": every issue of this repo named there as a required item, open or done, carries it, and no other issue does. That leaves out #89 itself, the "Reviewed and not required" and "Added later" issues, and issues only mentioned in passing (a phase parent, say). Issues in other repositories cannot carry it. Change the label in the same step as the list: add it when an issue joins "Order of work" (including each part of a split listed issue), remove it when one leaves (not planned, duplicate or moved out), and keep it on finished issues. A PR gets no label.
+
+```bash
+gh api -X POST repos/Battle-Cattle/BCUK-Game-Server-Manager/issues/<n>/labels -f 'labels[]=first-release'
+```
+
+```bash
+gh api -X DELETE repos/Battle-Cattle/BCUK-Game-Server-Manager/issues/<n>/labels/first-release
+```
+
+After a change, check that every open blocker of a listed issue is itself listed, and that the labelled issues are the listed ones (`gh api --paginate 'repos/Battle-Cattle/BCUK-Game-Server-Manager/issues?labels=first-release&state=all&per_page=100' --jq '.[].number'`; the list can lag a new label by a few seconds). Read the body back after editing. If unsure whether something is required, ask the owner rather than leaving it off both lists.
 
 ## Rules that must not be broken
 
@@ -62,6 +72,7 @@ Mirrors BCUK-Bot-4 (see its `issue-management` skill):
 - The three ratings are **independent**: severity is impact (how much it matters if never done), Priority is urgency (how soon), Effort is size (how much work). Don't "correct" one to match another. Titles carry no severity prefix. When an issue is re-scoped or its plan changes, recheck its Effort.
   - Effort `Low`: one small, focused PR. `Medium`: one PR touching several files or a module's tests and docs. `High`: several PRs or a cross-module change, and a candidate for splitting.
 - **Area** is a label too: every issue gets one `area:*` label (two when it spans two), separate from type, severity, Priority and Effort. Areas: `area:supervisor`, `area:api-web`, `area:minecraft`, `area:hytale`, `area:backups`, `area:monitoring-scheduling`, `area:security`, `area:bot-integration`, `area:docs-adr`. Sub-issues take their parent's area unless their scope clearly differs. A new area is created in the repo's label settings (colour `5319e7`) and kept small.
+- **`first-release`** is a label on every issue the first release needs, and only those: see "First release list".
 - **Set Priority and Effort on every issue you open**, including out-of-scope findings (a flaky test, a review finding, a neighbouring bug), straight after creating it: the project board does not fill them in, and an issue without both is missed by the owner's priority checks. Effort is Low, Medium or High by the size rules in this repo's issue conventions; Priority is Urgent, High, Medium or Low by the owner's current order (a breaking bug or a security issue is Urgent in any project, and if you are unsure, use Low and say why in the issue so the owner can re-rank). From a cloud session use the REST API, with the option name as the value: `echo '{"issue_field_values":[{"field_id":17905683,"value":"Low"},{"field_id":17905686,"value":"Medium"}]}' | gh api -X POST repos/Battle-Cattle/<repo>/issues/<number>/issue-field-values --input -` (`17905683` is Priority, `17905686` is Effort; the call keeps any field you leave out).
 - Large work is split into `<topic> n/N: <what this part does>` sub-issues linked as real GitHub sub-issues (not just mentioned in the body), with a "Depends on" list. Mark optional parts `(optional)`. The body says which parent and step of its plan it covers, its scope and tests; the full design stays in the parent.
   - **Priority and Effort are judged per part.** A parent's Priority is the highest of its open parts (a parent whose only open parts are optional drops with them); its Effort covers the whole plan, at least the highest of its parts'.

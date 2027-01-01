@@ -80,6 +80,7 @@ These come straight from the spec and are repeated in the issues that enforce th
 Mirrors BCUK-Bot-4's issue management:
 
 - **Severity** is a label (`severity:critical`, `high`, `medium`, `low`) saying how much it matters if never done, plus a type label (`enhancement`, `documentation`, `bug`).
+- **`first-release`** labels every issue the first release needs: those named in the "Order of work" of [#89](https://github.com/Battle-Cattle/BCUK-Game-Server-Manager/issues/89). The rule for keeping it right is in `CLAUDE.md`, "First release list".
 - **Priority** (Urgent, High, Medium, Low) and **Effort** (High, Medium, Low) are the organisation issue fields. Every open issue has both.
 - Large issues are split into `<topic> n/N: <what this part does>` sub-issues, each with its scope, tests and a "Depends on" list. Optional parts are marked `(optional)`.
 - Close the last open sub-issue to complete the parent. A part found unnecessary is closed as "not planned", with a note on the parent.
