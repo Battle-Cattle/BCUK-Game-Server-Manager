@@ -112,17 +112,29 @@ function stopUntold(found: Found): boolean {
 }
 
 /**
+ * Whether the start a record holds was never made: of this boot, and still as writing it left it.
+ * @param found - The record, of a server with nothing left, and what is seen.
+ * @returns The record, when it is such a start.
+ */
+function unmade(found: Found): Pending | undefined {
+  const { record, rebooted } = found;
+  const { op, run, lifecycle } = record;
+  // `starting` is what writing a start leaves: any other state says that something has looked at it since.
+  if (rebooted !== false || run !== undefined || lifecycle !== 'starting') return undefined;
+  return op?.kind === 'start' && op.startId !== undefined ? { ...record, op: { ...op, startId: op.startId } } : undefined;
+}
+
+/**
  * Whether a start never reached systemd: nothing of the unit or the holder shows it, and the unit's last start
  * can be told. A holder writes its record before it runs anything, so with none the game never ran.
  * @param found - The record, of a server with nothing left, and what is seen.
- * @returns True for a pending start of this boot.
+ * @returns The record of a pending start of this boot, or undefined.
  */
-function pending(found: Found): found is Found & { readonly record: Pending } {
-  const { record, evidence, rebooted } = found;
-  const { op, run } = record;
-  // `starting` is what writing a start leaves: any other state says that something has looked at it since.
-  if (rebooted !== false || run !== undefined || record.lifecycle !== 'starting' || op?.kind !== 'start' || op.startId === undefined) return false;
-  return evidence.holder === 'absent' && evidence.unit?.lastStartedMonotonicUs !== undefined && !startedSince(evidence, op);
+function pending(found: Found): Pending | undefined {
+  const start = unmade(found);
+  const { evidence } = found;
+  if (start === undefined || evidence.holder !== 'absent') return undefined;
+  return evidence.unit?.lastStartedMonotonicUs === undefined || startedSince(evidence, start.op) ? undefined : start;
 }
 
 /**
@@ -178,7 +190,8 @@ export async function reconcileEnded(deps: ReconcileDeps, found: Found): Promise
   const { record, evidence } = found;
   if (stopUntold(found)) return UNSETTLED;
   auditTimeout(deps, record, evidence);
-  if (pending(found)) return startPending(deps, found.record);
+  const start = pending(found);
+  if (start !== undefined) return startPending(deps, start);
   const change = endedChange(found);
   if (change !== undefined) return apply(deps, found, change);
   return startOwed(found) ? watched(deps, record) : UNSETTLED;

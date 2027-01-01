@@ -200,9 +200,10 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
   });
 
   it('corrects a startup timeout of a ready game before it can be terminated', async () => {
-    const before = await running();
+    const { run } = await running();
+    if (run === undefined) throw new Error('no run');
     const readyBy = new Date(Date.now() + 60_000).toISOString();
-    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'failed', desired: 'running', detail: TIMED_OUT, run: { ...before.run as NonNullable<StateRecord['run']>, readyBy } });
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'failed', desired: 'running', detail: TIMED_OUT, run: { ...run, readyBy } });
     const request = forceKillHandlers({ ...depsOf(), consoleDir: dir }).requestForceKill?.({ serverId: 'alpha', actor });
     await expect(request).rejects.toMatchObject({ code: 'conflict' });
     expect(await record()).toMatchObject({ lifecycle: 'running' });
