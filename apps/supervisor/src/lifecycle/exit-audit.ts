@@ -67,8 +67,8 @@ export function auditEnd(deps: Sinks, record: StateRecord, holder: HolderRead): 
 }
 
 /**
- * Writes the line of a run with no operation that ended by itself, before a request drops or replaces it:
- * one may come before the monitor has looked. A stop an actor asked of the holder, or an exit that asks for
+ * Writes the line of a run that ended by itself with no stop asked of it, before a request drops or replaces
+ * it: one may come before the monitor, or the watch of its start, has looked. A stop an actor asked of the holder, or an exit that asks for
  * a restart, is neither a crash nor the host's stop.
  * @param deps - Where it is written.
  * @param record - The record, of a server with nothing left.
@@ -76,7 +76,11 @@ export function auditEnd(deps: Sinks, record: StateRecord, holder: HolderRead): 
  * @throws {Error} When the line cannot be written.
  */
 export function auditUnseenExit(deps: Sinks, record: StateRecord, holder: HolderRead): void {
-  if (record.op !== undefined || record.run === undefined || record.desired === 'stopped' || restartOwed(record, holder)) return;
+  const { op, run, desired } = record;
+  const exited = typeof holder !== 'string' && holder.exit !== undefined;
+  // A start still on record has a run to report once the holder saw it end, bound or not.
+  const ran = op === undefined ? run !== undefined : op.kind === 'start' && exited;
+  if (!ran || desired === 'stopped' || restartOwed(record, holder)) return;
   if (typeof holder !== 'string' && holder.stopAccepted?.actor !== undefined) return;
   auditEnd(deps, record, holder);
 }

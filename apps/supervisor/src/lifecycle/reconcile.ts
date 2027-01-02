@@ -200,7 +200,7 @@ async function lookAt(monitor: Monitor, serverId: string, adopting: boolean): Pr
   }
   const before = due.get(serverId);
   const wait = before !== undefined && before.subject === looked.subject ? Math.min(before.wait * 2, RETRY_MAX_MS) : interval;
-  due.set(serverId, { at: Date.now() + wait, wait, subject: looked.subject });
+  due.set(serverId, { at: performance.now() + wait, wait, subject: looked.subject });
 }
 
 /**
@@ -222,7 +222,7 @@ async function sweep(monitor: Monitor): Promise<void> {
   const { deps, due, busy } = monitor;
   for (const [serverId, record] of await candidates(deps)) {
     const waiting = due.get(serverId);
-    const early = waiting !== undefined && Date.now() < waiting.at && (record === undefined || subject(record) === waiting.subject);
+    const early = waiting !== undefined && performance.now() < waiting.at && (record === undefined || subject(record) === waiting.subject);
     if (early || busy.has(serverId)) continue;
     busy.add(serverId);
     void lookAt(monitor, serverId, waiting !== undefined)

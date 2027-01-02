@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { StateRecord } from '@gsm/contract/launch';
+import type { HolderRecord, StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { auditUnseenExit } from '../src/lifecycle/exit-audit.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
 import { reconcileAll } from '../src/lifecycle/reconcile.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
@@ -93,15 +94,33 @@ describe('exits found while the supervisor runs', { timeout: 30_000 }, () => {
   });
 
   it('writes the crash line of an end a request finds before the monitor does', async () => {
-    await watching();
+    await register({ arguments: ['-e', ENDS, join(gate, 'open')] });
     // No monitor in this supervisor: the request is the first to see the end.
-    const alone = depsOf({ watchMs: 100 });
-    const { run, desired } = await current();
+    await start(deps);
+    await reaches('running');
     open();
     await vi.waitFor(async () => { expect((await fake.show(UNIT))?.activeState).not.toBe('active'); }, { timeout: 5000 });
-    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'running', desired, ...(run === undefined ? {} : { run }) });
-    await start(alone);
-    expect(audited('server.crash').length).toBeGreaterThanOrEqual(1);
+    expect(audited('server.crash')).toHaveLength(0);
+    await start(deps);
+    expect(audited('server.crash')).toMatchObject([{ details: { exitCode: 3 } }]);
+  });
+
+  it('writes the crash line of a start still on record that a request replaces', async () => {
+    await register();
+    const op = {
+      kind: 'start' as const,
+      attemptId: '55555555-5555-4555-8555-555555555555',
+      startId: '44444444-4444-4444-8444-444444444444',
+      actor,
+      requestedAt: '2026-12-30T12:00:00.000Z',
+      deadline: '2026-12-30T12:01:00.000Z',
+      phase: 'requested',
+      prevDesired: 'stopped' as const,
+      applyUpdate: false,
+    };
+    const ended = { exit: { code: 3, at: '2026-12-30T12:00:01.000Z' } } as unknown as HolderRecord;
+    auditUnseenExit(deps, { ...(await current()), lifecycle: 'starting', desired: 'running', op }, ended);
+    expect(audited('server.crash')).toMatchObject([{ details: { exitCode: 3 } }]);
   });
 
   it('lets the operator start a server again whose start was given up on', async () => {

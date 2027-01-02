@@ -1,15 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ServerStateReport } from '@gsm/contract';
 import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
-import { askHolder } from '../holder/client.ts';
-import { holderSocketPath } from '../holder/socket-path.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
 import { auditSettled } from './exit-audit.ts';
 import { stopPastDeadline, type Evidence } from './report.ts';
 import { marked, save, type Attempt } from './settle.ts';
 import { launch, prepare, type StartDeps } from './start.ts';
-import { requireVerified, STOP_MS } from './verified.ts';
 import { audit, auditTimeout, missedDeadline, nothingLeft, type StopBody } from './stop-audit.ts';
 
 /** How often a stop is looked at, before and after its deadline. */
@@ -134,22 +131,6 @@ function takenBack(evidence: Evidence, op: OperationRecord): boolean {
 }
 
 /**
- * Sends a resumed stop the holder took back again, under its own `attemptId` and once the run is verified. Its
- * deadline stays, so a game that never takes it still times out. The caller holds the server's lock.
- * @param deps - What stopping works with.
- * @param record - The record.
- * @param evidence - What can be seen.
- * @param watch - The watch.
- */
-async function resend(deps: StopDeps, record: StateRecord, evidence: Evidence, watch: Watch): Promise<void> {
-  const { op } = record;
-  if (!watch.resumed || op === undefined || !takenBack(evidence, op)) return;
-  const run = await requireVerified(deps, record);
-  const request = { startId: run.startId, attemptId: op.attemptId, actor: op.actor };
-  await askHolder(holderSocketPath(deps.consoleDir, record.serverId), 'stop', request, STOP_MS);
-}
-
-/**
  * Looks at a stop once and stores what that settles. It is done only when the game has ended: an
  * acknowledged stop proves no delivery. The caller holds the server's lock.
  * @param deps - What stopping works with.
@@ -185,14 +166,13 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
  * @param record - The record, with its operation.
  * @param evidence - What can be seen.
  * @param watch - The watch.
- * @returns `done` for the countdown's stop the holder took back: it is cancelled, not sent again, so the watch
- *   ends and the monitor takes it off the record.
+ * @returns `done` for a resumed stop the holder took back: the watch ends, and the monitor delivers it again
+ *   with a new deadline, or cancels the countdown's.
  */
 async function stillThere(deps: StopDeps, record: StateRecord, evidence: Evidence, watch: Watch): Promise<Looked> {
   const { op } = record;
   if (op === undefined) return 'done';
-  if (watch.resumed && op.inactivity === true && takenBack(evidence, op)) return 'done';
-  await resend(deps, record, evidence, watch);
+  if (watch.resumed && takenBack(evidence, op)) return 'done';
   await overdue(deps, record, op, evidence);
   return stopPastDeadline(record) ? 'overdue' : 'waiting';
 }

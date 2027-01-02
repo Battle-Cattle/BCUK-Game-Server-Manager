@@ -255,7 +255,7 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     socket.close();
   });
 
-  it('sends a resumed stop again that the holder takes back', async () => {
+  it('delivers a resumed stop again, with a new deadline, that the holder takes back', async () => {
     await running();
     await left();
     const socket = await deaf(0);
@@ -267,7 +267,7 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     delete without.stopAccepted;
     writeFileSync(heldPath(), JSON.stringify(without));
     await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(sent); }, { timeout: 10_000 });
-    expect((await current()).op?.deadline).toBe(deadline);
+    await vi.waitFor(async () => { expect((await current()).op?.deadline).not.toBe(deadline); }, { timeout: 10_000 });
     socket.close();
   });
 
