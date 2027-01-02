@@ -113,17 +113,21 @@ function auditUnjudged(deps: AuditDeps, record: StateRecord, evidence: Evidence)
  * @param deps - Where the line is written.
  * @param record - The record, with its stop.
  * @param evidence - What can be seen.
+ * @returns True when the deadline was missed and its line is written: only then may the record say so.
  * @throws {Error} When the line can neither be written nor kept: the record must then stay as it is.
  */
-export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
+export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): boolean {
   auditUnjudged(deps, record, evidence);
   const { op, serverId } = record;
   // A `timed-out` phase was stored after its line, by this process or an earlier one.
-  if (op === undefined || op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId) || !missedDeadline(record, evidence)) return;
+  if (op === undefined) return false;
+  if (op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId)) return true;
+  if (!missedDeadline(record, evidence)) return false;
   const kind = op.kind === 'restart' ? 'restart' : 'stop';
   // Named for the attempt, so that a line written again after a restart is the same event.
   if (!audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true, id: op.attemptId })) {
     throw new Error('the line of a missed deadline cannot be written or kept');
   }
   timeoutsAudited.add(op.attemptId);
+  return true;
 }

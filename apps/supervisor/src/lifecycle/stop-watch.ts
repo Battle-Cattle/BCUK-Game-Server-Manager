@@ -7,7 +7,7 @@ import { auditSettled } from './exit-audit.ts';
 import { stopPastDeadline, type Evidence } from './report.ts';
 import { marked, save, type Attempt } from './settle.ts';
 import { launch, prepare, type StartDeps } from './start.ts';
-import { audit, auditTimeout, missedDeadline, nothingLeft, type StopBody } from './stop-audit.ts';
+import { audit, auditTimeout, nothingLeft, type StopBody } from './stop-audit.ts';
 
 /** How often a stop is looked at, before and after its deadline. */
 const POLL_MS = 500;
@@ -35,10 +35,10 @@ export async function saveStopped(deps: StopDeps, record: StateRecord): Promise<
  * @param deps - What stopping works with.
  * @param record - The record.
  * @param op - Its stop.
- * @param evidence - What can be seen.
+ * @param missed - What {@link auditTimeout} answered, so that the line and the record rest on one look at the clock.
  */
-async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord, evidence: Evidence): Promise<void> {
-  if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !missedDeadline(record, evidence)) return;
+async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord, missed: boolean): Promise<void> {
+  if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !missed) return;
   await save(deps.store, record, { ...marked(record, 'stopping', 'the stop timed out'), op: { ...op, phase: 'timed-out' } });
 }
 
@@ -50,8 +50,7 @@ async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord,
  */
 export async function noteDeadline(deps: StopDeps, record: StateRecord, evidence: Evidence): Promise<void> {
   if (record.op === undefined) return;
-  auditTimeout(deps, record, evidence);
-  await overdue(deps, record, record.op, evidence);
+  await overdue(deps, record, record.op, auditTimeout(deps, record, evidence));
 }
 
 /**
@@ -151,8 +150,8 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
     return 'done';
   }
   const evidence = await evidenceOf(deps, record);
-  auditTimeout(deps, record, evidence);
-  if (!nothingLeft(evidence)) return stillThere(deps, record, evidence, watch);
+  const missed = auditTimeout(deps, record, evidence);
+  if (!nothingLeft(evidence)) return stillThere(deps, record, { evidence, missed }, watch);
   if (op.kind === 'restart') return startAgain(deps, record, op, watch);
   // One an earlier supervisor began ends as reconciliation would record it, whichever of the two sees it first.
   if (watch.resumed) auditSettled(deps, record, evidence.holder, { state: 'stopped', cause: 'stop' });
@@ -164,16 +163,18 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
  * What a look at a stop leaves to do while something of the server is left. The caller holds the server's lock.
  * @param deps - What stopping works with.
  * @param record - The record, with its operation.
- * @param evidence - What can be seen.
+ * @param seen - What can be seen, and whether the deadline was missed.
+ * @param seen.evidence - What can be seen.
+ * @param seen.missed - See {@link overdue}.
  * @param watch - The watch.
  * @returns `done` for a resumed stop the holder took back: the watch ends, and the monitor delivers it again
  *   with a new deadline, or cancels the countdown's.
  */
-async function stillThere(deps: StopDeps, record: StateRecord, evidence: Evidence, watch: Watch): Promise<Looked> {
+async function stillThere(deps: StopDeps, record: StateRecord, seen: { evidence: Evidence; missed: boolean }, watch: Watch): Promise<Looked> {
   const { op } = record;
   if (op === undefined) return 'done';
-  if (watch.resumed && takenBack(evidence, op)) return 'done';
-  await overdue(deps, record, op, evidence);
+  if (watch.resumed && takenBack(seen.evidence, op)) return 'done';
+  await overdue(deps, record, op, seen.missed);
   return stopPastDeadline(record) ? 'overdue' : 'waiting';
 }
 
