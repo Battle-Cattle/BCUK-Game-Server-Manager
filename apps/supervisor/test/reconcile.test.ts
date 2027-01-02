@@ -369,8 +369,8 @@ describe('audit lines of what reconciliation settles', () => {
     expect(audited('server.state_settled')).toHaveLength(0);
   });
 
-  it('takes no time from a holder record that is not one', async () => {
-    await holderRecord(START, { runId: RUN, exit: { at: '../../x', code: 1 } });
+  it.each(['../../x', '+010000-01-02T00:00:00.000Z'])('takes no time from a holder record that gives %s', async (at) => {
+    await holderRecord(START, { runId: RUN, exit: { at, code: 1 } });
     await left({ lifecycle: 'running', desired: 'running', run: await runOf() });
     await settle();
     expect(audited('server.crash')).toMatchObject([{ occurredAt: '1970-01-01T00:00:00.000Z' }]);

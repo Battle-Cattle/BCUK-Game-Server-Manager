@@ -290,7 +290,9 @@ function idOf(name: string): string {
 function endLine(record: EndRecord): ActivityEvent {
   const { serverId, type, key } = record;
   const time = Date.parse(record.at);
-  const occurredAt = new Date(Number.isNaN(time) ? 0 : time).toISOString();
+  const read = new Date(Number.isNaN(time) ? 0 : time).toISOString();
+  // A year beyond four digits is written with a sign, which an audit line does not take.
+  const occurredAt = /^\d{4}-/.test(read) ? read : new Date(0).toISOString();
   const base = { id: idOf(`${type}:${serverId}:${key}`), occurredAt, source: 'supervisor', actor: { type: 'system', id: 'supervisor' }, serverId } as const;
   if (record.type === 'server.state_settled') {
     return { ...base, type: record.type, outcome: 'success', details: { state: record.state, cause: record.cause } };
