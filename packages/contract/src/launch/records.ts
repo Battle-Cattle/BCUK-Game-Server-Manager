@@ -71,6 +71,8 @@ const OperationRecordSchema = Type.Object(
     restartLineId: Type.Optional(Uuid),
     /** For a stop the inactivity countdown asked for (#61): it is not delivered late. */
     inactivity: Type.Optional(Type.Literal(true)),
+    /** For a start the supervisor made itself, after an expected-restart exit: its audit line names no person. */
+    automatic: Type.Optional(Type.Literal(true)),
     /** For a forced termination, why it was first allowed: a later one records the same. */
     reason: Type.Optional(Type.Enum(['stop_timeout', 'user_requested'])),
   },
@@ -113,6 +115,8 @@ const StateRecordSchema = Type.Object(
     changeId: Type.Optional(Uuid),
     /** Why the state is what it is; fixed text, never a log line. */
     detail: Type.Optional(Type.String({ maxLength: 200 })),
+    /** How many times in a row the game has been started again after an expected-restart exit. */
+    expectedRestarts: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
     /** An operation that has not completed. */
     op: Type.Optional(OperationRecordSchema),
     /** The run last started, for as long as it may still be alive. */

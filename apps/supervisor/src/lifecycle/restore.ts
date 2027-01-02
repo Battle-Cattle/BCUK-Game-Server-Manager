@@ -21,15 +21,15 @@ export interface Seen {
  */
 export function resume(deps: ReadyDeps, record: StateRecord, argv: readonly string[]): void {
   const { op, serverId, registrationId } = record;
-  if (op?.startId === undefined || deps.watching?.has(op.startId) === true) return;
+  if (op?.startId === undefined || deps.watching.has(op.startId)) return;
   const { startId } = op;
-  deps.watching?.add(startId);
-  const attempt = { serverId, registrationId, startId: op.startId, attemptId: op.attemptId, requestedAt: op.requestedAt, argv, resumed: true as const };
+  deps.watching.add(startId);
+  const attempt = { serverId, registrationId, startId: op.startId, attemptId: op.attemptId, requestedAt: op.requestedAt, argv };
   watchReadiness(deps, attempt, 'unknown')
     .catch((error: unknown) => {
       deps.log.error({ serverId, err: error }, 'the readiness of a start cannot be watched');
     })
-    .finally(() => deps.watching?.delete(startId));
+    .finally(() => deps.watching.delete(startId));
 }
 
 /**

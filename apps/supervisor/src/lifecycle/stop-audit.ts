@@ -45,9 +45,13 @@ export function nothingLeft(evidence: Evidence): boolean {
   return evidence.unit !== undefined && ENDED.has(evidence.unit.activeState) && !evidence.processes;
 }
 
+/** How long past a deadline the holder of a game that met it may take to end: longer than it drains output for. */
+const HOLDER_END_MS = 10_000;
+
 /**
  * Whether a stop's game had not ended by its deadline, as far as can be seen: a unit that cannot be read
- * says nothing, and a game found ended is judged by when the holder saw it exit.
+ * says nothing, and a game the holder saw exit is judged by when. Its holder stays a little after it, so a
+ * unit still there is not a missed deadline until that has had its time.
  * @param record - The record.
  * @param evidence - What can be seen.
  * @returns True when the deadline was missed.
@@ -55,8 +59,11 @@ export function nothingLeft(evidence: Evidence): boolean {
 export function missedDeadline(record: StateRecord, evidence: Evidence): boolean {
   const { unit, holder } = evidence;
   if (unit === undefined || !stopPastDeadline(record)) return false;
-  if (!nothingLeft(evidence)) return true;
-  return typeof holder !== 'string' && holder.exit !== undefined && Date.parse(holder.exit.at) > Date.parse(record.op?.deadline ?? '');
+  const deadline = Date.parse(record.op?.deadline ?? '');
+  const exit = typeof holder === 'string' ? undefined : holder.exit;
+  const inTime = exit !== undefined && Date.parse(exit.at) <= deadline;
+  if (nothingLeft(evidence)) return exit !== undefined && !inTime;
+  return !inTime || Date.now() > deadline + HOLDER_END_MS;
 }
 
 /**
@@ -106,17 +113,23 @@ function auditUnjudged(deps: AuditDeps, record: StateRecord, evidence: Evidence)
  * @param deps - Where the line is written.
  * @param record - The record, with its stop.
  * @param evidence - What can be seen.
+ * @returns True when the deadline was missed and its line is written: only then may the record say so.
  * @throws {Error} When the line can neither be written nor kept: the record must then stay as it is.
  */
-export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): void {
+export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evidence): boolean {
   auditUnjudged(deps, record, evidence);
   const { op, serverId } = record;
   // A `timed-out` phase was stored after its line, by this process or an earlier one.
-  if (op === undefined || op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId) || !missedDeadline(record, evidence)) return;
+  if (op === undefined) return false;
+  if (op.phase === 'timed-out') return true;
+  // A deadline given anew is judged again, though its line was written for the old one.
+  if (!missedDeadline(record, evidence)) return false;
+  if (timeoutsAudited.has(op.attemptId)) return true;
   const kind = op.kind === 'restart' ? 'restart' : 'stop';
   // Named for the attempt, so that a line written again after a restart is the same event.
   if (!audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true, id: op.attemptId })) {
     throw new Error('the line of a missed deadline cannot be written or kept');
   }
   timeoutsAudited.add(op.attemptId);
+  return true;
 }

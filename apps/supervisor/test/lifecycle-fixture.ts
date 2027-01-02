@@ -106,6 +106,7 @@ export const depsOf = (change: Partial<StartDeps> = {}): StartDeps & { readonly 
   serverLock: createKeyedLock(),
   sources: createIdentitySources({ systemctl: change.systemctl ?? fake, consoleDir: dir }),
   signal: ending.signal,
+  watching: new Set<string>(),
   pollReadyMs: 50,
   readyGraceMs: 100,
   ...change,

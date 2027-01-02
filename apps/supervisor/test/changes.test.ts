@@ -303,7 +303,7 @@ describe('a line that cannot be written', () => {
 
   it('does not take a missed stop deadline as recorded until it is written or kept', () => {
     const record = { serverId: 'alpha', lifecycle: 'stopping', op: { kind: 'stop', attemptId: '33333333-3333-4333-8333-333333333333', actor, deadline: '2000-01-01T00:00:00.000Z', phase: 'signalled' } } as unknown as Parameters<typeof auditTimeout>[1];
-    const evidence = { unit: { activeState: 'active' }, processes: true } as unknown as Parameters<typeof auditTimeout>[2];
+    const evidence = { unit: { activeState: 'active' }, processes: true, holder: 'absent' } as unknown as Parameters<typeof auditTimeout>[2];
     breakAudit();
     writeFileSync(join(dir, 'state/owed'), 'not a directory');
     expect(() => { auditTimeout({ audit }, record, evidence); }).toThrow('missed deadline');
@@ -455,6 +455,18 @@ describe('a line that cannot be written', () => {
     expect(lines()).toHaveLength(2);
     expect(JSON.stringify(lines())).not.toContain('"lost"');
     expect(owedFiles()).toEqual([]);
+  });
+
+  it('keeps the line of an automatic start, which no one will ask for again, until it can be written', async () => {
+    const id = '66666666-6666-4666-8666-666666666666';
+    const line = { ...actor, applyUpdate: false, outcome: 'success', handoff: 'done', attempt: { id, requestedAt: '2027-01-02T12:00:00.000Z' }, automatic: true, once: true } as const;
+    breakAudit();
+    expect(audit.started(line)).toBe(true);
+    expect(audit.failing()).toBe(true);
+    mend();
+    await restart();
+    expect(lines()).toMatchObject([{ id, type: 'server.start', actor: { type: 'system' } }]);
+    expect(owed.list().lines).toHaveLength(0);
   });
 
   it('does not append a deadline line that a recovery has already written', () => {

@@ -19,8 +19,6 @@ export interface Attempt {
   readonly requestedAt: string;
   /** The command line the holder must have run. */
   readonly argv: readonly string[];
-  /** Watched again by a later supervisor, which must leave what startup reconciliation would (#227). */
-  readonly resumed?: true;
 }
 
 /** What a look at a started unit changes, and whether there is more to wait for. */
@@ -57,15 +55,29 @@ export function marked(record: StateRecord, lifecycle: ServerState, detail: stri
 }
 
 /**
- * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
+ * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted, of the
+ * bound run's own invocation. A host that gives the holder no invocation ID leaves only the start ID to go by.
  * @param record - The record.
  * @param holder - The holder's record.
- * @returns True when a restart is owed (#227).
+ * @returns True when a restart is owed.
  */
 export function restartOwed(record: StateRecord, holder: HolderRead): boolean {
   if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
+  if (record.run !== undefined && holder.runId !== undefined && holder.runId !== record.run.runId) return false;
   return record.registration.definition.expectedRestartExitCodes.includes(holder.exit.code);
 }
+
+/**
+ * Whether the game ended after systemd asked the holder to stop it, which is a stop that names no actor.
+ * @param holder - The holder's record.
+ * @returns True when it did.
+ */
+export function hostStopped(holder: HolderRead): boolean {
+  return hasExit(holder) && typeof holder !== 'string' && holder.stopAccepted !== undefined && holder.stopAccepted.actor === undefined;
+}
+
+/** What is said of a server systemd stopped. */
+export const HOST_STOPPED = 'the server was stopped by the host';
 
 /**
  * A process state for a start that is over: no operation and no run.
@@ -85,6 +97,20 @@ export function over(lifecycle: ServerState, desired: StateRecord['desired'], de
  */
 export function hasExit(holder: HolderRead): boolean {
   return typeof holder !== 'string' && holder.exit !== undefined;
+}
+
+/**
+ * When the game of a live unit was launched. It is not when the run is bound, which an absent supervisor
+ * does late, and it is kept on the record as systemd may forget the unit once it has ended.
+ * @param unit - The live unit.
+ * @param op - The operation, whose time of asking is used when systemd does not say.
+ * @returns The time systemd says it was started, or else when it was asked for.
+ */
+function launchedAt(unit: UnitShow, op: StateRecord['op']): string {
+  const started = unit.lastStartedMonotonicUs;
+  if (started === undefined || started === '0') return op?.requestedAt ?? new Date().toISOString();
+  const ago = Number(process.hrtime.bigint() / 1000n - BigInt(started)) / 1000;
+  return new Date(Date.now() - Math.max(ago, 0)).toISOString();
 }
 
 /**
@@ -108,7 +134,7 @@ function runFrom(record: StateRecord, unit: UnitShow, holder: HolderRead): { run
     game,
     workingDirectory: record.directories.working,
     definitionHash: record.definitionHash,
-    startedAt: new Date().toISOString(),
+    startedAt: launchedAt(unit, record.op),
     ...(record.op?.deadline === undefined ? {} : { readyBy: record.op.deadline }),
     supervisorUid: process.getuid?.() ?? 0,
   };
@@ -150,6 +176,17 @@ export function startedSince(evidence: Evidence, op: OperationRecord | undefined
 }
 
 /**
+ * The state of a start whose game has exited.
+ * @param record - The record.
+ * @param holder - The holder's record, with the exit.
+ * @returns `stopped` for a stop the host asked for, and `failed` otherwise.
+ */
+function exitedStart(record: StateRecord, holder: HolderRead): NonNullable<Verdict['change']> {
+  if (hostStopped(holder)) return over('stopped', record.desired, HOST_STOPPED);
+  return over('failed', record.desired, 'the game has exited');
+}
+
+/**
  * A unit that systemd started, or may have, and that has ended.
  * @param record - The record.
  * @param evidence - What can be seen.
@@ -160,7 +197,9 @@ export function startedSince(evidence: Evidence, op: OperationRecord | undefined
 export function endedStart(record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome): Verdict {
   const { holder, processes } = evidence;
   if (processes) return WAIT;
-  if (hasExit(holder)) return { done: true, change: over('failed', record.desired, 'the game has exited') };
+  // A restart is owed: the start is what the monitor finds the exit by.
+  if (restartOwed(record, holder)) return { done: true };
+  if (hasExit(holder)) return { done: true, change: exitedStart(record, holder) };
   const launched = outcome === 'done' || (outcome === 'unknown' && startedSince(evidence, record.op));
   if (holder !== 'absent' || !launched) return WAIT;
   return { done: true, change: over('failed', record.desired, 'the unit ended before the start was recorded') };

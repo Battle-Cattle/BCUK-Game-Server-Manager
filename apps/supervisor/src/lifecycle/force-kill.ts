@@ -16,7 +16,8 @@ import { marked, save } from './settle.ts';
 import { auditTimeout, nothingLeft } from './stop-audit.ts';
 import { follow, type StopDeps } from './stop-watch.ts';
 import { keepStartLine } from './start-audit.ts';
-import { requireVerified, writeStop } from './stop.ts';
+import { writeStop } from './stop.ts';
+import { requireVerified } from './verified.ts';
 
 /** How long a confirmation can be used. */
 const CONFIRMATION_MS = 60_000;
@@ -258,7 +259,12 @@ async function confirmUnderLock(deps: ForceKillDeps, grants: Grants, request: Co
  */
 async function confirmKill(deps: ForceKillDeps, grants: Grants, request: ConfirmBody): Promise<ServerStateReport> {
   const { serverId } = request;
-  const attemptId = await deps.serverLock(serverId, () => confirmUnderLock(deps, grants, request));
+  const attemptId = await deps.serverLock(serverId, async () => {
+    const signalled = await confirmUnderLock(deps, grants, request);
+    // Marked under the lock, so that the monitor does not watch it too.
+    deps.watching.add(signalled);
+    return signalled;
+  });
   // Only watched: the signal is never sent again from here.
   follow(deps, serverId, attemptId).catch((error: unknown) => {
     deps.log.error({ serverId, err: error }, 'a forced termination could not be followed to its end');

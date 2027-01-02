@@ -3,10 +3,11 @@ import type { ServerStateReport } from '@gsm/contract';
 import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
 import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
+import { auditSettled } from './exit-audit.ts';
 import { stopPastDeadline, type Evidence } from './report.ts';
 import { marked, save, type Attempt } from './settle.ts';
 import { launch, prepare, type StartDeps } from './start.ts';
-import { audit, auditTimeout, missedDeadline, nothingLeft, type StopBody } from './stop-audit.ts';
+import { audit, auditTimeout, nothingLeft, type StopBody } from './stop-audit.ts';
 
 /** How often a stop is looked at, before and after its deadline. */
 const POLL_MS = 500;
@@ -34,10 +35,10 @@ export async function saveStopped(deps: StopDeps, record: StateRecord): Promise<
  * @param deps - What stopping works with.
  * @param record - The record.
  * @param op - Its stop.
- * @param evidence - What can be seen.
+ * @param missed - What {@link auditTimeout} answered, so that the line and the record rest on one look at the clock.
  */
-async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord, evidence: Evidence): Promise<void> {
-  if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !missedDeadline(record, evidence)) return;
+async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord, missed: boolean): Promise<void> {
+  if (op.phase === 'timed-out' || record.lifecycle !== 'stopping' || !missed) return;
   await save(deps.store, record, { ...marked(record, 'stopping', 'the stop timed out'), op: { ...op, phase: 'timed-out' } });
 }
 
@@ -49,8 +50,7 @@ async function overdue(deps: StopDeps, record: StateRecord, op: OperationRecord,
  */
 export async function noteDeadline(deps: StopDeps, record: StateRecord, evidence: Evidence): Promise<void> {
   if (record.op === undefined) return;
-  auditTimeout(deps, record, evidence);
-  await overdue(deps, record, record.op, evidence);
+  await overdue(deps, record, record.op, auditTimeout(deps, record, evidence));
 }
 
 /**
@@ -77,6 +77,8 @@ interface Watch {
   restart?: StopBody | undefined;
   /** The start half was refused and recorded as that; only the state is left to store. */
   refused?: boolean;
+  /** An earlier supervisor's stop: one the holder takes back is sent again. */
+  readonly resumed: boolean;
 }
 
 /**
@@ -115,6 +117,19 @@ async function startAgain(deps: StopDeps, record: StateRecord, op: OperationReco
 }
 
 /**
+ * Whether the holder no longer shows that it accepted this stop, while its game runs: its write to the game
+ * failed after it had acknowledged it.
+ * @param evidence - What can be seen.
+ * @param op - The operation.
+ * @returns True for a stop or restart to be sent again.
+ */
+function takenBack(evidence: Evidence, op: OperationRecord): boolean {
+  const { holder, unit } = evidence;
+  if ((op.kind !== 'stop' && op.kind !== 'restart') || typeof holder === 'string' || holder.exit !== undefined) return false;
+  return unit?.activeState === 'active' && holder.stopAccepted?.attemptId !== op.attemptId;
+}
+
+/**
  * Looks at a stop once and stores what that settles. It is done only when the game has ended: an
  * acknowledged stop proves no delivery. The caller holds the server's lock.
  * @param deps - What stopping works with.
@@ -135,14 +150,32 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
     return 'done';
   }
   const evidence = await evidenceOf(deps, record);
-  auditTimeout(deps, record, evidence);
-  if (!nothingLeft(evidence)) {
-    await overdue(deps, record, op, evidence);
-    return stopPastDeadline(record) ? 'overdue' : 'waiting';
-  }
+  const missed = auditTimeout(deps, record, evidence);
+  if (!nothingLeft(evidence)) return stillThere(deps, record, { evidence, missed }, watch);
   if (op.kind === 'restart') return startAgain(deps, record, op, watch);
+  // One an earlier supervisor began ends as reconciliation would record it, whichever of the two sees it first.
+  if (watch.resumed) auditSettled(deps, record, evidence.holder, { state: 'stopped', cause: 'stop' });
   await saveStopped(deps, record);
   return 'done';
+}
+
+/**
+ * What a look at a stop leaves to do while something of the server is left. The caller holds the server's lock.
+ * @param deps - What stopping works with.
+ * @param record - The record, with its operation.
+ * @param seen - What can be seen, and whether the deadline was missed.
+ * @param seen.evidence - What can be seen.
+ * @param seen.missed - See {@link overdue}.
+ * @param watch - The watch.
+ * @returns `done` for a resumed stop the holder took back: the watch ends, and the monitor delivers it again
+ *   with a new deadline, or cancels the countdown's.
+ */
+async function stillThere(deps: StopDeps, record: StateRecord, seen: { evidence: Evidence; missed: boolean }, watch: Watch): Promise<Looked> {
+  const { op } = record;
+  if (op === undefined) return 'done';
+  if (watch.resumed && takenBack(seen.evidence, op)) return 'done';
+  await overdue(deps, record, op, seen.missed);
+  return stopPastDeadline(record) ? 'overdue' : 'waiting';
 }
 
 /**
@@ -153,9 +186,24 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
  * @param attemptId - The stop.
  * @param restart - The request, when it is a restart: known before the first look, which another operation
  *   may get ahead of.
+ * @param resumed - Whether an earlier supervisor began it.
  */
-export async function follow(deps: StopDeps, serverId: string, attemptId: string, restart?: StopBody): Promise<void> {
-  const watch: Watch = { attemptId, restart };
+export async function follow(deps: StopDeps, serverId: string, attemptId: string, restart?: StopBody, resumed = false): Promise<void> {
+  deps.watching.add(attemptId);
+  try {
+    await followToEnd(deps, serverId, { attemptId, restart, resumed });
+  } finally {
+    deps.watching.delete(attemptId);
+  }
+}
+
+/**
+ * {@link follow}, once the stop is marked as watched.
+ * @param deps - What stopping works with.
+ * @param serverId - The server.
+ * @param watch - The stop.
+ */
+async function followToEnd(deps: StopDeps, serverId: string, watch: Watch): Promise<void> {
   while (deps.signal?.aborted !== true) {
     let looked: Looked = 'waiting';
     try {

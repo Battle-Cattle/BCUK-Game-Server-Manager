@@ -6,7 +6,7 @@ import type { HolderRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyOwnProcess, readBootId } from '../src/identity/proc.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
-import { startHandlers } from '../src/lifecycle/start.ts';
+import { launch, prepare, startHandlers } from '../src/lifecycle/start.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { DefinitionStore } from '../src/store/definitions.ts';
 import type { SystemctlClient, UnitShow } from '../src/systemd/client.ts';
@@ -305,6 +305,21 @@ describe('readiness', () => {
     expect(await record()).not.toHaveProperty('op');
     expect(await record()).toMatchObject({ desired: 'running', run: { startId: startFile()['startId'] } });
     expect(await state()).toMatchObject({ state: 'running' });
+  });
+
+  it('keeps the operation of an automatic start while its line is neither written nor kept', async () => {
+    await register({ arguments: ['-e', READY] });
+    let keeps = false;
+    const started = vi.fn(() => keeps);
+    const deps = depsOf({ watchMs: 0, audit: { ...audit, started } });
+    const request = { serverId: 'alpha', actor: { userId: 'supervisor', role: 'supervisor', requestId: 'restart-1' }, automatic: true as const };
+    await launch(deps, request, await prepare(deps, request, { replaces: undefined, expectedRestarts: 1 }));
+    // Asked again at each look at the ready game.
+    await vi.waitFor(() => { expect(started.mock.calls.length).toBeGreaterThan(2); }, { timeout: 8000 });
+    expect(await record()).toMatchObject({ lifecycle: 'starting', op: { automatic: true } });
+    keeps = true;
+    await settled('running');
+    expect(await record()).not.toHaveProperty('op');
   });
 
   it('is failed after the startup timeout, with the game left running and the server not idle', async () => {

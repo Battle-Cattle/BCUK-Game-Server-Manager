@@ -7,7 +7,7 @@ import { follow, type StopDeps } from './stop-watch.ts';
 export interface ReconcileDeps extends AdoptDeps, StopDeps {
   /** When this boot began, in milliseconds since the epoch; only tests set it. */
   readonly bootedAt?: number;
-  /** Only tests shorten it. */
+  /** How often the servers are looked at; only tests shorten it. */
   readonly retryMs?: number;
 }
 
@@ -42,6 +42,6 @@ export function watched(deps: ReconcileDeps, record: StateRecord): Pass {
   const { serverId, op } = record;
   if (op === undefined) return SETTLED;
   const restart = op.kind === 'restart' ? { serverId, actor: op.actor } : undefined;
-  return { again: false, next: () => follow(deps, serverId, op.attemptId, restart) };
+  return { again: false, next: () => follow(deps, serverId, op.attemptId, restart, true) };
 }
 

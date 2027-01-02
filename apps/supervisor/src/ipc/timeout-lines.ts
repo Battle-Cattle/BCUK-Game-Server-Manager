@@ -2,7 +2,7 @@ import type { ActivityEvent } from '@gsm/contract';
 import { confirmAuditLine, type Logger } from '@gsm/contract/runtime';
 import type { OwedStore } from '../store/owed.ts';
 
-/** What placing a line of a missed deadline works with. */
+/** What placing a line that no one will ask for again works with. */
 interface TimeoutLinesDeps {
   readonly auditDir: string;
   readonly log: Logger;
@@ -96,7 +96,7 @@ function reached(lines: Lines, line: ActivityEvent, before: ActivityEvent | unde
 }
 
 /**
- * Writes the line of a missed deadline, or keeps it, or holds it.
+ * Writes a line that no one will ask for again, or keeps it, or holds it.
  * @param lines - What it works with.
  * @param line - The line.
  * @returns False when it is neither written nor kept.
@@ -114,7 +114,7 @@ function add(lines: Lines, line: ActivityEvent): boolean {
   return kept;
 }
 
-/** The lines of missed deadlines, as the audit sink uses them. */
+/** The lines no one will ask for again, as the audit sink uses them. */
 interface TimeoutLineSink {
   /** False when the line is neither written nor kept. */
   readonly add: (line: ActivityEvent) => boolean;
@@ -125,7 +125,8 @@ interface TimeoutLineSink {
 }
 
 /**
- * The lines of missed deadlines. One that can be neither written nor kept is held for as long as this
+ * The lines no one will ask for again: those of missed deadlines and of the starts the supervisor makes
+ * itself. One that can be neither written nor kept is held for as long as this
  * process runs, and tried again as it was, so that it is not written twice.
  * @param deps - What it works with.
  * @returns The sink of those lines.

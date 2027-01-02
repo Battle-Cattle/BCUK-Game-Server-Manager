@@ -109,6 +109,14 @@ export const ACTIVITY_DETAILS_SCHEMAS: Readonly<Record<ActivityEventType, TSchem
     },
     { additionalProperties: false },
   ),
+  // What reconciliation settled a server as, and why. A crash is a `server.crash` line instead.
+  'server.state_settled': Type.Object(
+    {
+      state: Type.Enum(['stopped', 'failed']),
+      cause: Type.Enum(['stop', 'host_stop', 'reboot', 'update_interrupted', 'restart_limit', 'restart_refused']),
+    },
+    { additionalProperties: false },
+  ),
   // One line for the request and one for its confirmation; `handoff` is what the service manager answered.
   'server.forced_termination': Type.Object(
     {

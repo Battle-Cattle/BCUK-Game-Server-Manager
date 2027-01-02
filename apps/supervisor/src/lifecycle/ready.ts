@@ -7,10 +7,11 @@ import type { AuditSink } from '../ipc/audit.ts';
 import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome } from '../systemd/client.ts';
+import { auditEnd } from './exit-audit.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
-import { mayEndStart } from './start-audit.ts';
-import { bind, ENDED, endedStart, hasExit, marked, restartOwed, save, type Attempt, type Verdict, WAIT } from './settle.ts';
+import { keepStartLine, mayEndStart } from './start-audit.ts';
+import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
 
 /** How often a start that is not yet ready is looked at. */
 const POLL_MS = 500;
@@ -26,8 +27,11 @@ export interface ReadyDeps extends EvidenceDeps {
   readonly audit: AuditSink;
   readonly log: Logger;
   readonly signal?: AbortSignal;
-  /** The starts resumed watches are on, by `startId`, so that none is watched twice. */
-  readonly watching?: Set<string>;
+  /**
+   * What something is at work on: a start by its `startId`, a stop or forced termination by its `attemptId`.
+   * The monitor leaves those alone.
+   */
+  readonly watching: Set<string>;
   /** Only tests shorten these. */
   readonly pollReadyMs?: number;
   readonly readyGraceMs?: number;
@@ -148,8 +152,6 @@ interface Look {
   readonly outcome: SystemctlOutcome;
   /** Whether the start is past its deadline. */
   readonly late: boolean;
-  /** Whether an earlier supervisor made the start. */
-  readonly resumed: boolean;
 }
 
 /**
@@ -162,11 +164,13 @@ interface Look {
  */
 function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, look: Look): Verdict {
   const { outcome, late } = look;
-  // An expected restart is owed: the start and its run are what reconciliation finds the exit by (#227).
-  if (look.resumed && !evidence.processes && restartOwed(record, evidence.holder)) return { done: true };
   const settled = endedStart(record, evidence, outcome);
   // A settlement held back for the start's audit line is waited for, however late: nothing else would make it.
-  if (settled.done) return mayEndStart(deps, record, outcome) ? settled : WAIT;
+  if (settled.done && !mayEndStart(deps, record, outcome)) return WAIT;
+  if (settled.done) {
+    if (settled.change !== undefined) auditEnd(deps, record, evidence.holder);
+    return settled;
+  }
   // While something of it is left, its going can still settle the start.
   // Nor is a record that cannot be used given up on: it may be read at the next look.
   return { done: late && !evidence.processes && evidence.holder !== 'unusable' };
@@ -187,7 +191,7 @@ async function verdictOf(deps: ReadyDeps, record: StateRecord, attempt: Attempt,
   // What cannot be settled by the deadline, with no live unit to time out, is left to reconciliation (#25).
   // A unit that cannot be read says nothing: looked at again, however late.
   if (unit === undefined) return WAIT;
-  if (ENDED.has(unit.activeState)) return afterEnd(deps, record, evidence, { outcome, late, resumed: attempt.resumed === true });
+  if (ENDED.has(unit.activeState)) return afterEnd(deps, record, evidence, { outcome, late });
   const found = await liveVerdict(deps, record, evidence, attempt.argv);
   // A run bound just now is stored first, so the timeout that follows keeps it.
   return !late || found.done || found.change !== undefined ? found : overdue(record, evidence.holder);
@@ -204,6 +208,9 @@ async function look(deps: ReadyDeps, attempt: Attempt, outcome: SystemctlOutcome
   const record = await deps.store.read(attempt.serverId);
   if (record?.registrationId !== attempt.registrationId || record.op?.startId !== attempt.startId || record.lifecycle !== 'starting') return true;
   const verdict = await verdictOf(deps, record, attempt, outcome);
+  // No one asks again for the line of a start the supervisor made: its operation stays until the line is safe.
+  const drops = verdict.change !== undefined && verdict.change.op === undefined;
+  if (drops && record.op.automatic === true && !keepStartLine(deps, record)) return false;
   if (verdict.change !== undefined) await save(deps.store, record, verdict.change);
   return verdict.done;
 }

@@ -4,18 +4,19 @@ import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
 import { readBootId } from '../identity/proc.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
+import type { Evidence } from './report.ts';
 import type { HolderRead } from './holder-record.ts';
 import { SETTLED, UNSETTLED, type Found, type FollowUp, type Pass, type ReconcileDeps } from './pass.ts';
 import { reconcileEnded } from './reconcile-ended.ts';
-import { reconcileLive } from './reconcile-live.ts';
+import { reconcileLive, unsure } from './reconcile-live.ts';
 import { ENDED, startedSince } from './settle.ts';
 import { keepStartLine } from './start-audit.ts';
 import { nothingLeft } from './stop-audit.ts';
 
 export type { ReconcileDeps } from './pass.ts';
 
-/** How long until a record left unsettled is looked at again, at first and at most. */
-const RETRY_MS = 5000;
+/** How often the servers are looked at, and how long at most until one left unsettled is looked at again. */
+const MONITOR_MS = 2000;
 const RETRY_MAX_MS = 60_000;
 
 /**
@@ -73,32 +74,55 @@ function auditStart(deps: ReconcileDeps, found: Found): void {
 }
 
 /**
+ * Whether something in this supervisor is at work on a record's operation.
+ * @param deps - What reconciliation works with.
+ * @param record - The record.
+ * @returns True for a start or stop being watched.
+ */
+function inHand(deps: ReconcileDeps, record: StateRecord): boolean {
+  const { op } = record;
+  if (op === undefined) return false;
+  return deps.watching.has(op.kind === 'start' ? (op.startId ?? '') : op.attemptId);
+}
+
+/**
+ * Whether a server is simply running: no operation, its unit not over, and nothing about it in doubt. It is
+ * not verified again at every look.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ * @returns True when there is nothing to do.
+ */
+function goingOn(record: StateRecord, evidence: Evidence): boolean {
+  return record.op === undefined && !unsure(record) && evidence.unit !== undefined && !ENDED.has(evidence.unit.activeState);
+}
+
+/**
  * Settles, adopts or resumes one server's record. The caller holds its lock.
  * @param deps - What reconciliation works with.
  * @param record - The record.
+ * @param adopting - Whether a live run is to be verified: at startup, and of one left unsettled.
  * @returns What is left to do.
  */
-async function reconcile(deps: ReconcileDeps, record: StateRecord): Promise<Pass> {
-  if (!unsettled(record)) return SETTLED;
-  // A start being watched is left to its watch until that ends.
-  if (record.op?.kind === 'start' && deps.watching?.has(record.op.startId ?? '') === true) return UNSETTLED;
+async function reconcile(deps: ReconcileDeps, record: StateRecord, adopting: boolean): Promise<Pass> {
+  // What is being watched is left to its watch until that ends.
+  if (!unsettled(record) || inHand(deps, record)) return SETTLED;
   const evidence = await evidenceOf(deps, record);
   if (evidence.unit === undefined) return UNSETTLED;
+  if (!adopting && goingOn(record, evidence)) return SETTLED;
   const found: Found = { record, evidence, rebooted: await beforeThisBoot(deps, record, evidence.holder) };
   auditStart(deps, found);
   return nothingLeft(evidence) ? reconcileEnded(deps, found) : reconcileLive(deps, found);
 }
 
 /**
- * What names the operation and run a record is on. A request that acts on the server changes it, and the
- * record is then that request's to finish.
+ * What names the state, operation and run a record is on. A change of it makes a server due again at once.
  * @param record - The record.
  * @returns The name.
  */
 function subject(record: StateRecord | undefined): string {
-  const { registrationId, op, run } = record ?? {};
+  const { registrationId, lifecycle, op, run } = record ?? {};
   // A start's run is bound part of the way, under the start ID the operation already names.
-  return [registrationId, op?.attemptId, run?.startId ?? op?.startId].join('/');
+  return [registrationId, lifecycle, op?.attemptId, run?.startId ?? op?.startId].join('/');
 }
 
 /** One look at a server, and what the record is on after it; absent while it has not been read. */
@@ -110,22 +134,21 @@ interface Looked extends Pass {
  * Looks at one server under its lock. One that fails is logged, left as it is and looked at again.
  * @param deps - What reconciliation works with.
  * @param serverId - The server.
- * @param expected - What the record was on after the last look, unless this is the first.
+ * @param adopting - See {@link reconcile}.
  * @returns What is left to do.
  */
-async function pass(deps: ReconcileDeps, serverId: string, expected?: string): Promise<Looked> {
+async function pass(deps: ReconcileDeps, serverId: string, adopting: boolean): Promise<Looked> {
   return deps.serverLock(serverId, async () => {
-    let before = expected;
     try {
       const record = await deps.store.read(serverId);
-      before = subject(record);
-      if (record === undefined || (expected !== undefined && before !== expected)) return { ...SETTLED, subject: before };
-      const result = await reconcile(deps, record);
-      return { ...result, subject: subject(await deps.store.read(serverId)) };
+      if (record === undefined) return SETTLED;
+      const result = await reconcile(deps, record, adopting);
+      // A read that fails here must not lose what is left to do: a prepared start is marked as watched.
+      return { ...result, subject: await deps.store.read(serverId).then(subject, () => undefined) };
     } catch (error) {
       deps.log.error({ serverId, err: error }, 'the record of a server cannot be settled');
       // What the record is on after a look that failed part of the way.
-      return { ...UNSETTLED, subject: await deps.store.read(serverId).then(subject, () => before) };
+      return { ...UNSETTLED, subject: await deps.store.read(serverId).then(subject, () => undefined) };
     }
   });
 }
@@ -144,41 +167,103 @@ function begin(deps: ReconcileDeps, serverId: string, next: FollowUp | undefined
   });
 }
 
+/** When a server left unsettled is looked at again. */
+interface Due {
+  readonly at: number;
+  readonly wait: number;
+  readonly subject: string | undefined;
+}
+
+/** What the monitor keeps between its looks. */
+interface Monitor {
+  readonly deps: ReconcileDeps;
+  readonly interval: number;
+  /** The servers left unsettled, which are looked at ever less often. */
+  readonly due: Map<string, Due>;
+  /** The servers being looked at, so that a slow one holds up no other. */
+  readonly busy: Set<string>;
+}
+
 /**
- * Looks at a server again, ever less often, until it is settled or a request has taken it over.
- * @param deps - What reconciliation works with.
+ * Looks at a server once and notes when it is next due.
+ * @param monitor - What the monitor keeps.
  * @param serverId - The server.
- * @param first - The first look.
+ * @param adopting - See {@link reconcile}.
  */
-async function lookAgain(deps: ReconcileDeps, serverId: string, first: Looked): Promise<void> {
-  let looked = first;
-  let wait = deps.retryMs ?? RETRY_MS;
-  const stopping = (): boolean => deps.signal?.aborted === true;
-  while (looked.again && !stopping()) {
-    await sleep(wait, undefined, { ref: false, signal: deps.signal }).catch(() => undefined);
-    if (stopping()) return;
-    wait = Math.min(wait * 2, RETRY_MAX_MS);
-    looked = await pass(deps, serverId, looked.subject);
-    begin(deps, serverId, looked.next);
+async function lookAt(monitor: Monitor, serverId: string, adopting: boolean): Promise<void> {
+  const { deps, due, interval } = monitor;
+  const looked = await pass(deps, serverId, adopting);
+  begin(deps, serverId, looked.next);
+  if (!looked.again) {
+    due.delete(serverId);
+    return;
+  }
+  const before = due.get(serverId);
+  const wait = before !== undefined && before.subject === looked.subject ? Math.min(before.wait * 2, RETRY_MAX_MS) : interval;
+  due.set(serverId, { at: performance.now() + wait, wait, subject: looked.subject });
+}
+
+/**
+ * The servers there is something to look at, those whose record cannot be read included.
+ * @param deps - What reconciliation works with.
+ * @returns Each with its record, where there is one.
+ */
+async function candidates(deps: ReconcileDeps): Promise<readonly (readonly [string, StateRecord | undefined])[]> {
+  const { records, unreadable } = await deps.store.list();
+  const found = records.filter(unsettled).map((record) => [record.serverId, record] as const);
+  return [...found, ...unreadable.map((serverId) => [serverId, undefined] as const)];
+}
+
+/**
+ * Looks at every server that is due.
+ * @param monitor - What the monitor keeps.
+ */
+async function sweep(monitor: Monitor): Promise<void> {
+  const { deps, due, busy } = monitor;
+  for (const [serverId, record] of await candidates(deps)) {
+    const waiting = due.get(serverId);
+    const early = waiting !== undefined && performance.now() < waiting.at && (record === undefined || subject(record) === waiting.subject);
+    if (early || busy.has(serverId)) continue;
+    busy.add(serverId);
+    void lookAt(monitor, serverId, waiting !== undefined)
+      .catch((error: unknown) => {
+        deps.log.error({ serverId, err: error }, 'the record of a server cannot be looked at again');
+      })
+      .finally(() => busy.delete(serverId));
   }
 }
 
 /**
- * Settles every server's record at startup. Every lock is asked for before the first wait, so a request for
- * a server is served after its record is first looked at. What cannot be settled yet is looked at again, and
- * operations still under way are carried on, after this has returned.
+ * Looks at the servers on a short interval for as long as the supervisor runs, which is how an exit nothing
+ * was watching for is found (ADR 0002 section 9).
+ * @param monitor - What the monitor keeps.
+ */
+async function watchServers(monitor: Monitor): Promise<void> {
+  const { deps, interval } = monitor;
+  const stopping = (): boolean => deps.signal?.aborted === true;
+  while (!stopping()) {
+    await sleep(interval, undefined, { ref: false, signal: deps.signal }).catch(() => undefined);
+    if (stopping()) return;
+    await sweep(monitor).catch((error: unknown) => {
+      deps.log.error({ err: error }, 'the servers cannot be looked at');
+    });
+  }
+}
+
+/**
+ * Settles every server's record at startup, and goes on watching them. Every lock is asked for before the
+ * first wait, so a request for a server is served after its record is first looked at. What cannot be settled
+ * yet is looked at again, and operations still under way are carried on, after this has returned.
  * @param deps - What reconciliation works with.
  * @param serverIds - The registered servers.
  */
 export async function reconcileAll(deps: ReconcileDeps, serverIds: readonly string[]): Promise<void> {
-  const withWatches = { ...deps, watching: deps.watching ?? new Set<string>() };
+  const monitor: Monitor = { deps, interval: deps.retryMs ?? MONITOR_MS, due: new Map(), busy: new Set(serverIds) };
   await Promise.all(
     serverIds.map(async (serverId) => {
-      const first = await pass(withWatches, serverId);
-      begin(withWatches, serverId, first.next);
-      void lookAgain(withWatches, serverId, first).catch((error: unknown) => {
-        deps.log.error({ serverId, err: error }, 'the record of a server cannot be looked at again');
-      });
+      await lookAt(monitor, serverId, true);
+      monitor.busy.delete(serverId);
     }),
   );
+  void watchServers(monitor);
 }

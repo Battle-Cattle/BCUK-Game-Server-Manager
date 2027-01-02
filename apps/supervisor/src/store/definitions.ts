@@ -63,6 +63,8 @@ interface ProcessState {
   /** Omitted once no operation is in flight. */
   readonly op?: OperationRecord;
   readonly detail?: string;
+  /** Left as it is when omitted. */
+  readonly expectedRestarts?: number;
 }
 
 /** What a caller of a save is told. */

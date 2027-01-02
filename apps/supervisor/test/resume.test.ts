@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -121,6 +122,26 @@ async function deaf(drops: number): Promise<{ consoleDir: string; taken: () => n
   return { consoleDir, taken: () => taken, close: () => { server.close(); } };
 }
 
+/**
+ * A holder's socket that refuses everything sent to it.
+ * @param code - The code it refuses with.
+ * @param before - What happens before it answers.
+ * @returns The console directory it is under, and its server.
+ */
+async function refusing(code: 'conflict' | 'internal', before: () => void = () => undefined): Promise<{ consoleDir: string; taken: () => number; close: () => void }> {
+  const consoleDir = join(gate, 'refusing');
+  const path = holderSocketPath(consoleDir, 'alpha');
+  mkdirSync(dirname(path), { recursive: true });
+  let taken = 0;
+  const server = createHttpServer((_, response) => {
+    taken += 1;
+    before();
+    response.writeHead(500).end(JSON.stringify({ error: { code, message: 'no' } }));
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  return { consoleDir, taken: () => taken, close: () => { server.close(); } };
+}
+
 // Each case runs real processes, which a loaded machine is slow to start.
 describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => {
   it.each<['gracefulStop' | 'restart']>([['gracefulStop'], ['restart']])('carries on a %s that was under way', async (asked) => {
@@ -154,6 +175,7 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     open();
     await reaches('stopped');
     expect(audited('server.stop')).toMatchObject([{ outcome: 'success', details: { handoff: 'done' } }]);
+    expect(audited('server.state_settled')).toMatchObject([{ details: { state: 'stopped', cause: 'stop' } }]);
   });
 
   it('does not take a stop read as accepted, and since taken back, as delivered', async () => {
@@ -231,6 +253,72 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     await restartSupervisor({ consoleDir: socket.consoleDir });
     await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(2); }, { timeout: 10_000 });
     socket.close();
+  });
+
+  it('delivers a resumed stop again, with a new deadline, that the holder takes back', async () => {
+    await running();
+    await left();
+    const socket = await deaf(0);
+    await restartSupervisor({ consoleDir: socket.consoleDir });
+    await vi.waitFor(() => { expect(held().stopAccepted).toMatchObject({ attemptId: ATTEMPT }); }, { timeout: 10_000 });
+    const sent = socket.taken();
+    const deadline = (await current()).op?.deadline;
+    const without: HolderRecord = { ...held() };
+    delete without.stopAccepted;
+    writeFileSync(heldPath(), JSON.stringify(without));
+    await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(sent); }, { timeout: 10_000 });
+    await vi.waitFor(async () => { expect((await current()).op?.deadline).not.toBe(deadline); }, { timeout: 10_000 });
+    const renewed = await current();
+    expect(renewed).toMatchObject({ lifecycle: 'stopping', op: { attemptId: ATTEMPT } });
+    expect(Date.parse(renewed.op?.deadline ?? '')).toBeGreaterThan(Date.now());
+    socket.close();
+  });
+
+  it('cancels a resumed inactivity stop the holder takes back, without sending it again', async () => {
+    await running();
+    await left({ inactivity: true });
+    writeFileSync(heldPath(), JSON.stringify({ ...held(), stopAccepted: { at: PAST, attemptId: ATTEMPT, actor } }));
+    await restartSupervisor();
+    await vi.waitFor(() => { expect(held().stopAccepted?.at).not.toBe(PAST); }, { timeout: 10_000 });
+    const without: HolderRecord = { ...held() };
+    delete without.stopAccepted;
+    writeFileSync(heldPath(), JSON.stringify(without));
+    await reaches('running');
+    expect(await record()).not.toHaveProperty('op');
+    expect(held()).not.toHaveProperty('stopAccepted');
+  });
+
+  it('keeps a refused stop while the holder record cannot be read again', async () => {
+    await running();
+    await left();
+    const text = readFileSync(heldPath(), 'utf8');
+    const holder = await refusing('conflict', () => { writeFileSync(heldPath(), '{'); });
+    await restartSupervisor({ consoleDir: holder.consoleDir });
+    await vi.waitFor(() => { expect(holder.taken()).toBe(1); });
+    expect(await record()).toMatchObject({ lifecycle: 'stopping', op: { attemptId: ATTEMPT } });
+    holder.close();
+    writeFileSync(heldPath(), text);
+  });
+
+  it('records the missed deadline of a stop the holder cannot take just now, once', async () => {
+    await running();
+    // Its own attempt: a timeout line already written in this process is not written again.
+    await left({ deadline: PAST, attemptId: '88888888-8888-4888-8888-888888888888' });
+    const holder = await refusing('internal');
+    await restartSupervisor({ consoleDir: holder.consoleDir });
+    await vi.waitFor(() => { expect(holder.taken()).toBeGreaterThan(2); }, { timeout: 10_000 });
+    expect(await current()).toMatchObject({ op: { phase: 'timed-out', deadline: PAST } });
+    expect(audited('server.stop').filter((line) => (line['details'] as { timedOut?: boolean }).timedOut === true)).toHaveLength(1);
+    holder.close();
+  });
+
+  it('carries on a restart left on record with no watch', async () => {
+    await running();
+    await reconcileAll({ ...depsOf(), pollStopMs: 50, retryMs: 50 }, []);
+    await left({ kind: 'restart' });
+    open();
+    await vi.waitFor(() => { expect(fake.launches(UNIT)).toBe(2); }, { timeout: 10_000 });
+    await reaches('running');
   });
 
   it('keeps a game ready only after its deadline as a failed start when its stop is refused', async () => {
@@ -341,6 +429,13 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     await vi.waitFor(async () => { expect(await record()).toHaveProperty('run'); }, { timeout: 10_000 });
     expect(fake.launches(UNIT)).toBe(1);
     expect(audited()).toMatchObject([{ id: ATTEMPT, outcome: 'success', details: { handoff: 'done' } }]);
+  });
+
+  it('still audits a recovered automatic start as the supervisor\'s own', async () => {
+    const op = operation({ kind: 'start', startId: START, prevDesired: 'running', requestedMonotonicUs: monotonic(), automatic: true });
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'starting', desired: 'running', op });
+    await restartSupervisor();
+    await vi.waitFor(() => { expect(audited()).toMatchObject([{ actor: { type: 'system', id: 'supervisor' }, details: { reason: 'update' } }]); }, { timeout: 10_000 });
   });
 
   it('records a pending start that may no longer be made, and the restart it was part of', async () => {

@@ -13,6 +13,7 @@ export const ACTIVITY_EVENT_TYPES = [
   'server.stop',
   'server.restart',
   'server.crash',
+  'server.state_settled',
   'server.forced_termination',
   'server.config_changed',
   'server.install_failed',
