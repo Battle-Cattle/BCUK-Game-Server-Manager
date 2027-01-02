@@ -1,15 +1,16 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { HolderRecord, StateRecord } from '@gsm/contract/launch';
+import type { HolderRecord, RunRecord, StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readBootId } from '../src/identity/proc.ts';
 import { auditUnseenExit } from '../src/lifecycle/exit-audit.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
 import { reconcileAll } from '../src/lifecycle/reconcile.ts';
 import { restartOwed } from '../src/lifecycle/settle.ts';
 import { auditTimeout } from '../src/lifecycle/stop-audit.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
-import { actor, audited, depsOf, dir, fake, record, register, script, scripted, setUp, start, store, tearDown, unit, UNIT, REGISTRATION } from './lifecycle-fixture.ts';
+import { actor, audited, depsOf, dir, fake, record, register, script, scripted, setUp, start, store, tearDown, unit, UNIT, REGISTRATION, RUN, goneGame } from './lifecycle-fixture.ts';
 
 let gate: string;
 let deps: ReturnType<typeof depsOf>;
@@ -103,8 +104,38 @@ describe('exits found while the supervisor runs', { timeout: 30_000 }, () => {
     open();
     await vi.waitFor(async () => { expect((await fake.show(UNIT))?.activeState).not.toBe('active'); }, { timeout: 5000 });
     expect(audited('server.crash')).toHaveLength(0);
+    // The replacement is left running, so that it adds no second line.
+    rmSync(join(gate, 'open'));
     await start(deps);
     expect(audited('server.crash')).toMatchObject([{ details: { exitCode: 3 } }]);
+  });
+
+  it('looks at a server again at once when its state changes, although it had backed off', async () => {
+    await register();
+    const { directories, definitionHash } = await current();
+    const { pid, startTicks, executable } = goneGame();
+    const game = { pid, startTicks, executable };
+    const run: RunRecord = {
+      unit: UNIT,
+      runId: RUN,
+      startId: '44444444-4444-4444-8444-444444444444',
+      bootId: await readBootId(),
+      holder: game,
+      game,
+      workingDirectory: directories.working,
+      definitionHash,
+      startedAt: '2026-12-30T12:00:00.000Z',
+      supervisorUid: 0,
+    };
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'running', desired: 'running', run });
+    // systemd cannot be asked, so the record stays unsettled and is looked at ever less often.
+    const show = vi.fn(() => Promise.resolve(undefined));
+    await reconcileAll({ ...deps, systemctl: { ...scripted(script({ shown: undefined })), show }, retryMs: 500 }, ['alpha']);
+    await vi.waitFor(() => { expect(show.mock.calls.length).toBeGreaterThanOrEqual(3); }, { timeout: 5000 });
+    const looks = show.mock.calls.length;
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'failed', desired: 'running', run, detail: 'x' });
+    // The next look was two seconds away.
+    await vi.waitFor(() => { expect(show.mock.calls.length).toBeGreaterThan(looks); }, { timeout: 1200 });
   });
 
   it('writes the crash line of a start still on record that a request replaces', async () => {

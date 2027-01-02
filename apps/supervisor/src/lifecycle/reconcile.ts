@@ -115,14 +115,14 @@ async function reconcile(deps: ReconcileDeps, record: StateRecord, adopting: boo
 }
 
 /**
- * What names the operation and run a record is on. A change of it makes a server due again at once.
+ * What names the state, operation and run a record is on. A change of it makes a server due again at once.
  * @param record - The record.
  * @returns The name.
  */
 function subject(record: StateRecord | undefined): string {
-  const { registrationId, op, run } = record ?? {};
+  const { registrationId, lifecycle, op, run } = record ?? {};
   // A start's run is bound part of the way, under the start ID the operation already names.
-  return [registrationId, op?.attemptId, run?.startId ?? op?.startId].join('/');
+  return [registrationId, lifecycle, op?.attemptId, run?.startId ?? op?.startId].join('/');
 }
 
 /** One look at a server, and what the record is on after it; absent while it has not been read. */
