@@ -161,7 +161,7 @@ describe('exits found while the supervisor runs', { timeout: 30_000 }, () => {
     await register({ expectedRestartExitCodes: [8] });
     const run = { startId: '44444444-4444-4444-8444-444444444444', runId: 'a'.repeat(32) };
     const bound = { ...(await current()), run } as unknown as StateRecord;
-    const ended = (runId?: string): HolderRecord => ({ ...(runId === undefined ? {} : { runId }), exit: { code: 8, at: '2026-12-30T12:00:01.000Z' } }) as unknown as HolderRecord;
+    const ended = (runId?: string) => ({ ...(runId === undefined ? {} : { runId }), exit: { code: 8, at: '2026-12-30T12:00:01.000Z' } }) as unknown as HolderRecord;
     expect(restartOwed(bound, ended(run.runId))).toBe(true);
     expect(restartOwed(bound, ended())).toBe(true);
     expect(restartOwed(bound, ended('b'.repeat(32)))).toBe(false);
