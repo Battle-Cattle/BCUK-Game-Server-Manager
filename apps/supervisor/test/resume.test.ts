@@ -268,6 +268,9 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     writeFileSync(heldPath(), JSON.stringify(without));
     await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(sent); }, { timeout: 10_000 });
     await vi.waitFor(async () => { expect((await current()).op?.deadline).not.toBe(deadline); }, { timeout: 10_000 });
+    const renewed = await current();
+    expect(renewed).toMatchObject({ lifecycle: 'stopping', op: { attemptId: ATTEMPT } });
+    expect(Date.parse(renewed.op?.deadline ?? '')).toBeGreaterThan(Date.now());
     socket.close();
   });
 
