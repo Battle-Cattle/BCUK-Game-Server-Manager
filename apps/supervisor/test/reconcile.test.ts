@@ -7,7 +7,7 @@ import { readBootId } from '../src/identity/proc.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
 import { readHolderRecord } from '../src/lifecycle/holder-record.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
-import { endedStart } from '../src/lifecycle/settle.ts';
+import { bind, endedStart } from '../src/lifecycle/settle.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
 import { createAuditSink } from '../src/ipc/audit.ts';
@@ -403,6 +403,20 @@ describe('a game the host stopped', () => {
     if (found === undefined) throw new Error('not registered');
     const holder = await readHolderRecord(join(dir, 'game'), 'alpha', START);
     expect(endedStart(found, { unit: unit(), holder, processes: false }, 'done')).toMatchObject({ done: true, change: { lifecycle: 'stopped' } });
+  });
+});
+
+describe('the run bound to a live unit', () => {
+  it('is dated from when systemd started it, not from when it is bound', async () => {
+    const { pid, startTicks, executable } = goneGame();
+    await holderRecord(START, { runId: RUN, game: { pid, startTicks, executable, argv: ['game'] } });
+    await left({ lifecycle: 'starting', desired: 'running', op: operation() });
+    const found = await store.read('alpha');
+    if (found === undefined) throw new Error('not registered');
+    const holder = await readHolderRecord(join(dir, 'game'), 'alpha', START);
+    const live = unit({ activeState: 'active', invocationId: RUN, lastStartedMonotonicUs: monotonic(-11 * 60_000_000) });
+    const startedAt = bind(found, live, holder, ['game']).change?.run?.startedAt ?? '';
+    expect(Date.now() - Date.parse(startedAt)).toBeGreaterThanOrEqual(11 * 60_000);
   });
 });
 

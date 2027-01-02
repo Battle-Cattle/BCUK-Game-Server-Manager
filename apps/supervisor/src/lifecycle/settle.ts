@@ -98,6 +98,18 @@ export function hasExit(holder: HolderRead): boolean {
 }
 
 /**
+ * When the game of a live unit was launched. It is not when the run is bound, which an absent supervisor
+ * does late, and it is kept on the record as systemd may forget the unit once it has ended.
+ * @param unit - The live unit.
+ * @returns The time systemd says it was started, or now when it does not say.
+ */
+function launchedAt(unit: UnitShow): string {
+  const started = unit.lastStartedMonotonicUs;
+  const ago = started === undefined || started === '0' ? 0 : Number(process.hrtime.bigint() / 1000n - BigInt(started)) / 1000;
+  return new Date(Date.now() - Math.max(ago, 0)).toISOString();
+}
+
+/**
  * The run the holder's record shows for this start.
  * @param record - The record.
  * @param unit - The live unit.
@@ -118,7 +130,7 @@ function runFrom(record: StateRecord, unit: UnitShow, holder: HolderRead): { run
     game,
     workingDirectory: record.directories.working,
     definitionHash: record.definitionHash,
-    startedAt: new Date().toISOString(),
+    startedAt: launchedAt(unit),
     ...(record.op?.deadline === undefined ? {} : { readyBy: record.op.deadline }),
     supervisorUid: process.getuid?.() ?? 0,
   };
