@@ -121,8 +121,10 @@ export function auditTimeout(deps: AuditDeps, record: StateRecord, evidence: Evi
   const { op, serverId } = record;
   // A `timed-out` phase was stored after its line, by this process or an earlier one.
   if (op === undefined) return false;
-  if (op.phase === 'timed-out' || timeoutsAudited.has(op.attemptId)) return true;
+  if (op.phase === 'timed-out') return true;
+  // A deadline given anew is judged again, though its line was written for the old one.
   if (!missedDeadline(record, evidence)) return false;
+  if (timeoutsAudited.has(op.attemptId)) return true;
   const kind = op.kind === 'restart' ? 'restart' : 'stop';
   // Named for the attempt, so that a line written again after a restart is the same event.
   if (!audit(deps, kind, { serverId, actor: op.actor }, { outcome: 'failure', timedOut: true, id: op.attemptId })) {

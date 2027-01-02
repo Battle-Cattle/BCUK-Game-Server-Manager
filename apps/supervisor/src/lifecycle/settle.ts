@@ -55,13 +55,15 @@ export function marked(record: StateRecord, lifecycle: ServerState, detail: stri
 }
 
 /**
- * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
+ * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted, of the
+ * bound run's own invocation. A host that gives the holder no invocation ID leaves only the start ID to go by.
  * @param record - The record.
  * @param holder - The holder's record.
  * @returns True when a restart is owed.
  */
 export function restartOwed(record: StateRecord, holder: HolderRead): boolean {
   if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
+  if (record.run !== undefined && holder.runId !== undefined && holder.runId !== record.run.runId) return false;
   return record.registration.definition.expectedRestartExitCodes.includes(holder.exit.code);
 }
 

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditUnseenExit } from '../src/lifecycle/exit-audit.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
 import { reconcileAll } from '../src/lifecycle/reconcile.ts';
+import { restartOwed } from '../src/lifecycle/settle.ts';
+import { auditTimeout } from '../src/lifecycle/stop-audit.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
 import { actor, audited, depsOf, dir, fake, record, register, script, scripted, setUp, start, store, tearDown, unit, UNIT, REGISTRATION } from './lifecycle-fixture.ts';
 
@@ -146,11 +148,40 @@ describe('exits found while the supervisor runs', { timeout: 30_000 }, () => {
 
   it('does not watch a record that cannot be read as anything, and goes on', async () => {
     const path = join(dir, 'state/servers/alpha.json');
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'unknown', desired: 'stopped' });
     const text = readFileSync(path, 'utf8');
     writeFileSync(path, '{');
     await reconcileAll({ ...deps, retryMs: 20 }, ['alpha']);
     await new Promise((resolve) => setTimeout(resolve, 200));
     writeFileSync(path, text);
-    expect(await record()).toMatchObject({ lifecycle: 'stopped' });
+    await reaches('stopped');
+  });
+
+  it('does not take an exit of another invocation for a request to restart', async () => {
+    await register({ expectedRestartExitCodes: [8] });
+    const run = { startId: '44444444-4444-4444-8444-444444444444', runId: 'a'.repeat(32) };
+    const bound = { ...(await current()), run } as unknown as StateRecord;
+    const ended = (runId?: string): HolderRecord => ({ ...(runId === undefined ? {} : { runId }), exit: { code: 8, at: '2026-12-30T12:00:01.000Z' } }) as unknown as HolderRecord;
+    expect(restartOwed(bound, ended(run.runId))).toBe(true);
+    expect(restartOwed(bound, ended())).toBe(true);
+    expect(restartOwed(bound, ended('b'.repeat(32)))).toBe(false);
+  });
+
+  it('judges a deadline given anew, though the old one was missed and its line written', async () => {
+    await register();
+    const op = {
+      kind: 'stop' as const,
+      attemptId: '66666666-6666-4666-8666-666666666666',
+      actor,
+      requestedAt: '2026-12-30T12:00:00.000Z',
+      deadline: '2020-01-01T00:00:00.000Z',
+      phase: 'requested' as const,
+      prevDesired: 'running' as const,
+    };
+    const stopping = { ...(await current()), lifecycle: 'stopping', desired: 'stopped', op } as unknown as StateRecord;
+    const evidence = { unit: unit({ activeState: 'active' }), processes: true, holder: 'absent' as const };
+    expect(auditTimeout(deps, stopping, evidence)).toBe(true);
+    const renewed = { ...stopping, op: { ...op, deadline: new Date(Date.now() + 60_000).toISOString() } } as unknown as StateRecord;
+    expect(auditTimeout(deps, renewed, evidence)).toBe(false);
   });
 });
