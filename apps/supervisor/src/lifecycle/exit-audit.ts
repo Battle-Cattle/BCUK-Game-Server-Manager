@@ -1,7 +1,7 @@
 import type { StateRecord } from '@gsm/contract/launch';
 import type { AuditSink, SettleCause } from '../ipc/audit.ts';
 import type { HolderRead } from './holder-record.ts';
-import { restartOwed } from './settle.ts';
+import { hostStopped, restartOwed } from './settle.ts';
 
 /** Where the lines are written. */
 interface Sinks {
@@ -54,9 +54,22 @@ export function auditSettled(deps: Sinks, record: StateRecord, holder: HolderRea
 }
 
 /**
+ * Writes the line of a run that ended with no operation asking it to: a settlement for one the host stopped,
+ * and a crash otherwise.
+ * @param deps - Where it is written.
+ * @param record - The record, with the run or start that ended.
+ * @param holder - The holder's record.
+ * @throws {Error} When the line cannot be written: the record must then stay as it is.
+ */
+export function auditEnd(deps: Sinks, record: StateRecord, holder: HolderRead): void {
+  if (hostStopped(holder)) auditSettled(deps, record, holder, { state: 'stopped', cause: 'host_stop' });
+  else auditCrash(deps, record, holder);
+}
+
+/**
  * Writes the line of a run with no operation that ended by itself, before a request drops or replaces it:
- * one may come before the monitor has looked. A stop asked of the holder, or an exit that asks for a
- * restart, is no crash.
+ * one may come before the monitor has looked. A stop an actor asked of the holder, or an exit that asks for
+ * a restart, is neither a crash nor the host's stop.
  * @param deps - Where it is written.
  * @param record - The record, of a server with nothing left.
  * @param holder - The holder's record.
@@ -64,6 +77,6 @@ export function auditSettled(deps: Sinks, record: StateRecord, holder: HolderRea
  */
 export function auditUnseenExit(deps: Sinks, record: StateRecord, holder: HolderRead): void {
   if (record.op !== undefined || record.run === undefined || record.desired === 'stopped' || restartOwed(record, holder)) return;
-  if (typeof holder !== 'string' && holder.stopAccepted !== undefined) return;
-  auditCrash(deps, record, holder);
+  if (typeof holder !== 'string' && holder.stopAccepted?.actor !== undefined) return;
+  auditEnd(deps, record, holder);
 }

@@ -5,6 +5,7 @@ import { askHolder } from '../holder/client.ts';
 import { holderSocketPath } from '../holder/socket-path.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
+import { auditSettled } from './exit-audit.ts';
 import { stopPastDeadline, type Evidence } from './report.ts';
 import { marked, save, type Attempt } from './settle.ts';
 import { launch, prepare, type StartDeps } from './start.ts';
@@ -170,14 +171,30 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
   }
   const evidence = await evidenceOf(deps, record);
   auditTimeout(deps, record, evidence);
-  if (!nothingLeft(evidence)) {
-    await resend(deps, record, evidence, watch);
-    await overdue(deps, record, op, evidence);
-    return stopPastDeadline(record) ? 'overdue' : 'waiting';
-  }
+  if (!nothingLeft(evidence)) return stillThere(deps, record, evidence, watch);
   if (op.kind === 'restart') return startAgain(deps, record, op, watch);
+  // One an earlier supervisor began ends as reconciliation would record it, whichever of the two sees it first.
+  if (watch.resumed) auditSettled(deps, record, evidence.holder, { state: 'stopped', cause: 'stop' });
   await saveStopped(deps, record);
   return 'done';
+}
+
+/**
+ * What a look at a stop leaves to do while something of the server is left. The caller holds the server's lock.
+ * @param deps - What stopping works with.
+ * @param record - The record, with its operation.
+ * @param evidence - What can be seen.
+ * @param watch - The watch.
+ * @returns `done` for the countdown's stop the holder took back: it is cancelled, not sent again, so the watch
+ *   ends and the monitor takes it off the record.
+ */
+async function stillThere(deps: StopDeps, record: StateRecord, evidence: Evidence, watch: Watch): Promise<Looked> {
+  const { op } = record;
+  if (op === undefined) return 'done';
+  if (watch.resumed && op.inactivity === true && takenBack(evidence, op)) return 'done';
+  await resend(deps, record, evidence, watch);
+  await overdue(deps, record, op, evidence);
+  return stopPastDeadline(record) ? 'overdue' : 'waiting';
 }
 
 /**

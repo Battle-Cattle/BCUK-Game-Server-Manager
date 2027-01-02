@@ -175,6 +175,7 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     open();
     await reaches('stopped');
     expect(audited('server.stop')).toMatchObject([{ outcome: 'success', details: { handoff: 'done' } }]);
+    expect(audited('server.state_settled')).toMatchObject([{ details: { state: 'stopped', cause: 'stop' } }]);
   });
 
   it('does not take a stop read as accepted, and since taken back, as delivered', async () => {
@@ -268,6 +269,20 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     await vi.waitFor(() => { expect(socket.taken()).toBeGreaterThan(sent); }, { timeout: 10_000 });
     expect((await current()).op?.deadline).toBe(deadline);
     socket.close();
+  });
+
+  it('cancels a resumed inactivity stop the holder takes back, without sending it again', async () => {
+    await running();
+    await left({ inactivity: true });
+    writeFileSync(heldPath(), JSON.stringify({ ...held(), stopAccepted: { at: PAST, attemptId: ATTEMPT, actor } }));
+    await restartSupervisor();
+    await vi.waitFor(() => { expect(held().stopAccepted?.at).not.toBe(PAST); }, { timeout: 10_000 });
+    const without: HolderRecord = { ...held() };
+    delete without.stopAccepted;
+    writeFileSync(heldPath(), JSON.stringify(without));
+    await reaches('running');
+    expect(await record()).not.toHaveProperty('op');
+    expect(held()).not.toHaveProperty('stopAccepted');
   });
 
   it('keeps a refused stop while the holder record cannot be read again', async () => {
@@ -411,6 +426,13 @@ describe('operations resumed by a later supervisor', { timeout: 20_000 }, () => 
     await vi.waitFor(async () => { expect(await record()).toHaveProperty('run'); }, { timeout: 10_000 });
     expect(fake.launches(UNIT)).toBe(1);
     expect(audited()).toMatchObject([{ id: ATTEMPT, outcome: 'success', details: { handoff: 'done' } }]);
+  });
+
+  it('still audits a recovered automatic start as the supervisor\'s own', async () => {
+    const op = operation({ kind: 'start', startId: START, prevDesired: 'running', requestedMonotonicUs: monotonic(), automatic: true });
+    await store.setProcessState('alpha', REGISTRATION, { lifecycle: 'starting', desired: 'running', op });
+    await restartSupervisor();
+    await vi.waitFor(() => { expect(audited()).toMatchObject([{ actor: { type: 'system', id: 'supervisor' }, details: { reason: 'update' } }]); }, { timeout: 10_000 });
   });
 
   it('records a pending start that may no longer be made, and the restart it was part of', async () => {

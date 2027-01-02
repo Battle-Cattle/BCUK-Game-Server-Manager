@@ -66,6 +66,18 @@ export function restartOwed(record: StateRecord, holder: HolderRead): boolean {
 }
 
 /**
+ * Whether the game ended after systemd asked the holder to stop it, which is a stop that names no actor.
+ * @param holder - The holder's record.
+ * @returns True when it did.
+ */
+export function hostStopped(holder: HolderRead): boolean {
+  return hasExit(holder) && typeof holder !== 'string' && holder.stopAccepted !== undefined && holder.stopAccepted.actor === undefined;
+}
+
+/** What is said of a server systemd stopped. */
+export const HOST_STOPPED = 'the server was stopped by the host';
+
+/**
  * A process state for a start that is over: no operation and no run.
  * @param lifecycle - The state it ends in.
  * @param desired - What is wanted of the server from now.
@@ -148,6 +160,17 @@ export function startedSince(evidence: Evidence, op: OperationRecord | undefined
 }
 
 /**
+ * The state of a start whose game has exited.
+ * @param record - The record.
+ * @param holder - The holder's record, with the exit.
+ * @returns `stopped` for a stop the host asked for, and `failed` otherwise.
+ */
+function exitedStart(record: StateRecord, holder: HolderRead): NonNullable<Verdict['change']> {
+  if (hostStopped(holder)) return over('stopped', record.desired, HOST_STOPPED);
+  return over('failed', record.desired, 'the game has exited');
+}
+
+/**
  * A unit that systemd started, or may have, and that has ended.
  * @param record - The record.
  * @param evidence - What can be seen.
@@ -160,7 +183,7 @@ export function endedStart(record: StateRecord, evidence: Evidence, outcome: Sys
   if (processes) return WAIT;
   // A restart is owed: the start is what the monitor finds the exit by.
   if (restartOwed(record, holder)) return { done: true };
-  if (hasExit(holder)) return { done: true, change: over('failed', record.desired, 'the game has exited') };
+  if (hasExit(holder)) return { done: true, change: exitedStart(record, holder) };
   const launched = outcome === 'done' || (outcome === 'unknown' && startedSince(evidence, record.op));
   if (holder !== 'absent' || !launched) return WAIT;
   return { done: true, change: over('failed', record.desired, 'the unit ended before the start was recorded') };

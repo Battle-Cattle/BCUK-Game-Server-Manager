@@ -143,7 +143,8 @@ async function pass(deps: ReconcileDeps, serverId: string, adopting: boolean): P
       const record = await deps.store.read(serverId);
       if (record === undefined) return SETTLED;
       const result = await reconcile(deps, record, adopting);
-      return { ...result, subject: subject(await deps.store.read(serverId)) };
+      // A read that fails here must not lose what is left to do: a prepared start is marked as watched.
+      return { ...result, subject: await deps.store.read(serverId).then(subject, () => undefined) };
     } catch (error) {
       deps.log.error({ serverId, err: error }, 'the record of a server cannot be settled');
       // What the record is on after a look that failed part of the way.

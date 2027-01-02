@@ -6,7 +6,7 @@ import { SETTLED, UNSETTLED, watched, type Found, type Pass, type ReconcileDeps 
 import { preparePending, type Pending } from './pending.ts';
 import { launch, prepare } from './start.ts';
 import { over, save, startedSince } from './settle.ts';
-import { auditRestartLost, auditTimeout, type StopBody } from './stop-audit.ts';
+import { auditRestartLost, auditTimeout } from './stop-audit.ts';
 import { launchAgain } from './stop-watch.ts';
 
 /**
@@ -44,7 +44,8 @@ function pending(found: Found): Pending | undefined {
 async function startPending(deps: ReconcileDeps, record: Pending): Promise<Pass> {
   const attempt = await preparePending(deps, record);
   if (attempt === undefined) return SETTLED;
-  const request: StopBody = { serverId: record.serverId, actor: record.op.actor };
+  const { actor, automatic } = record.op;
+  const request = { serverId: record.serverId, actor, ...(automatic === true ? { automatic } : {}) };
   const restart = record.op.restartLineId !== undefined;
   return { again: false, next: () => (restart ? launchAgain(deps, request, attempt) : launch(deps, request, attempt)) };
 }
@@ -104,7 +105,7 @@ async function apply(deps: ReconcileDeps, found: Found, ending: Ending): Promise
 async function restartExpected(deps: ReconcileDeps, found: Found): Promise<Pass> {
   const { record, evidence } = found;
   const { serverId, op } = record;
-  const count = restartsInARow(record, evidence.holder);
+  const count = restartsInARow(record, evidence);
   if (count >= MAX_RESTARTS) {
     const change = over('failed', 'running', 'the server asked to be restarted too many times in a row');
     return apply(deps, found, { change, cause: 'restart_limit' });

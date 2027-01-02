@@ -16,7 +16,7 @@ import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
-import { auditCrash, auditUnseenExit } from './exit-audit.ts';
+import { auditEnd, auditUnseenExit } from './exit-audit.ts';
 import { watchReadiness } from './ready.ts';
 import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
 import { keepStartLine, mayEndStart, owedStartKey } from './start-audit.ts';
@@ -227,7 +227,8 @@ async function writeIntent(deps: StartDeps, record: StateRecord, op: OperationRe
     await save(deps.store, record, { lifecycle: 'starting', desired: 'running', op, expectedRestarts });
     await deps.store.writeStartRequest({ schemaVersion: RECORD_VERSION, serverId, startId: op.startId, definitionHash, directories, applyUpdate: false });
   } catch (error) {
-    await abandon(deps, record, op.startId);
+    // An automatic start has no one to ask for it again: what was written stays, and is retried as a pending start.
+    if (op.automatic !== true) await abandon(deps, record, op.startId);
     throw error;
   }
 }
@@ -332,8 +333,8 @@ function recorded(deps: StartDeps, record: StateRecord, evidence: Evidence, outc
   const ends = found.change !== undefined && evidence.unit !== undefined && ENDED.has(evidence.unit.activeState);
   if (!ends) return found;
   if (!mayEndStart(deps, record, outcome)) return WAIT;
-  // A game that ran and ended before it was ready crashed.
-  if (outcome !== 'failed') auditCrash(deps, record, evidence.holder);
+  // A game that ran and ended before it was ready crashed, unless the host stopped it.
+  if (outcome !== 'failed') auditEnd(deps, record, evidence.holder);
   return found;
 }
 

@@ -2,7 +2,8 @@ import type { StateRecord } from '@gsm/contract/launch';
 import type { SettleCause } from '../ipc/audit.ts';
 import type { HolderRead } from './holder-record.ts';
 import type { Found } from './pass.ts';
-import { over, restartOwed, startedSince, type Verdict } from './settle.ts';
+import type { Evidence } from './report.ts';
+import { HOST_STOPPED, hostStopped, over, restartOwed, startedSince, type Verdict } from './settle.ts';
 
 /** What the end of a server's unit means: read from the record and the evidence, and nothing is written. */
 
@@ -57,9 +58,7 @@ function afterReboot(record: StateRecord): Change {
  */
 function exitedAway(holder: Exclude<HolderRead, 'unusable'>): Ending {
   const exit = holder === 'absent' ? undefined : holder.exit;
-  if (holder !== 'absent' && exit !== undefined && holder.stopAccepted !== undefined && holder.stopAccepted.actor === undefined) {
-    return { change: over('stopped', 'running', 'the server was stopped by the host'), cause: 'host_stop' };
-  }
+  if (hostStopped(holder)) return { change: over('stopped', 'running', HOST_STOPPED), cause: 'host_stop' };
   const crash = (detail: string): Ending => ({ change: over('failed', 'running', detail), cause: 'crash' });
   if (exit === undefined) return crash('the server ended and there is no record of how');
   const how = 'code' in exit ? `with code ${String(exit.code)}` : `on ${exit.signal}`;
@@ -149,13 +148,25 @@ export function restartDue(found: Found): boolean {
 }
 
 /**
+ * For how long the run that ended has lasted, on the supervisor's own evidence: never the holder's record,
+ * which the game user writes. It is read up to now, which is when the end is seen.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ * @returns Milliseconds, from when systemd says the unit was started. A unit it has forgotten is measured
+ *   from when the run or start was recorded.
+ */
+function ranFor(record: StateRecord, evidence: Evidence): number {
+  const started = evidence.unit?.lastStartedMonotonicUs;
+  if (started !== undefined && started !== '0') return Number(process.hrtime.bigint() / 1000n - BigInt(started)) / 1000;
+  return Date.now() - Date.parse(record.run?.startedAt ?? record.op?.requestedAt ?? '');
+}
+
+/**
  * How many automatic restarts in a row led to the run that ended.
  * @param record - The record.
- * @param holder - The holder's record, with the exit.
+ * @param evidence - What can be seen.
  * @returns 0 after a run long enough to end the row.
  */
-export function restartsInARow(record: StateRecord, holder: HolderRead): number {
-  const began = record.run?.startedAt ?? record.op?.requestedAt ?? '';
-  const ended = typeof holder === 'string' ? '' : (holder.exit?.at ?? '');
-  return Date.parse(ended) - Date.parse(began) >= IN_A_ROW_MS ? 0 : (record.expectedRestarts ?? 0);
+export function restartsInARow(record: StateRecord, evidence: Evidence): number {
+  return ranFor(record, evidence) >= IN_A_ROW_MS ? 0 : (record.expectedRestarts ?? 0);
 }

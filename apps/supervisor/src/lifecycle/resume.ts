@@ -3,6 +3,7 @@ import type { OperationRecord, RunRecord, StateRecord } from '@gsm/contract/laun
 import { askHolder } from '../holder/client.ts';
 import { holderSocketPath } from '../holder/socket-path.ts';
 import { RefusedError } from '../ipc/refusal.ts';
+import { evidenceOf } from './evidence.ts';
 import { readHolderRecord, type HolderRead } from './holder-record.ts';
 import { TIMED_OUT } from './ready.ts';
 import type { Evidence } from './report.ts';
@@ -82,18 +83,26 @@ function sayUnanswered(deps: StopDeps, stopping: Stopping): void {
 }
 
 /**
+ * Notes a missed deadline on what can be seen now: the game may have ended while the holder was asked.
+ * @param deps - What resuming works with.
+ * @param record - The record.
+ */
+async function noteAfresh(deps: StopDeps, record: StateRecord): Promise<void> {
+  await noteDeadline(deps, record, await evidenceOf(deps, record));
+}
+
+/**
  * What a holder's refusal of a stop leaves to do.
  * @param deps - What resuming works with.
  * @param stopping - The stop.
  * @param code - The holder's code.
  * @param holder - The holder's record, as read after the refusal.
- * @param evidence - What was seen before it was sent.
  * @returns It is cleared, unless the holder only cannot take it just now, which says nothing of the stop, or
  *   its record cannot be read to say how the game was.
  */
-async function turnedDown(deps: StopDeps, stopping: Stopping, code: ErrorCode, holder: HolderRead, evidence: Evidence): Promise<Resumed> {
+async function turnedDown(deps: StopDeps, stopping: Stopping, code: ErrorCode, holder: HolderRead): Promise<Resumed> {
   if (code !== 'conflict' && code !== 'refused') {
-    await noteDeadline(deps, stopping.record, evidence);
+    await noteAfresh(deps, stopping.record);
     return 'retry';
   }
   if (holder === 'unusable') return 'retry';
@@ -116,12 +125,12 @@ async function deliver(deps: StopDeps, stopping: Stopping, evidence: Evidence): 
   const before = acceptedAt(evidence.holder, op);
   const answer = await askHolder(holderSocketPath(deps.consoleDir, serverId), 'stop', { startId: run.startId, attemptId: op.attemptId, actor: op.actor }, STOP_MS);
   const holder = await readHolderRecord(deps.gameStateDir, serverId, run.startId);
-  if (answer.kind === 'refused') return turnedDown(deps, stopping, answer.code, holder, evidence);
+  if (answer.kind === 'refused') return turnedDown(deps, stopping, answer.code, holder);
   const after = acceptedAt(holder, op);
   // Not answered, and the holder's record says nothing new: it may not have arrived, so it is sent again.
   if (answer.kind !== 'ok' && (after === undefined || after === before)) {
     if (answer.kind === 'no-answer' && before === undefined) sayUnanswered(deps, stopping);
-    await noteDeadline(deps, record, evidence);
+    await noteAfresh(deps, record);
     return 'retry';
   }
   // Newly handed over, or accepted anew after the first acceptance was taken back: the game only now has it.

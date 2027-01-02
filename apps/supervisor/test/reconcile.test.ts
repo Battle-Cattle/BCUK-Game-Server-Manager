@@ -5,12 +5,14 @@ import type { OperationRecord, RunRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readBootId } from '../src/identity/proc.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
+import { readHolderRecord } from '../src/lifecycle/holder-record.ts';
 import { reconcileAll, type ReconcileDeps } from '../src/lifecycle/reconcile.ts';
+import { endedStart } from '../src/lifecycle/settle.ts';
 import { createKeyedLock } from '../src/registration/lock.ts';
 import type { UnitShow } from '../src/systemd/client.ts';
 import { createAuditSink } from '../src/ipc/audit.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
-import { monotonic, actor, audited, depsOf, EXIT, holderRecord, log, logger, record, register, RUN, script, scripted, setUp, store, tearDown, unit, active, start, fake, UNIT, REGISTRATION, goneGame } from './lifecycle-fixture.ts';
+import { monotonic, actor, audited, depsOf, dir, EXIT, holderRecord, log, logger, record, register, RUN, script, scripted, setUp, store, tearDown, unit, active, start, fake, UNIT, REGISTRATION, goneGame } from './lifecycle-fixture.ts';
 
 beforeEach(setUp);
 afterEach(tearDown);
@@ -382,12 +384,35 @@ describe('audit lines of what reconciliation settles', () => {
   });
 });
 
+describe('a game the host stopped', () => {
+  const hostStop = { exit: EXIT, stopAccepted: { at: EXIT.at, attemptId: STOP } };
+
+  it('is recorded as that when a request drops the run before the monitor has looked', async () => {
+    await register({ stop: { kind: 'stdin-command', command: 'stop', timeoutMs: 30_000 } });
+    await holderRecord(START, { runId: RUN, ...hostStop });
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf() });
+    await stopped(ended());
+    expect(audited('server.state_settled')).toMatchObject([{ details: { state: 'stopped', cause: 'host_stop' } }]);
+    expect(audited('server.crash')).toHaveLength(0);
+  });
+
+  it('ends a start it was stopped in as stopped, not failed', async () => {
+    await holderRecord(START, { runId: RUN, ...hostStop });
+    await left({ lifecycle: 'starting', desired: 'running', op: operation() });
+    const found = await store.read('alpha');
+    if (found === undefined) throw new Error('not registered');
+    const holder = await readHolderRecord(join(dir, 'game'), 'alpha', START);
+    expect(endedStart(found, { unit: unit(), holder, processes: false }, 'done')).toMatchObject({ done: true, change: { lifecycle: 'stopped' } });
+  });
+});
+
 describe('a game that ends asking to be started again', () => {
   const asks = { exit: { at: EXIT.at, code: 8 } };
-  const restarting = (shown = script({ shown: unit({ lastStartedMonotonicUs: '6000000' }) })): { shown: typeof shown; deps: ReconcileDeps } => ({
-    shown,
-    deps: { ...depsOf({ systemctl: scripted(shown), watchMs: 0 }), bootedAt: 0 },
-  });
+  const restarting = (startedAgoUs = 0): { shown: ReturnType<typeof script>; deps: ReconcileDeps } => {
+    const shown = script({ shown: unit({ lastStartedMonotonicUs: monotonic(-startedAgoUs) }) });
+    return { shown,
+    deps: { ...depsOf({ systemctl: scripted(shown), watchMs: 0 }), bootedAt: 0 } };
+  };
 
   beforeEach(async () => {
     await register({ expectedRestartExitCodes: [8] });
@@ -408,7 +433,7 @@ describe('a game that ends asking to be started again', () => {
   });
 
   it('is not started a fourth time in a row, also after a supervisor restart', async () => {
-    const run = await runOf({ startedAt: EXIT.at });
+    const run = await runOf();
     await left({ lifecycle: 'running', desired: 'running', run, expectedRestarts: 3 });
     const { shown, deps } = restarting();
     await settle(deps);
@@ -419,12 +444,59 @@ describe('a game that ends asking to be started again', () => {
   });
 
   it('starts the count again after a long run', async () => {
-    const run = await runOf({ startedAt: '2026-12-27T09:00:00.000Z' });
-    await left({ lifecycle: 'running', desired: 'running', run, expectedRestarts: 3 });
-    const { shown, deps } = restarting();
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf(), expectedRestarts: 3 });
+    const { shown, deps } = restarting(11 * 60_000_000);
     await settle(deps);
     await vi.waitFor(() => { expect(shown.starts).toBe(1); });
     expect(await record()).toMatchObject({ expectedRestarts: 1 });
+  });
+
+  it('does not let the holder record, which the game can write, make a run look long', async () => {
+    await holderRecord(START, { runId: RUN, exit: { at: '2999-01-01T00:00:00.000Z', code: 8 } });
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf(), expectedRestarts: 3 });
+    const { shown, deps } = restarting();
+    await settle(deps);
+    expect(shown.starts).toBe(0);
+    expect(await record()).toMatchObject({ lifecycle: 'failed' });
+  });
+
+  it('measures a unit systemd has forgotten from when its run was recorded', async () => {
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf({ startedAt: new Date().toISOString() }), expectedRestarts: 3 });
+    const shown = script({ shown: unit({ lastStartedMonotonicUs: '0' }) });
+    await settle({ ...depsOf({ systemctl: scripted(shown), watchMs: 0 }), bootedAt: 0 });
+    expect(shown.starts).toBe(0);
+    expect(await record()).toMatchObject({ lifecycle: 'failed' });
+  });
+
+  it('keeps an automatic start whose request cannot be written, and makes it at a later look', async () => {
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf() });
+    const { shown, deps } = restarting();
+    let writes = 0;
+    const broken = { ...store, writeStartRequest: (...args: Parameters<typeof store.writeStartRequest>) => (++writes === 1 ? Promise.reject(new Error('EIO')) : store.writeStartRequest(...args)) };
+    await settle({ ...deps, store: broken, retryMs: 20, signal: AbortSignal.timeout(2000) });
+    await vi.waitFor(() => { expect(shown.starts).toBe(1); });
+    await vi.waitFor(() => { expect(audited()).toMatchObject([{ actor: { type: 'system', id: 'supervisor' }, details: { reason: 'update' } }]); });
+    expect(await record()).toMatchObject({ expectedRestarts: 1 });
+  });
+
+  it('still launches a prepared start when the record cannot be read back after the look', async () => {
+    await left({ lifecycle: 'running', desired: 'running', run: await runOf() });
+    const { shown, deps } = restarting();
+    let failNext = false;
+    const flaky = {
+      ...store,
+      writeStartRequest: async (...args: Parameters<typeof store.writeStartRequest>) => {
+        await store.writeStartRequest(...args);
+        failNext = true;
+      },
+      read: (serverId: string) => {
+        if (!failNext) return store.read(serverId);
+        failNext = false;
+        return Promise.reject(new Error('EIO'));
+      },
+    };
+    await settle({ ...deps, store: flaky });
+    await vi.waitFor(() => { expect(shown.starts).toBe(1); });
   });
 
   it('records one that may no longer be started', async () => {

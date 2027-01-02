@@ -7,7 +7,7 @@ import type { AuditSink } from '../ipc/audit.ts';
 import type { KeyedLock } from '../registration/lock.ts';
 import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome } from '../systemd/client.ts';
-import { auditCrash } from './exit-audit.ts';
+import { auditEnd } from './exit-audit.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
 import { mayEndStart } from './start-audit.ts';
@@ -168,7 +168,7 @@ function afterEnd(deps: ReadyDeps, record: StateRecord, evidence: Evidence, look
   // A settlement held back for the start's audit line is waited for, however late: nothing else would make it.
   if (settled.done && !mayEndStart(deps, record, outcome)) return WAIT;
   if (settled.done) {
-    if (settled.change !== undefined) auditCrash(deps, record, evidence.holder);
+    if (settled.change !== undefined) auditEnd(deps, record, evidence.holder);
     return settled;
   }
   // While something of it is left, its going can still settle the start.
