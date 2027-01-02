@@ -417,6 +417,8 @@ describe('the run bound to a live unit', () => {
     const live = unit({ activeState: 'active', invocationId: RUN, lastStartedMonotonicUs: monotonic(-11 * 60_000_000) });
     const startedAt = bind(found, live, holder, ['game']).change?.run?.startedAt ?? '';
     expect(Date.now() - Date.parse(startedAt)).toBeGreaterThanOrEqual(11 * 60_000);
+    const silent = unit({ activeState: 'active', invocationId: RUN });
+    expect(bind(found, silent, holder, ['game']).change?.run?.startedAt).toBe(REQUESTED);
   });
 });
 
