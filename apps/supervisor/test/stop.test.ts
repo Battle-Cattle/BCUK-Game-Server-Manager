@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ServerStateReport, StopStrategy } from '@gsm/contract';
-import type { StateRecord } from '@gsm/contract/launch';
+import type { HolderRecord, StateRecord } from '@gsm/contract/launch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identifyOwnProcess } from '../src/identity/proc.ts';
 import { isIdle } from '../src/lifecycle/idle.ts';
 import { reportOf } from '../src/lifecycle/report.ts';
+import { missedDeadline } from '../src/lifecycle/stop-audit.ts';
 import { stopHandlers } from '../src/lifecycle/stop.ts';
 import type { StopDeps } from '../src/lifecycle/stop-watch.ts';
 import { createToolRegistry } from '../src/jobs/registry.ts';
@@ -633,5 +634,20 @@ describe('restart', () => {
     await expect(ask('restart', stopDeps(), { applyUpdate: true })).rejects.toMatchObject(refused('refused'));
     expect(audited('server.restart')).toMatchObject([{ outcome: 'denied', details: { applyUpdate: true } }]);
     expect(fake.launches(UNIT)).toBe(0);
+  });
+});
+
+describe('a stop whose game exited in time while its holder is still ending', () => {
+  const live = unit({ activeState: 'active', subState: 'running' });
+  const at = (ms: number): string => new Date(Date.now() + ms).toISOString();
+
+  it.each<[string, number, number, boolean]>([
+    ['within the holder\'s time', -1000, -2000, false],
+    ['with the unit still there long after', -60_000, -61_000, true],
+    ['after a game that exited late', -1000, -500, true],
+  ])('is judged %s', (_, deadline, exited, missed) => {
+    const record = { op: { kind: 'stop', deadline: at(deadline) } } as unknown as StateRecord;
+    const holder = { exit: { at: at(exited), code: 0 } } as unknown as HolderRecord;
+    expect(missedDeadline(record, { unit: live, holder, processes: true })).toBe(missed);
   });
 });

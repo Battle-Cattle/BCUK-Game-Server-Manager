@@ -303,7 +303,7 @@ describe('a line that cannot be written', () => {
 
   it('does not take a missed stop deadline as recorded until it is written or kept', () => {
     const record = { serverId: 'alpha', lifecycle: 'stopping', op: { kind: 'stop', attemptId: '33333333-3333-4333-8333-333333333333', actor, deadline: '2000-01-01T00:00:00.000Z', phase: 'signalled' } } as unknown as Parameters<typeof auditTimeout>[1];
-    const evidence = { unit: { activeState: 'active' }, processes: true } as unknown as Parameters<typeof auditTimeout>[2];
+    const evidence = { unit: { activeState: 'active' }, processes: true, holder: 'absent' } as unknown as Parameters<typeof auditTimeout>[2];
     breakAudit();
     writeFileSync(join(dir, 'state/owed'), 'not a directory');
     expect(() => { auditTimeout({ audit }, record, evidence); }).toThrow('missed deadline');
