@@ -438,6 +438,8 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
     },
     started: (record) => {
       const line = startLine(record);
+      // No caller asks again for a start the supervisor made, and readiness drops the operation it is rebuilt from.
+      if (record.automatic === true) return timeouts.add(line);
       if (record.once === true && confirm(line)) return true;
       return put(line, { type: 'server.start', serverId: record.serverId });
     },

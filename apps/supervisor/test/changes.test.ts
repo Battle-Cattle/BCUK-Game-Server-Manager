@@ -457,6 +457,18 @@ describe('a line that cannot be written', () => {
     expect(owedFiles()).toEqual([]);
   });
 
+  it('keeps the line of an automatic start, which no one will ask for again, until it can be written', async () => {
+    const id = '66666666-6666-4666-8666-666666666666';
+    const line = { ...actor, applyUpdate: false, outcome: 'success', handoff: 'done', attempt: { id, requestedAt: '2027-01-02T12:00:00.000Z' }, automatic: true, once: true } as const;
+    breakAudit();
+    expect(audit.started(line)).toBe(true);
+    expect(audit.failing()).toBe(true);
+    mend();
+    await restart();
+    expect(lines()).toMatchObject([{ id, type: 'server.start', actor: { type: 'system' } }]);
+    expect(owed.list().lines).toHaveLength(0);
+  });
+
   it('does not append a deadline line that a recovery has already written', () => {
     const line = { type: 'server.stop', ...actor, outcome: 'failure', timedOut: true, id: '55555555-5555-4555-8555-555555555555' } as const;
     breakAudit();
