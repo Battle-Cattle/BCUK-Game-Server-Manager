@@ -19,8 +19,6 @@ export interface Attempt {
   readonly requestedAt: string;
   /** The command line the holder must have run. */
   readonly argv: readonly string[];
-  /** Watched again by a later supervisor, which must leave what startup reconciliation would (#227). */
-  readonly resumed?: true;
 }
 
 /** What a look at a started unit changes, and whether there is more to wait for. */
@@ -60,7 +58,7 @@ export function marked(record: StateRecord, lifecycle: ServerState, detail: stri
  * Whether the game ended to be started again: a declared expected-restart code, with no stop accepted.
  * @param record - The record.
  * @param holder - The holder's record.
- * @returns True when a restart is owed (#227).
+ * @returns True when a restart is owed.
  */
 export function restartOwed(record: StateRecord, holder: HolderRead): boolean {
   if (typeof holder === 'string' || holder.exit === undefined || holder.stopAccepted !== undefined || !('code' in holder.exit)) return false;
@@ -160,6 +158,8 @@ export function startedSince(evidence: Evidence, op: OperationRecord | undefined
 export function endedStart(record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome): Verdict {
   const { holder, processes } = evidence;
   if (processes) return WAIT;
+  // A restart is owed: the start is what the monitor finds the exit by.
+  if (restartOwed(record, holder)) return { done: true };
   if (hasExit(holder)) return { done: true, change: over('failed', record.desired, 'the game has exited') };
   const launched = outcome === 'done' || (outcome === 'unknown' && startedSince(evidence, record.op));
   if (holder !== 'absent' || !launched) return WAIT;

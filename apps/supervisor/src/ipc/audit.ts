@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isRecordableRole, type ActivityEvent, type ErrorCode, type OperationName } from '@gsm/contract';
 import { appendAuditLine, confirmAuditLine, type Logger } from '@gsm/contract/runtime';
 import type { OwedStore } from '../store/owed.ts';
@@ -66,6 +66,8 @@ export interface StartRecord {
   readonly attempt?: { readonly id: string; readonly requestedAt: string };
   /** The line may be there already: it is looked for first. */
   readonly once?: true;
+  /** The supervisor made the start itself, after an expected-restart exit. */
+  readonly automatic?: true;
 }
 
 /** A graceful stop or restart that was asked for, or a stop that ran past its deadline. */
@@ -121,6 +123,20 @@ export interface DirectoryRefusalRecord {
   readonly cause: 'changed' | 'claimed';
 }
 
+/** How a run ended, or what reconciliation settled a server as. */
+type EndRecord = {
+  readonly serverId: string;
+  /** Names the run or operation, so that writing the line again adds nothing. */
+  readonly key: string;
+  /** When it ended, as far as is known; the same each time the line is written. */
+  readonly at: string;
+} & (
+  | { readonly type: 'server.crash'; readonly exitCode?: number; readonly signal?: string }
+  | { readonly type: 'server.state_settled'; readonly state: 'stopped' | 'failed'; readonly cause: SettleCause }
+);
+
+export type SettleCause = 'stop' | 'host_stop' | 'reboot' | 'update_interrupted' | 'restart_limit' | 'restart_refused';
+
 /** Writes the supervisor's audit lines and remembers whether the last write worked, for `health`. */
 export interface AuditSink {
   /**
@@ -164,6 +180,13 @@ export interface AuditSink {
    * @returns False when the line is not in the file.
    */
   started(record: StartRecord): boolean;
+  /**
+   * Writes the line of a run that crashed, or of a state reconciliation settled, unless it is there already.
+   * @param record - What ended.
+   * @returns False when the line is not in the file.
+   * @throws {Error} When the file cannot be read back.
+   */
+  ended(record: EndRecord): boolean;
   /**
    * Writes one audit line for a graceful stop or restart. A failed write is logged and remembered,
    * never thrown: a stop that the holder was sent stands. The line of a missed deadline is kept to be
@@ -249,6 +272,35 @@ export function changeEvent(record: ChangeRecord): ActivityEvent {
 }
 
 /**
+ * A UUID made from a name, so that the same thing is always the same event.
+ * @param name - What is being named.
+ * @returns The ID.
+ */
+function idOf(name: string): string {
+  const hex = createHash('sha256').update(name).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * The audit event of a crash or a settlement. The time comes from a record the game user can write, and names
+ * the file the line goes in, so only a real time is taken from it.
+ * @param record - What ended.
+ * @returns The event.
+ */
+function endLine(record: EndRecord): ActivityEvent {
+  const { serverId, type, key } = record;
+  const time = Date.parse(record.at);
+  const occurredAt = new Date(Number.isNaN(time) ? 0 : time).toISOString();
+  const base = { id: idOf(`${type}:${serverId}:${key}`), occurredAt, source: 'supervisor', actor: { type: 'system', id: 'supervisor' }, serverId } as const;
+  if (record.type === 'server.state_settled') {
+    return { ...base, type: record.type, outcome: 'success', details: { state: record.state, cause: record.cause } };
+  }
+  const { exitCode, signal } = record;
+  const how = { ...(exitCode === undefined ? {} : { exitCode }), ...(signal === undefined ? {} : { signal }) };
+  return { ...base, type: record.type, outcome: 'failure', details: { ...how, restartScheduled: false } };
+}
+
+/**
  * The audit event of a start.
  * @param record - The start.
  * @returns The event, named for its attempt when it has one, so that writing it again adds nothing.
@@ -256,9 +308,11 @@ export function changeEvent(record: ChangeRecord): ActivityEvent {
 function startLine(record: StartRecord): ActivityEvent {
   const { event, role } = requested(record);
   const { outcome, applyUpdate, handoff, attempt } = record;
-  const details = { reason: 'user', applyUpdate, ...(handoff === undefined ? {} : { handoff }), ...role };
+  const own = record.automatic === true;
+  const details = { reason: own ? 'update' : 'user', applyUpdate, ...(handoff === undefined ? {} : { handoff }), ...(own ? {} : role) };
+  const actor = own ? { actor: { type: 'system', id: 'supervisor' } as const } : {};
   const named = { id: attempt?.id ?? randomUUID(), occurredAt: attempt?.requestedAt ?? new Date().toISOString() };
-  return { ...named, source: 'supervisor', ...event, type: 'server.start', outcome, details };
+  return { ...named, source: 'supervisor', ...event, ...actor, type: 'server.start', outcome, details };
 }
 
 /**
@@ -384,6 +438,10 @@ export function createAuditSink(auditDir: string, log: Logger, owed?: OwedStore)
       const line = startLine(record);
       if (record.once === true && confirm(line)) return true;
       return put(line, { type: 'server.start', serverId: record.serverId });
+    },
+    ended: (record) => {
+      const line = endLine(record);
+      return confirm(line) || put(line);
     },
     stopped: (record) => {
       const line = stopLine(record);

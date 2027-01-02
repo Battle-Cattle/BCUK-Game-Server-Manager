@@ -1,11 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ServerStateReport } from '@gsm/contract';
 import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
+import { askHolder } from '../holder/client.ts';
+import { holderSocketPath } from '../holder/socket-path.ts';
 import { RefusedError } from '../ipc/refusal.ts';
 import { evidenceOf } from './evidence.ts';
 import { stopPastDeadline, type Evidence } from './report.ts';
 import { marked, save, type Attempt } from './settle.ts';
 import { launch, prepare, type StartDeps } from './start.ts';
+import { requireVerified, STOP_MS } from './verified.ts';
 import { audit, auditTimeout, missedDeadline, nothingLeft, type StopBody } from './stop-audit.ts';
 
 /** How often a stop is looked at, before and after its deadline. */
@@ -77,6 +80,8 @@ interface Watch {
   restart?: StopBody | undefined;
   /** The start half was refused and recorded as that; only the state is left to store. */
   refused?: boolean;
+  /** An earlier supervisor's stop: one the holder takes back is sent again. */
+  readonly resumed: boolean;
 }
 
 /**
@@ -115,6 +120,35 @@ async function startAgain(deps: StopDeps, record: StateRecord, op: OperationReco
 }
 
 /**
+ * Whether the holder no longer shows that it accepted this stop, while its game runs: its write to the game
+ * failed after it had acknowledged it.
+ * @param evidence - What can be seen.
+ * @param op - The operation.
+ * @returns True for a stop or restart to be sent again.
+ */
+function takenBack(evidence: Evidence, op: OperationRecord): boolean {
+  const { holder, unit } = evidence;
+  if ((op.kind !== 'stop' && op.kind !== 'restart') || typeof holder === 'string' || holder.exit !== undefined) return false;
+  return unit?.activeState === 'active' && holder.stopAccepted?.attemptId !== op.attemptId;
+}
+
+/**
+ * Sends a resumed stop the holder took back again, under its own `attemptId` and once the run is verified. Its
+ * deadline stays, so a game that never takes it still times out. The caller holds the server's lock.
+ * @param deps - What stopping works with.
+ * @param record - The record.
+ * @param evidence - What can be seen.
+ * @param watch - The watch.
+ */
+async function resend(deps: StopDeps, record: StateRecord, evidence: Evidence, watch: Watch): Promise<void> {
+  const { op } = record;
+  if (!watch.resumed || op === undefined || !takenBack(evidence, op)) return;
+  const run = await requireVerified(deps, record);
+  const request = { startId: run.startId, attemptId: op.attemptId, actor: op.actor };
+  await askHolder(holderSocketPath(deps.consoleDir, record.serverId), 'stop', request, STOP_MS);
+}
+
+/**
  * Looks at a stop once and stores what that settles. It is done only when the game has ended: an
  * acknowledged stop proves no delivery. The caller holds the server's lock.
  * @param deps - What stopping works with.
@@ -137,6 +171,7 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
   const evidence = await evidenceOf(deps, record);
   auditTimeout(deps, record, evidence);
   if (!nothingLeft(evidence)) {
+    await resend(deps, record, evidence, watch);
     await overdue(deps, record, op, evidence);
     return stopPastDeadline(record) ? 'overdue' : 'waiting';
   }
@@ -153,9 +188,24 @@ async function look(deps: StopDeps, serverId: string, watch: Watch): Promise<Loo
  * @param attemptId - The stop.
  * @param restart - The request, when it is a restart: known before the first look, which another operation
  *   may get ahead of.
+ * @param resumed - Whether an earlier supervisor began it.
  */
-export async function follow(deps: StopDeps, serverId: string, attemptId: string, restart?: StopBody): Promise<void> {
-  const watch: Watch = { attemptId, restart };
+export async function follow(deps: StopDeps, serverId: string, attemptId: string, restart?: StopBody, resumed = false): Promise<void> {
+  deps.watching.add(attemptId);
+  try {
+    await followToEnd(deps, serverId, { attemptId, restart, resumed });
+  } finally {
+    deps.watching.delete(attemptId);
+  }
+}
+
+/**
+ * {@link follow}, once the stop is marked as watched.
+ * @param deps - What stopping works with.
+ * @param serverId - The server.
+ * @param watch - The stop.
+ */
+async function followToEnd(deps: StopDeps, serverId: string, watch: Watch): Promise<void> {
   while (deps.signal?.aborted !== true) {
     let looked: Looked = 'waiting';
     try {

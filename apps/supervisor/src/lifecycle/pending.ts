@@ -16,7 +16,7 @@ async function refuse(deps: StartDeps, record: Pending): Promise<void> {
   const { serverId, op } = record;
   const { userId, role, requestId } = op.actor;
   const attempt = { id: op.attemptId, requestedAt: op.requestedAt };
-  if (!deps.audit.started({ serverId, userId, role, requestId, applyUpdate: op.applyUpdate, outcome: 'failure', attempt, once: true })) {
+  if (!deps.audit.started({ serverId, userId, role, requestId, applyUpdate: op.applyUpdate, outcome: 'failure', attempt, once: true, ...(op.automatic === undefined ? {} : { automatic: op.automatic }) })) {
     throw new Error('the line of a refused start cannot be written');
   }
   auditRestartLost(deps, record);
@@ -44,6 +44,7 @@ export async function preparePending(deps: StartDeps, record: Pending): Promise<
     // The request may not have been written before the supervisor stopped.
     await deps.store.writeStartRequest({ schemaVersion: RECORD_VERSION, serverId, startId, definitionHash, directories, applyUpdate: false });
     await save(deps.store, record, { lifecycle: 'starting', desired: 'running', op: { ...op, deadline, ...(await askedAt(deps)) } });
+    deps.watching.add(startId);
     return { serverId, registrationId, startId, attemptId, requestedAt, argv };
   } catch (error) {
     if (!(error instanceof RefusedError)) throw error;

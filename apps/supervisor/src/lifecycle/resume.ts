@@ -10,7 +10,7 @@ import { wasReady } from './restore.ts';
 import { marked, save } from './settle.ts';
 import { audit, type Kind } from './stop-audit.ts';
 import { noteDeadline, type StopDeps } from './stop-watch.ts';
-import { requireVerified, STOP_MS } from './stop.ts';
+import { requireVerified, STOP_MS } from './verified.ts';
 
 /** What is said of a forced termination an earlier supervisor asked for and that has not ended the game. */
 const UNKNOWN_KILL = 'the outcome of the forced termination is unknown';
@@ -86,11 +86,17 @@ function sayUnanswered(deps: StopDeps, stopping: Stopping): void {
  * @param deps - What resuming works with.
  * @param stopping - The stop.
  * @param code - The holder's code.
- * @param holder - The holder's record.
- * @returns It is cleared, unless the holder only cannot take it just now, which says nothing of the stop.
+ * @param holder - The holder's record, as read after the refusal.
+ * @param evidence - What was seen before it was sent.
+ * @returns It is cleared, unless the holder only cannot take it just now, which says nothing of the stop, or
+ *   its record cannot be read to say how the game was.
  */
-async function turnedDown(deps: StopDeps, stopping: Stopping, code: ErrorCode, holder: HolderRead): Promise<Resumed> {
-  if (code !== 'conflict' && code !== 'refused') return 'retry';
+async function turnedDown(deps: StopDeps, stopping: Stopping, code: ErrorCode, holder: HolderRead, evidence: Evidence): Promise<Resumed> {
+  if (code !== 'conflict' && code !== 'refused') {
+    await noteDeadline(deps, stopping.record, evidence);
+    return 'retry';
+  }
+  if (holder === 'unusable') return 'retry';
   await clear(deps, stopping, holder);
   return 'cleared';
 }
@@ -110,7 +116,7 @@ async function deliver(deps: StopDeps, stopping: Stopping, evidence: Evidence): 
   const before = acceptedAt(evidence.holder, op);
   const answer = await askHolder(holderSocketPath(deps.consoleDir, serverId), 'stop', { startId: run.startId, attemptId: op.attemptId, actor: op.actor }, STOP_MS);
   const holder = await readHolderRecord(deps.gameStateDir, serverId, run.startId);
-  if (answer.kind === 'refused') return turnedDown(deps, stopping, answer.code, holder);
+  if (answer.kind === 'refused') return turnedDown(deps, stopping, answer.code, holder, evidence);
   const after = acceptedAt(holder, op);
   // Not answered, and the holder's record says nothing new: it may not have arrived, so it is sent again.
   if (answer.kind !== 'ok' && (after === undefined || after === before)) {

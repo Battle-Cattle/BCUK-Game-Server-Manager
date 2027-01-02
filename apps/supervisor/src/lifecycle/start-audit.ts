@@ -40,6 +40,7 @@ export function keepStartLine(deps: Sinks, record: StateRecord): boolean {
     handoff: 'unknown',
     attempt: { id: op.attemptId, requestedAt: op.requestedAt },
     once: true,
+    ...(op.automatic === undefined ? {} : { automatic: op.automatic }),
   } as const;
   // Owed until it is known to be in the file: another line getting through says nothing about this one.
   const key = owedStartKey(op.attemptId);

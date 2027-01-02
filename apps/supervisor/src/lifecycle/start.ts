@@ -16,6 +16,7 @@ import type { DefinitionStore } from '../store/definitions.ts';
 import type { SystemctlOutcome, UnitShow } from '../systemd/client.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
+import { auditCrash, auditUnseenExit } from './exit-audit.ts';
 import { watchReadiness } from './ready.ts';
 import { reportOf, type Evidence, stopPastDeadline } from './report.ts';
 import { keepStartLine, mayEndStart, owedStartKey } from './start-audit.ts';
@@ -38,6 +39,8 @@ export interface StartDeps extends EvidenceDeps {
   readonly serverLock: KeyedLock;
   /** What a run is checked against before it counts as running. */
   readonly sources: IdentitySources;
+  /** What is being worked on; see `ReadyDeps`. */
+  readonly watching: Set<string>;
   /** Aborted when the supervisor stops, which ends the watching of starts. */
   readonly signal?: AbortSignal;
   /** Only tests shorten these. */
@@ -52,6 +55,16 @@ export interface StartBody {
   readonly serverId: string;
   readonly actor: Actor;
   readonly applyUpdate?: true;
+  /** The supervisor's own, after an expected-restart exit. */
+  readonly automatic?: true;
+}
+
+/** What a start that follows another run carries over. */
+export interface After {
+  /** The `attemptId` of the operation on record that this start takes the place of. */
+  readonly replaces: string | undefined;
+  /** For an automatic start: how many in a row it is. Without it, the start is the second half of a restart. */
+  readonly expectedRestarts?: number;
 }
 
 /**
@@ -62,7 +75,7 @@ export interface StartBody {
  */
 function auditOf(request: StartBody, outcome: StartRecord['outcome']): StartRecord {
   const { serverId, actor } = request;
-  return { serverId, userId: actor.userId, role: actor.role, requestId: actor.requestId, applyUpdate: request.applyUpdate === true, outcome };
+  return { serverId, userId: actor.userId, role: actor.role, requestId: actor.requestId, applyUpdate: request.applyUpdate === true, outcome, ...(request.automatic === undefined ? {} : { automatic: request.automatic }) };
 }
 
 /**
@@ -93,6 +106,18 @@ async function refuseLeftOver(deps: StartDeps, record: StateRecord, op: Operatio
 }
 
 /**
+ * Whether a start has been given up on: nothing is at work on it and its deadline has passed, so it is not
+ * still being launched. With nothing of the server left, another may take its place.
+ * @param deps - What starting works with.
+ * @param op - The operation.
+ * @returns True for such a start.
+ */
+function abandoned(deps: StartDeps, op: OperationRecord): boolean {
+  if (op.kind !== 'start' || deps.watching.has(op.startId ?? '')) return false;
+  return Date.now() > Date.parse(op.deadline ?? '');
+}
+
+/**
  * Refuses a start while an operation is left that could still start or stop something. A forced termination
  * with nothing left is over, though it killed the holder before an exit could be recorded (ADR 0002 section 9).
  * @param deps - What starting works with.
@@ -104,7 +129,7 @@ async function refuseLeftOver(deps: StartDeps, record: StateRecord, op: Operatio
 async function requireNoOperation(deps: StartDeps, record: StateRecord, evidence: Evidence, replaces?: string): Promise<void> {
   const op = record.op?.attemptId === replaces ? undefined : record.op;
   if (evidence.processes) await refuseLeftOver(deps, record, op);
-  if (op === undefined || op.kind === 'forceKill') return;
+  if (op === undefined || op.kind === 'forceKill' || abandoned(deps, op)) return;
   const stopping = op.kind === 'stop' || op.kind === 'restart';
   // A stop or restart within its deadline keeps the server, though its game has exited.
   if ((stopping && !stopPastDeadline(record)) || !hasExit(evidence.holder)) throw new RefusedError('conflict');
@@ -125,6 +150,8 @@ async function requireIdleUnit(deps: StartDeps, record: StateRecord, replaces?: 
   // A stop past its deadline is about to be replaced, maybe before its watcher has looked.
   auditTimeout(deps, record, evidence);
   await requireNoOperation(deps, record, evidence, replaces);
+  // An end the monitor has not seen yet is not lost with the run this start replaces.
+  auditUnseenExit(deps, record, evidence.holder);
 }
 
 /**
@@ -192,11 +219,12 @@ export async function askedAt(deps: StartDeps): Promise<Pick<OperationRecord, 'r
  * @param deps - What starting works with.
  * @param record - The record.
  * @param op - The operation.
+ * @param expectedRestarts - How many automatic restarts in a row this start is; 0 for one asked for.
  */
-async function writeIntent(deps: StartDeps, record: StateRecord, op: OperationRecord & { readonly startId: string }): Promise<void> {
+async function writeIntent(deps: StartDeps, record: StateRecord, op: OperationRecord & { readonly startId: string }, expectedRestarts: number): Promise<void> {
   const { serverId, definitionHash, directories } = record;
   try {
-    await save(deps.store, record, { lifecycle: 'starting', desired: 'running', op });
+    await save(deps.store, record, { lifecycle: 'starting', desired: 'running', op, expectedRestarts });
     await deps.store.writeStartRequest({ schemaVersion: RECORD_VERSION, serverId, startId: op.startId, definitionHash, directories, applyUpdate: false });
   } catch (error) {
     await abandon(deps, record, op.startId);
@@ -225,17 +253,16 @@ async function abandon(deps: StartDeps, before: StateRecord, startId: string): P
  * Checks a start and writes its intent. The caller holds the server's lock.
  * @param deps - What starting works with.
  * @param request - The request.
- * @param restart - Given for the start half of a restart.
- * @param restart.replaces - The `attemptId` of the restart's stop, while that is on record.
- * @returns The attempt.
+ * @param after - Given for the start half of a restart, or an automatic start.
+ * @returns The attempt, which counts as being worked on until {@link launch} has done with it.
  * @throws {RefusedError} `unknown-server`, `conflict` while anything of the server may run, `busy` while the
  * audit line of the last start cannot be written, or `refused` for a definition, directory or runtime that
  * must not be started.
  */
-export async function prepare(deps: StartDeps, request: StartBody, restart?: { readonly replaces: string | undefined }): Promise<Attempt> {
+export async function prepare(deps: StartDeps, request: StartBody, after?: After): Promise<Attempt> {
   const { serverId, actor } = request;
   const record = await recordOf(deps, serverId);
-  await requireIdleUnit(deps, record, restart?.replaces);
+  await requireIdleUnit(deps, record, after?.replaces);
   // An earlier start still on record launched; the new one must not take its line with it.
   if (!keepStartLine(deps, record)) throw new RefusedError('busy');
   const loaded = await deps.store.loadForStart(serverId);
@@ -257,8 +284,10 @@ export async function prepare(deps: StartDeps, request: StartBody, restart?: { r
     prevDesired: record.desired,
     applyUpdate: false,
     ...(await askedAt(deps)),
-    ...(restart === undefined ? {} : { restartLineId: randomUUID() }),
-  });
+    ...(request.automatic === undefined ? {} : { automatic: request.automatic }),
+    ...(after === undefined || after.expectedRestarts !== undefined ? {} : { restartLineId: randomUUID() }),
+  }, after?.expectedRestarts ?? 0);
+  deps.watching.add(startId);
   return { serverId, registrationId: record.registrationId, startId, attemptId, requestedAt, argv };
 }
 
@@ -291,6 +320,24 @@ function verdictOf(record: StateRecord, evidence: Evidence, attempt: Attempt, ou
 }
 
 /**
+ * Writes the lines a verdict that ends a start owes, before it is stored.
+ * @param deps - What starting works with.
+ * @param record - The record, whose operation settling would drop.
+ * @param evidence - What can be seen.
+ * @param outcome - What `systemctl start` answered.
+ * @param found - The verdict.
+ * @returns The verdict, or more waiting while the start's line is not in the file.
+ */
+function recorded(deps: StartDeps, record: StateRecord, evidence: Evidence, outcome: SystemctlOutcome, found: Verdict): Verdict {
+  const ends = found.change !== undefined && evidence.unit !== undefined && ENDED.has(evidence.unit.activeState);
+  if (!ends) return found;
+  if (!mayEndStart(deps, record, outcome)) return WAIT;
+  // A game that ran and ended before it was ready crashed.
+  if (outcome !== 'failed') auditCrash(deps, record, evidence.holder);
+  return found;
+}
+
+/**
  * Looks at the unit once and stores what that settles, if the record is still on this attempt. The caller
  * holds the server's lock.
  * @param deps - What starting works with.
@@ -304,8 +351,7 @@ async function look(deps: StartDeps, attempt: Attempt, outcome: SystemctlOutcome
   // A forced termination names the start whose run it ends, and is not this start's to settle.
   const current = record.registrationId === attempt.registrationId && record.op?.kind === 'start' && record.op.startId === attempt.startId;
   const found = current ? verdictOf(record, evidence, attempt, outcome) : { done: true };
-  const ends = found.change !== undefined && evidence.unit !== undefined && ENDED.has(evidence.unit.activeState);
-  const verdict = ends && !mayEndStart(deps, record, outcome) ? WAIT : found;
+  const verdict = recorded(deps, record, evidence, outcome, found);
   const after = verdict.change === undefined ? record : (await save(deps.store, record, verdict.change), await recordOf(deps, attempt.serverId));
   return { report: reportOf(after, evidence), done: verdict.done, refused: verdict.refused === true };
 }
@@ -354,19 +400,27 @@ async function start(deps: StartDeps, request: StartBody): Promise<ServerStateRe
  * @throws {RefusedError} `conflict` when systemd refused the start over left-over processes.
  */
 export async function launch(deps: StartDeps, request: StartBody, attempt: Attempt, handed?: (outcome: SystemctlOutcome) => void): Promise<ServerStateReport> {
-  const outcome = await deps.systemctl.start(unitName(attempt.serverId));
-  const named = { id: attempt.attemptId, requestedAt: attempt.requestedAt };
-  const written = deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome, attempt: named });
-  // A later request may have found it missing and left it owed.
-  if (written) deps.audit.paid(owedStartKey(attempt.attemptId));
-  handed?.(outcome);
+  let watched = false;
   try {
-    return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
+    const outcome = await deps.systemctl.start(unitName(attempt.serverId));
+    const named = { id: attempt.attemptId, requestedAt: attempt.requestedAt };
+    const written = deps.audit.started({ ...auditOf(request, outcome === 'failed' ? 'failure' : 'success'), handoff: outcome, attempt: named });
+    // A later request may have found it missing and left it owed.
+    if (written) deps.audit.paid(owedStartKey(attempt.attemptId));
+    handed?.(outcome);
+    try {
+      return await watch(deps, attempt, outcome, Date.now() + (deps.watchMs ?? WATCH_MS));
+    } finally {
+      // Also after a look that failed: the unit was started. Not awaited, as the answer is due now.
+      watched = true;
+      watchReadiness(deps, attempt, outcome)
+        .catch((error: unknown) => {
+          deps.log.error({ serverId: attempt.serverId, err: error }, 'the readiness of a start cannot be watched');
+        })
+        .finally(() => deps.watching.delete(attempt.startId));
+    }
   } finally {
-    // Also after a look that failed: the unit was started. Not awaited, as the answer is due now.
-    watchReadiness(deps, attempt, outcome).catch((error: unknown) => {
-      deps.log.error({ serverId: attempt.serverId, err: error }, 'the readiness of a start cannot be watched');
-    });
+    if (!watched) deps.watching.delete(attempt.startId);
   }
 }
 

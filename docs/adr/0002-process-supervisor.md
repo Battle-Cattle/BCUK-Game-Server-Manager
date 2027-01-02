@@ -149,6 +149,14 @@ The supervisor is a mandatory, independent component (spec 5). Game servers must
 
 **Amended 2027-01-01 (#226), for step 4 of reconciliation.** "The unit's last start time" is systemd's `InactiveExitTimestampMonotonic`, compared with the `CLOCK_MONOTONIC` time the supervisor stored in the start's `op` (with its boot ID), not a wall-clock time against `op.requestedAt`: a stepped clock, or a start in the same second, would otherwise make an earlier activation look like this one. A unit that systemd says has not started since, including one it has never run or has since forgotten (`0`), with no holder record, is a pending start. A holder record with no such evidence from systemd neither records the start nor retires it, as the game user writes it: the start stays unresolved until the operator starts the server again.
 
+**Amended 2027-01-02 (#227), for detection and expected restarts.**
+
+- **Detection** is the startup reconciliation run again every 2 s, on whatever no watcher in the supervisor is already on. A server that is simply running is only looked at through `systemctl show` and its records, and is not attested again; the holder's event stream is not used for detection.
+- **"In a row"** for expected restarts: the count is stored on the server's record. A start that was asked for sets it to 0, and an exit after a run of 10 minutes or more counts as the first again. The fourth in a row leaves the server `failed`.
+- **An automatic start** is recorded as the supervisor's, not a person's: its `server.start` line has a system actor and reason `update`. It applies no staged files until #49 supplies the pre-start action.
+- **Audit:** a run that ended unasked writes one `server.crash` line; any other state reconciliation settles writes one `server.state_settled` line. Both are named for the run, so they are written once however often they are looked at.
+- **A start nothing is watching** whose deadline has passed no longer keeps the operator out: with the unit ended and nothing of the server left, a new start may replace it. This replaces "until the operator starts the server again" above, which the start checks refused when the holder had recorded no exit.
+
 ## 10. Console capture (part of D1)
 
 - The holder owns the game's stdin and stdout and stderr (pipes, no pty: a pty needs a native addon, which ADR 0001 D12 avoids, and Minecraft and the other planned games take piped console input).

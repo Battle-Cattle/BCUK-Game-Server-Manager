@@ -85,7 +85,7 @@ export async function run(env: NodeJS.ProcessEnv, signal: AbortSignal, policyOwn
     const changes = createChangeLedger({ audit, owed, store, secrets, log });
     const tools = createToolRegistry(policy.tools);
     const systemctl = createSystemctlClient({ timeoutMs: SYSTEMCTL_MS });
-    const lifecycle = { store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), signal };
+    const lifecycle = { store, systemctl, gameStateDir: config.gameStateDir, policy, installRoot: config.installDir, audit, log, serverLock, sources: createIdentitySources({ systemctl, consoleDir: config.consoleDir }), watching: new Set<string>(), signal };
     const numbers = await eventNumbers(config.stateDir, log);
     // A directory that cannot be listed leaves the records unsettled, and the socket up to report it.
     const serverIds = await store.list().then(

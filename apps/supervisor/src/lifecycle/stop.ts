@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ErrorCode, OperationName, ServerStateReport } from '@gsm/contract';
-import { spawnSpec, type OperationRecord, type RunRecord, type StateRecord } from '@gsm/contract/launch';
-import { verifyRun } from '../identity/verify.ts';
+import type { OperationRecord, StateRecord } from '@gsm/contract/launch';
 import { RefusedError } from '../ipc/refusal.ts';
 import type { Handler } from '../ipc/router.ts';
 import { stored } from '../ipc/stored.ts';
@@ -11,16 +9,16 @@ import { askHolder, type HolderAnswer } from '../holder/client.ts';
 import { holderSocketPath } from '../holder/socket-path.ts';
 import { answerWithin } from './answer.ts';
 import { evidenceOf } from './evidence.ts';
-import { reportOf, stopOverdue, stopPastDeadline, unreadableReport } from './report.ts';
-import { marked, save, type Attempt, type Verdict } from './settle.ts';
+import { reportOf, stopPastDeadline, unreadableReport } from './report.ts';
+import { save, type Attempt, type Verdict } from './settle.ts';
 import { prepare } from './start.ts';
+import { requireVerified, STOP_MS } from './verified.ts';
+import { auditUnseenExit } from './exit-audit.ts';
 import { audit, auditTimeout, nothingLeft, type Kind, type StopBody } from './stop-audit.ts';
 import { follow, launchAgain, saveStopped, type StopDeps } from './stop-watch.ts';
 
 /** How long a stop is watched before it is answered. */
 const WATCH_MS = 2000;
-/** How long the holder has to acknowledge a stop: it waits at most a second for its write. */
-export const STOP_MS = 5000;
 /** How often a record is tried again that cannot be put back. */
 const RESTORE_MS = 5000;
 
@@ -35,32 +33,6 @@ type StopOperation = OperationRecord & { readonly deadline: string };
  * restart of such a server the start to launch, or a refusal that could not be recorded.
  */
 type Begun = { readonly watch: string } | { readonly start: Attempt } | { readonly over: true } | { readonly unrecorded: true };
-
-/**
- * Verifies the recorded run immediately before it is signalled (ADR 0002 section 5). A mismatch, or a
- * holder that does not answer, marks the server `stale` and sends nothing.
- * @param deps - What stopping works with.
- * @param record - The record, read under the lock still held.
- * @returns The verified run.
- * @throws {RefusedError} `conflict` for a run that cannot be verified, `refused` for a definition the
- *   policy no longer allows.
- */
-export async function requireVerified(deps: StopDeps, record: StateRecord): Promise<RunRecord> {
-  const spec = spawnSpec(record.registration, deps.policy);
-  if (!spec.ok) throw new RefusedError('refused');
-  // The game runs as the user that owns the holders' state.
-  const gameUid = (await stat(deps.gameStateDir)).uid;
-  const found = await verifyRun(record, deps.sources, {
-    argv: [spec.spec.executable, ...spec.spec.args],
-    gameUid,
-    supervisorUid: process.getuid?.() ?? 0,
-    stopTimedOut: stopOverdue(record),
-  });
-  if (found.ok) return found.run;
-  deps.log.warn({ serverId: record.serverId, reason: found.reason }, 'the run cannot be verified, so nothing is sent to it');
-  await save(deps.store, record, marked(record, 'stale', 'the run could not be verified'));
-  throw new RefusedError('conflict');
-}
 
 /**
  * The code a stop is refused with when the holder did not take it.
@@ -118,6 +90,8 @@ async function send(deps: StopDeps, kind: Kind, request: StopBody, record: State
     if (!back) return { unrecorded: true };
     throw new RefusedError(refusalOf(answer));
   }
+  // Marked before the lock is released, so that the monitor does not take the stop for an abandoned one.
+  deps.watching.add(op.attemptId);
   return { watch: op.attemptId };
 }
 
@@ -163,12 +137,15 @@ async function putBack(deps: StopDeps, before: StateRecord): Promise<void> {
  * @param attemptId - The stop to take off.
  */
 async function keepPuttingBack(deps: StopDeps, before: StateRecord, attemptId: string): Promise<void> {
+  // The monitor would send a stop left on record, which the holder refused.
+  deps.watching.add(attemptId);
   while (deps.signal?.aborted !== true) {
     await sleep(deps.pollStopMs ?? RESTORE_MS, undefined, { ref: false, signal: deps.signal }).catch(() => undefined);
     try {
       await deps.serverLock(before.serverId, async () => {
         if ((await deps.store.read(before.serverId))?.op?.attemptId === attemptId) await putBack(deps, before);
       });
+      deps.watching.delete(attemptId);
       return;
     } catch (error) {
       deps.log.error({ serverId: before.serverId, err: error }, 'a stop that was not sent cannot be taken off the record');
@@ -218,7 +195,11 @@ function requireFree(record: StateRecord): void {
 async function alreadyStopped(deps: StopDeps, kind: Kind, request: StopBody, record: StateRecord): Promise<Begun> {
   let start: Attempt | undefined;
   try {
-    if (kind === 'stop') await saveStopped(deps, record);
+    // An end the monitor has not seen yet is not lost with the run the stop drops.
+    if (kind === 'stop') {
+      auditUnseenExit(deps, record, (await evidenceOf(deps, record)).holder);
+      await saveStopped(deps, record);
+    }
     else start = await prepare(deps, request, { replaces: record.op?.attemptId });
   } catch (error) {
     audit(deps, kind, request, { outcome: 'failure' });

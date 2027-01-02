@@ -10,7 +10,7 @@ import { resumeOperation } from './resume.ts';
  * @param record - The record, as adopting left it.
  * @returns True until it is settled.
  */
-function unsure(record: StateRecord): boolean {
+export function unsure(record: StateRecord): boolean {
   const { lifecycle, detail } = record;
   return lifecycle === 'stale' || lifecycle === 'unknown' || (lifecycle === 'failed' && detail === TIMED_OUT);
 }
