@@ -10,7 +10,7 @@ import type { SystemctlOutcome } from '../systemd/client.ts';
 import { auditEnd } from './exit-audit.ts';
 import { evidenceOf, type EvidenceDeps } from './evidence.ts';
 import type { Evidence } from './report.ts';
-import { mayEndStart } from './start-audit.ts';
+import { keepStartLine, mayEndStart } from './start-audit.ts';
 import { bind, ENDED, endedStart, hasExit, marked, save, type Attempt, type Verdict, WAIT } from './settle.ts';
 
 /** How often a start that is not yet ready is looked at. */
@@ -208,6 +208,9 @@ async function look(deps: ReadyDeps, attempt: Attempt, outcome: SystemctlOutcome
   const record = await deps.store.read(attempt.serverId);
   if (record?.registrationId !== attempt.registrationId || record.op?.startId !== attempt.startId || record.lifecycle !== 'starting') return true;
   const verdict = await verdictOf(deps, record, attempt, outcome);
+  // No one asks again for the line of a start the supervisor made: its operation stays until the line is safe.
+  const drops = verdict.change !== undefined && verdict.change.op === undefined;
+  if (drops && record.op.automatic === true && !keepStartLine(deps, record)) return false;
   if (verdict.change !== undefined) await save(deps.store, record, verdict.change);
   return verdict.done;
 }
